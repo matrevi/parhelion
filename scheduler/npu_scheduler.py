@@ -1048,6 +1048,7 @@ class NpuTaskScheduler:
             priority, _, _, _ = self.compute_wspt(title, fast=False, wait_sec=0)
             res = case_bench.run(self.workspace,title,repo,sha,self.npu_host,
                                  worker_request=os.getenv("PARHELION_MCP_ROLE") == "worker",
+                                 agent_id=(os.getenv("PARHELION_AGENT_ID") or "").strip() or None,
                                  wspt_base=priority, aging_tau=self.config.aging_tau_sec,
                                  dry_run=dry_run,stream=stream_stdout,**(case_options or {}))
             return res if dry_run else {"title":title,"result":res}

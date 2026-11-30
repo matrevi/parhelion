@@ -85,6 +85,50 @@ def test_cached_evidence_and_worker_admission(tmp_path):
         assert fresh is None
 
 
+def test_worker_admission_is_scoped_per_agent(tmp_path):
+    folder = tmp_path / "Op" / "sha1"
+    other = folder.with_name("sha2")
+    third = folder.with_name("sha3")
+    r_arch, r_worker, r_arch_dup = "a" * 32, "b" * 32, "c" * 32
+    with bench.active_bench(folder, "k1", r_arch, limit_experiments=True, agent_id="agy-arch-1") as first:
+        assert first is None
+        # A different seat (e.g. Codex worker) on the same problem is admitted concurrently.
+        with bench.active_bench(other, "k2", r_worker, limit_experiments=True, agent_id="cod-worker-1") as peer:
+            assert peer is None
+        # The same seat trying to schedule a second concurrent experiment is still deferred.
+        with bench.active_bench(third, "k3", r_arch_dup, limit_experiments=True, agent_id="agy-arch-1") as busy:
+            assert busy["deferred"] is True and busy["exit_code"] == 75 and busy["active_run"] == f"sha1/{r_arch}"
+    assert (tmp_path / "Op" / ".worker-experiment.agy-arch-1.lock").exists()
+    assert (tmp_path / "Op" / ".worker-experiment.cod-worker-1.lock").exists()
+    assert bench._worker_experiment_lock_name(None) == ".worker-experiment.lock"
+    assert bench._worker_experiment_lock_name("  ") == ".worker-experiment.lock"
+    assert bench._worker_experiment_lock_name("../agy/seat 1") == ".worker-experiment._agy_seat_1.lock"
+
+
+def test_schedule_test_forwards_agent_id_to_case_bench(suite, monkeypatch):
+    from types import SimpleNamespace
+    from scheduler.npu_scheduler import NpuTaskScheduler
+
+    ws, repo, sha = suite
+    sched = object.__new__(NpuTaskScheduler)
+    sched.workspace = ws
+    sched.npu_host = "npu"
+    sched.config = SimpleNamespace(aging_tau_sec=600.0)
+    sched.estimator = SimpleNamespace(problems_meta={"Op": {"path": "Op"}})
+    sched.compute_wspt = lambda title, fast=False, wait_sec=0: (1.0, 1.0, 1.0, "Q1")
+
+    seen = []
+    monkeypatch.setattr(bench, "run", lambda *args, **kwargs: seen.append(kwargs) or {"exit_code": 0})
+    monkeypatch.setenv("PARHELION_MCP_ROLE", "worker")
+    monkeypatch.setenv("PARHELION_AGENT_ID", "agy-arch-1")
+    sched.schedule_test("Op", sha=sha, dry_run=True)
+    assert seen[-1]["worker_request"] is True and seen[-1]["agent_id"] == "agy-arch-1"
+
+    monkeypatch.delenv("PARHELION_AGENT_ID", raising=False)
+    sched.schedule_test("Op", sha=sha, dry_run=True)
+    assert seen[-1]["worker_request"] is True and seen[-1]["agent_id"] is None
+
+
 def test_ablation_selection(suite):
     ws, repo, sha = suite
     profile = {

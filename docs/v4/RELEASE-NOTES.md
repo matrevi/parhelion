@@ -2,6 +2,14 @@
 
 > 设计：[00-OVERVIEW.md](00-OVERVIEW.md) · 详细设计：[10-DETAILED-INDEX.md](10-DETAILED-INDEX.md) · v5.0 Glass Lab：[../v5/00-MASTER-PLAN.md](../v5/00-MASTER-PLAN.md)
 
+## 5.0.1 — 修复双席位实验锁冲突与 `build_only` 失败结算/卡片显示
+
+- **按席位隔离每题实验名额锁**：`test_runs.submit` 透传 `PARHELION_AGENT_ID` 至测试子进程，`npu_scheduler.schedule_test` 传入 `case_bench.run`，`case_bench.active_bench` 将 `.worker-experiment.lock` 按席位隔离为 `.worker-experiment.<agent_id>.lock`（无 `agent_id` 时回退原锁文件）。同题并行运行的混合双席位（如 AGY `architect` + Codex `worker`）各自运行 `probe`/`smoke` 时不再互相以 `exit_code=75` 误伤，而同一席位重复提交并发实验仍按预期延后。
+- **修正 `build_only` 失败结算与通知摘要格式**：
+  - `test_runs._finalize` 仅在 `exit_code == 0` 时将 `build_only` 运行标为 `finished`；非零退出码（含 `cmake --build` 常见的 `exit_code == 2`）标为 `failed`，剥离尾行 JSON 并提取首个编译器错误写入 `error`。
+  - `test_runs.compact_line` 不再为无用例统计的运行渲染 `?/?`：`build_only` 省略计数并在失败时展示首个编译错误（或 `exit_code`），`deferred`（`exit_code == 75`）显示 `deferred` 状态并省略 `?/?`，其余运行仅在 `summary` 存在实际计数时展示 `{passed}/{total}`。
+- **运维提示**：`test_runs.py` 不在守护进程热重载白名单（仅 `ipc_bridge` / `daemon.dispatch`）内，需重启一次 `opsb daemon` 使两项修复同时生效；未改动 Swift 代码，无需重编应用。
+
 ## 5.0.0 — Glass Lab（透明实验室）：物理 X 光机、秒级探针、诊断雷达与第一性原理席位
 
 设计蓝图见 [docs/v5/00-MASTER-PLAN.md](../v5/00-MASTER-PLAN.md)。本版本面向「既不绕过平台、又不禁锢模型架构创新」的目标，将 Parhelion 从偏指令式控制面演进为低摩擦、高透明度的硬件优化实验室：

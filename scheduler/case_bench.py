@@ -286,9 +286,15 @@ def summarize(rows):
     }
 
 
+def _worker_experiment_lock_name(agent_id=None):
+    raw = str(agent_id or "").strip()
+    safe = re.sub(r"[^A-Za-z0-9_.-]+", "_", raw).strip(".")
+    return f".worker-experiment.{safe}.lock" if safe else ".worker-experiment.lock"
+
+
 @contextmanager
-def active_bench(folder, key, run_id, *, remeasure=False, limit_experiments=False):
-    """Share identical evidence and admit one worker experiment per problem at a time."""
+def active_bench(folder, key, run_id, *, remeasure=False, limit_experiments=False, agent_id=None):
+    """Share identical evidence and admit one worker experiment per problem (scoped per seat) at a time."""
     runs = folder / "bench-runs"
     runs.mkdir(parents=True, exist_ok=True)
     with ExitStack() as lifetime:
@@ -311,7 +317,8 @@ def active_bench(folder, key, run_id, *, remeasure=False, limit_experiments=Fals
                         return
             if waiter is None:
                 if limit_experiments:
-                    seat = lifetime.enter_context((folder.parent / ".worker-experiment.lock").open("a+"))
+                    lock_name = _worker_experiment_lock_name(agent_id)
+                    seat = lifetime.enter_context((folder.parent / lock_name).open("a+"))
                     try:
                         fcntl.flock(seat, fcntl.LOCK_EX | fcntl.LOCK_NB)
                     except BlockingIOError:
@@ -403,6 +410,7 @@ def run(
     runner=None,
     remeasure=False,
     worker_request=False,
+    agent_id=None,
     suite=None,
     level=None,
     dry_run=False,
@@ -568,7 +576,8 @@ def run(
                   {k: v for k, v in shared_cfg.items() if k not in ("run_id", "wspt_base", "aging_tau")},
                   os.getenv("OPSB_TOOLCHAIN_ENV"), modules, level_label, base, spec["suite_version"]])
     with active_bench(folder, key, run_id, remeasure=remeasure,
-                      limit_experiments=worker_request and not formal) as shared:
+                      limit_experiments=worker_request and not formal,
+                      agent_id=agent_id) as shared:
         if shared is None:
             return _execute_run(repo, cfg, report, engine, modules, runner, dest, stream)
     if shared.get("deferred"):

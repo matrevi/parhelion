@@ -43,7 +43,8 @@ FAKE_OPSB = textwrap.dedent('''\
     run_dir = ctl / "bench-runs" / run_id
     run_dir.mkdir(parents=True)
     with (ctl / "invocations.jsonl").open("a") as fh:
-        fh.write(json.dumps({{"argv": argv, "role": os.environ.get("PARHELION_MCP_ROLE"), "pid": os.getpid()}}) + "\\n")
+        fh.write(json.dumps({{"argv": argv, "role": os.environ.get("PARHELION_MCP_ROLE"),
+                             "agent_id": os.environ.get("PARHELION_AGENT_ID"), "pid": os.getpid()}}) + "\\n")
     level = argv[argv.index("--level") + 1] if "--level" in argv else "standard"
     print("OPSB_RUN_STARTED " + json.dumps({{"run_id": run_id, "dir": str(run_dir), "level": level, "selected": 3}}), flush=True)
     with (run_dir / "events.jsonl").open("w") as ev:
@@ -130,7 +131,7 @@ def test_submit_join_wait_reuse_and_remeasure(env):
 
     _wait_for(lambda: len(_invocations(ctl)) == 1)
     inv = _invocations(ctl)[0]
-    assert inv["role"] == "worker"
+    assert inv["role"] == "worker" and inv["agent_id"] == "w-1"
     assert inv["argv"][:7] == ["test", "Demo", "--workspace", str(ws), "--sha", sha, "--level"]
     assert inv["argv"][7] == "standard"
 
@@ -154,7 +155,7 @@ def test_submit_join_wait_reuse_and_remeasure(env):
     final = test_runs.wait(ws, fresh["request_id"], 10)
     assert final["status"] == "finished"
     assert "--remeasure" in _invocations(ctl)[-1]["argv"]
-    assert _invocations(ctl)[-1]["role"] is None
+    assert _invocations(ctl)[-1]["role"] is None and _invocations(ctl)[-1]["agent_id"] is None
 
 
 def test_failed_exit_and_build_only_level(env, monkeypatch):
@@ -336,7 +337,7 @@ def test_public_view_and_compact_line_are_bounded():
     assert len(line) <= 600
     failed = test_runs.compact_line({"problem": "Demo", "sha": "1" * 40, "level": "smoke", "status": "failed",
                                      "error": "line one\nssh: connect refused"})
-    assert failed == "Demo 1111111 smoke failed ?/? · ssh: connect refused"
+    assert failed == "Demo 1111111 smoke failed · ssh: connect refused"
 
 
 def test_mcp_test_tools_roles_and_alias(env):
@@ -475,3 +476,81 @@ def test_probe_level_bounds_and_non_formal_record(env):
     inv = _invocations(ctl)[-1]["argv"]
     assert inv[inv.index("--level") + 1] == "smoke"
     assert ["--case", "01", "--case", "02"] == inv[inv.index("--case"):]
+
+
+def test_build_only_exit_2_is_failed_and_surfaces_compiler_error(env):
+    ws, sha = env["ws"], env["sha"]
+    dead = subprocess.Popen([sys.executable, "-c", "pass"])
+    dead.wait()
+
+    fail_rid = "1" * 32
+    fail_log = test_runs.registry_dir(ws) / f"{fail_rid}.log"
+    fail_log.parent.mkdir(parents=True, exist_ok=True)
+    fail_log.write_text(
+        "[TEMPLATE] cmake build (-j4)\n"
+        "/srv/work/kernel.asc:142:23: error: non-pointer variable bh is not allowed\n"
+        "gmake[2]: *** [CMakeFiles/sample.dir/kernel.asc.o] Error 1\n"
+        "gmake: *** [Makefile:91: all] Error 2\n"
+        + json.dumps({"title": "Demo", "sha": sha, "exit_code": 2, "build_only": True}) + "\n"
+    )
+    test_runs._write(ws, {
+        "request_id": fail_rid, "problem": "Demo", "sha": sha, "level": "build", "cases": [],
+        "build_only": True, "status": "running", "pid": dead.pid, "log": str(fail_log),
+        "agent_id": "agy-arch", "delivered": False, "created_at": "2026-01-01T00:00:00+00:00",
+    })
+    failed = test_runs.refresh(ws, fail_rid)
+    assert failed["status"] == "failed" and failed["exit_code"] == 2
+    assert "non-pointer variable bh is not allowed" in failed["error"]
+    assert not failed["error"].strip().endswith("}")
+    assert test_runs.compact_line(failed) == (
+        f"Demo {sha[:7]} build failed · /srv/work/kernel.asc:142:23: error: non-pointer variable bh is not allowed"
+    )
+
+    ok_rid = "2" * 32
+    ok_log = test_runs.registry_dir(ws) / f"{ok_rid}.log"
+    ok_log.write_text(
+        "[TEMPLATE] cmake build (-j4)\n"
+        + json.dumps({"title": "Demo", "sha": sha, "exit_code": 0, "build_only": True}) + "\n"
+    )
+    test_runs._write(ws, {
+        "request_id": ok_rid, "problem": "Demo", "sha": sha, "level": "build", "cases": [],
+        "build_only": True, "status": "running", "pid": dead.pid, "log": str(ok_log),
+        "agent_id": "agy-arch", "delivered": False, "created_at": "2026-01-01T00:00:01+00:00",
+    })
+    ok = test_runs.refresh(ws, ok_rid)
+    assert ok["status"] == "finished" and ok["exit_code"] == 0
+    assert test_runs.compact_line(ok) == f"Demo {sha[:7]} build finished"
+
+    bare_build_fail = {
+        "problem": "Demo", "sha": sha, "level": "build", "build_only": True,
+        "status": "failed", "exit_code": 2,
+    }
+    assert test_runs.compact_line(bare_build_fail) == f"Demo {sha[:7]} build failed · exit_code=2"
+
+
+def test_compact_line_deferred_and_missing_counts():
+    reason = "An experiment is already admitted for this problem. Use its result before scheduling another."
+    deferred = {
+        "problem": "SgemmFp16Cube", "sha": "ecc8d62abcdef", "level": "probe",
+        "status": "failed", "deferred": True, "exit_code": 75, "reason": reason,
+    }
+    assert test_runs.compact_line(deferred) == f"SgemmFp16Cube ecc8d62 probe deferred · {reason}"
+
+    deferred_by_code = {
+        "problem": "SgemmFp16Cube", "sha": "ecc8d62abcdef", "level": "probe",
+        "status": "failed", "exit_code": 75, "reason": reason,
+    }
+    assert test_runs.compact_line(deferred_by_code) == f"SgemmFp16Cube ecc8d62 probe deferred · {reason}"
+
+    empty_summary = {
+        "problem": "Demo", "sha": "1" * 40, "level": "smoke",
+        "status": "failed", "digest": {"summary": {}}, "error": "boom",
+    }
+    assert test_runs.compact_line(empty_summary) == "Demo 1111111 smoke failed · boom"
+    assert "?/?" not in test_runs.compact_line(empty_summary)
+
+    probe_ok = {
+        "problem": "Demo", "sha": "1" * 40, "level": "probe",
+        "status": "finished", "digest": {"summary": {"passed": 2, "total": 2}},
+    }
+    assert test_runs.compact_line(probe_ok) == "Demo 1111111 probe finished 2/2"

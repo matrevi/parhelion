@@ -10,6 +10,7 @@ import datetime
 import fcntl
 import json
 import os
+import re
 import signal
 import subprocess
 import threading
@@ -283,6 +284,10 @@ def submit(ws: Path, *, problem: str, sha: str | None = None, level: str | None 
         env = dict(os.environ)
         if role == "worker":
             env["PARHELION_MCP_ROLE"] = "worker"
+        if agent_id:
+            env["PARHELION_AGENT_ID"] = str(agent_id)
+        else:
+            env.pop("PARHELION_AGENT_ID", None)
         try:
             with log_path.open("wb") as log_fh:
                 proc = subprocess.Popen(cmd, cwd=str(ws), stdin=subprocess.DEVNULL, stdout=log_fh,
@@ -332,8 +337,41 @@ def _final_json(text: str) -> dict[str, Any] | None:
     return None
 
 
+_COMPILER_ERROR_RE = re.compile(
+    r"(?:^|\s)(?:fatal\s+)?error:|CMake Error|undefined reference to",
+    re.IGNORECASE,
+)
+
+
+def _is_build_only(record: dict[str, Any]) -> bool:
+    return bool(record.get("build_only")) or record.get("level") == "build"
+
+
+def _strip_final_json(text: str) -> str:
+    lines = text.splitlines()
+    while lines and not lines[-1].strip():
+        lines.pop()
+    if lines and lines[-1].strip().startswith("{"):
+        try:
+            if isinstance(json.loads(lines[-1].strip()), dict):
+                lines.pop()
+        except ValueError:
+            pass
+    return "\n".join(lines).strip()
+
+
+def _first_compiler_error(text: str) -> str | None:
+    for line in text.splitlines():
+        stripped = line.strip()
+        if not stripped or stripped.startswith(STARTED_PREFIX) or stripped.startswith("{"):
+            continue
+        if _COMPILER_ERROR_RE.search(stripped):
+            return stripped
+    return None
+
+
 def _finalize(ws: Path | str, record: dict[str, Any], *, returncode: int | None = None) -> dict[str, Any]:
-    """Settle a run from its log: last JSON line wins; exit 0/2 is finished, anything else failed."""
+    """Settle a run from its log: last JSON line wins; build_only needs exit 0, others allow 0/2."""
     request_id = record["request_id"]
     with _flock(_record_path(ws, request_id).with_suffix(".lock")):
         current = _read(ws, request_id) or dict(record)
@@ -348,15 +386,34 @@ def _finalize(ws: Path | str, record: dict[str, Any], *, returncode: int | None 
             fields["formal"] = False
             if isinstance(fields.get("digest"), dict):
                 fields["digest"] = {**fields["digest"], "formal": False}
+        is_build_only = _is_build_only(current)
         exit_code = fields.get("exit_code", returncode)
         fields["exit_code"] = exit_code
         if current.get("cancel_requested"):
             fields["status"] = "cancelled"
-        elif final is not None and exit_code in (0, 2):
+        elif final is not None and (exit_code == 0 if is_build_only else exit_code in (0, 2)):
             fields["status"] = "finished"
         else:
             fields["status"] = "failed"
-            fields["error"] = text[-1500:] or f"test command exited with {returncode}"
+            body = _strip_final_json(text) if final is not None else text.strip()
+            if is_build_only:
+                first_err = _first_compiler_error(body)
+                tail = body[-1500:]
+                if first_err:
+                    tail_lines = [ln.strip() for ln in tail.splitlines() if ln.strip()]
+                    if not tail_lines or tail_lines[-1] != first_err:
+                        budget = 1500 - len(first_err) - 1
+                        prefix = tail[-budget:] if budget > 0 else ""
+                        fields["error"] = f"{prefix}\n{first_err}".strip() if prefix else first_err[:1500]
+                    else:
+                        fields["error"] = tail
+                else:
+                    fields["error"] = tail or f"build failed (exit_code={exit_code})"
+            elif fields.get("deferred") and fields.get("reason"):
+                fields["error"] = str(fields["reason"])[:1500]
+            else:
+                code = exit_code if exit_code is not None else returncode
+                fields["error"] = body[-1500:] or f"test command exited with {code}"
         current.update(fields)
         _write(ws, current)
     _ledger_settled(ws, current)
@@ -672,10 +729,16 @@ def compact_line(record: dict[str, Any]) -> str:
     """Summarize the run, identifying same-job paired and historical timing evidence separately."""
     digest = record.get("digest") if isinstance(record.get("digest"), dict) else {}
     summary = digest.get("summary") if isinstance(digest.get("summary"), dict) else {}
-    passed = summary.get("passed", "?")
-    total = summary.get("total", "?")
-    line = (f"{record.get('problem')} {str(record.get('sha') or '')[:7]} {record.get('level')} "
-            f"{record.get('status')} {passed}/{total}")
+    is_build_only = _is_build_only(record)
+    is_deferred = bool(record.get("deferred")) or record.get("exit_code") == 75
+    status_label = "deferred" if (is_deferred and record.get("status") != "finished") else record.get("status")
+    line = f"{record.get('problem')} {str(record.get('sha') or '')[:7]} {record.get('level')} {status_label}"
+    has_counts = (not is_build_only and not is_deferred
+                  and (summary.get("passed") is not None or summary.get("total") is not None))
+    if has_counts:
+        passed = "?" if summary.get("passed") is None else summary.get("passed")
+        total = "?" if summary.get("total") is None else summary.get("total")
+        line += f" {passed}/{total}"
     for field, metric, ref, label in (("paired", "geomean_ratio", "base", "同机配对"),
                                       ("baseline", "geomean_speedup", "sha", "历史摘要")):
         evidence = digest.get(field)
@@ -691,8 +754,12 @@ def compact_line(record: dict[str, Any]) -> str:
         cid, min_us = max(slow, key=lambda item: item[1])
         line += f" · 慢例 {cid} {_fmt_num(min_us)}µs"
     if record.get("status") != "finished":
-        error_tail = str(record.get("error") or "").strip().splitlines()
-        why = str(record.get("reason") or (error_tail[-1] if error_tail else "")).strip()
+        raw_error = str(record.get("error") or "").strip()
+        error_tail = [ln.strip() for ln in raw_error.splitlines() if ln.strip()]
+        first_err = _first_compiler_error(raw_error) if is_build_only else None
+        why = str(record.get("reason") or first_err or (error_tail[-1] if error_tail else "")).strip()
+        if not why and is_build_only and record.get("exit_code") is not None:
+            why = f"exit_code={record.get('exit_code')}"
         if why:
             line += f" · {why}"
     return line[:LINE_LIMIT]
