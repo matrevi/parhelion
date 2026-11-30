@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import fcntl
+import os
 import re
 import subprocess
 from pathlib import Path
@@ -31,20 +32,57 @@ def resolve_problem_repo(workspace: Path, problem: str) -> tuple[str, Path, dict
     return problem, (ws / problem).resolve(), None
 
 
+def validate_base_commit(repo: Path, base_sha: str) -> None:
+    if not re.fullmatch(r"[0-9a-f]{40}", base_sha):
+        raise ValueError("base_sha must be a full Git commit SHA")
+    obj = subprocess.run(["git", "--no-replace-objects", "-C", str(repo), "cat-file", "-t", base_sha],
+                         capture_output=True, text=True, timeout=5, env={**os.environ, "GIT_NO_LAZY_FETCH": "1"})
+    if obj.returncode or obj.stdout.strip() != "commit":
+        raise ValueError(f"Requested base commit {base_sha} is unavailable in {repo.name}")
+
+
+def unused_base_track(repo: Path, preferred: str, base_sha: str) -> str:
+    """Select a fresh path/ref without touching existing worktrees, branches or local changes."""
+    if (repo / ".worktrees").is_symlink():
+        raise ValueError("Isolated checkout root cannot be a symlink")
+    known = subprocess.run(["git", "-C", str(repo), "worktree", "list", "--porcelain", "-z"],
+                           capture_output=True, check=True, timeout=5).stdout
+    registered = {os.fsdecode(entry[9:]) for entry in known.split(b"\0") if entry.startswith(b"worktree ")}
+    track = preferred
+    suffix = 0
+    while True:
+        path = repo / ".worktrees" / track
+        ref = subprocess.run(["git", "-C", str(repo), "show-ref", "--verify", "--quiet", "refs/heads/" + track],
+                             capture_output=True, timeout=5)
+        if ref.returncode not in (0, 1):
+            raise RuntimeError("Unable to inspect seat branch")
+        if str(path) not in registered and not path.exists() and not path.is_symlink() and ref.returncode == 1:
+            return track
+        suffix += 1
+        track = f"{preferred}-{base_sha[:12]}" + (f"-{suffix}" if suffix > 1 else "")
+
+
 def prepare_session_worktree(
     workspace: Path,
     problem: str,
     track_name: str = "",
     use_main: bool = False,
+    base_sha: str = "",
 ) -> Path:
     """Create or reuse `<problem_repo>/.worktrees/<track>` safely (no-op if `use_main=True`)."""
     ws = workspace.expanduser().resolve()
     title, repo_dir, _ = resolve_problem_repo(ws, problem)
+    if base_sha:
+        if use_main or not repo_dir.is_relative_to(ws) or repo_dir == ws:
+            raise ValueError("An explicit baseline requires an isolated problem checkout")
+        if (repo_dir / ".worktrees").is_symlink():
+            raise ValueError("Isolated checkout root cannot be a symlink")
+        validate_base_commit(repo_dir, base_sha)
     if use_main or not repo_dir.is_dir() or not (repo_dir / ".git").exists():
         return repo_dir
 
     head_chk = subprocess.run(
-        ["git", "-C", str(repo_dir), "rev-parse", "--verify", "HEAD"],
+        ["git", "-C", str(repo_dir), "rev-parse", "--verify", base_sha or "HEAD"],
         stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=5.0,
     )
     if head_chk.returncode != 0:
@@ -53,7 +91,7 @@ def prepare_session_worktree(
     raw_track = track_name.strip() if track_name else f"tune-{_cfg.utc_now().strftime('%Y%m%d-%H%M%S')}"
     safe_track = re.sub(r"[^A-Za-z0-9._-]+", "-", raw_track).strip("-.") or "tune"
     wt_dir = repo_dir / ".worktrees" / safe_track
-    if wt_dir.exists() and (wt_dir / ".git").exists():
+    if not base_sha and wt_dir.exists() and (wt_dir / ".git").exists():
         return wt_dir.resolve()
 
     wt_dir.parent.mkdir(parents=True, exist_ok=True)
@@ -61,7 +99,10 @@ def prepare_session_worktree(
     with lock_path.open("a", encoding="utf-8") as lfh:
         fcntl.flock(lfh, fcntl.LOCK_EX)
         try:
-            if wt_dir.exists() and (wt_dir / ".git").exists():
+            if base_sha:
+                safe_track = unused_base_track(repo_dir, safe_track, base_sha)
+                wt_dir = repo_dir / ".worktrees" / safe_track
+            elif wt_dir.exists() and (wt_dir / ".git").exists():
                 return wt_dir.resolve()
             branch_chk = subprocess.run(
                 ["git", "-C", str(repo_dir), "rev-parse", "--verify", f"refs/heads/{safe_track}"],
@@ -69,12 +110,17 @@ def prepare_session_worktree(
             )
             cmd = (
                 ["git", "-C", str(repo_dir), "worktree", "add", str(wt_dir), safe_track]
-                if branch_chk.returncode == 0
-                else ["git", "-C", str(repo_dir), "worktree", "add", "-b", safe_track, str(wt_dir), "HEAD"]
+                if not base_sha and branch_chk.returncode == 0
+                else ["git", "-C", str(repo_dir), "worktree", "add", "-b", safe_track, str(wt_dir), base_sha or "HEAD"]
             )
             proc = subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=15.0)
             if proc.returncode != 0:
                 raise RuntimeError(f"Failed to prepare worktree for {title} at {wt_dir}: {(proc.stderr or proc.stdout).strip()}")
+            if base_sha:
+                actual = subprocess.run(["git", "-C", str(wt_dir), "rev-parse", "--verify", "HEAD"],
+                                        capture_output=True, text=True, check=True, timeout=5)
+                if actual.stdout.strip() != base_sha:
+                    raise RuntimeError("New seat HEAD differs from the requested base commit")
         finally:
             fcntl.flock(lfh, fcntl.LOCK_UN)
     return wt_dir.resolve()

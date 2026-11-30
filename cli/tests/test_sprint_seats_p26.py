@@ -522,3 +522,55 @@ def test_a_daemon_shutdown_leaves_seats_resumable(env):
     rec = mgr._store(ws).get_agent(aid)
     assert rec["status"] == "error" and "follow-up" in rec["error"]
     assert mgr.send_message(ws, aid, "continue")["woken"]
+
+
+def test_explicit_base_replacement_preserves_old_track_and_reuses_live_seat(env):
+    from opsb_core.agents.sprint import start_sprint
+    ws, mgr = env
+    title, = _make_contest(ws, 1)
+    repo = ws / title
+
+    def git(*args):
+        return subprocess.run(["git", "-C", str(repo), *args], text=True,
+                              capture_output=True, check=True).stdout.strip()
+
+    base = git("rev-parse", "HEAD")
+    (repo / "kernel.asc").write_text("// later\n")
+    git("commit", "-am", "later")
+    current = git("rev-parse", "HEAD")
+    original = repo / ".worktrees" / "sprint-replace-1"
+    git("worktree", "add", "-b", "sprint-replace-1", str(original), "HEAD")
+    (original / "local-only.h").write_text("// keep")
+    args = {"driver": "deepseek", "problems": [{"title": title, "base_sha": base}], "replace": [title]}
+    preview = start_sprint(mgr, ws, preview=True, **args)
+    assert preview["assignments"] == []
+    planned, = preview["replaced"]
+    assert planned["branch"] == "sprint-replace-1-" + base[:12]
+    assert planned["base_sha"] == base and not Path(planned["worktree"]).exists()
+    actual = start_sprint(mgr, ws, **args)
+    assert actual["ok"] and actual["assignments"] == []
+    started, = actual["replaced"]
+    assert started["branch"] == planned["branch"] and started["worktree"] == planned["worktree"]
+    assert git("-C", started["worktree"], "rev-parse", "HEAD") == base
+    assert git("rev-parse", "sprint-replace-1") == current and (original / "local-only.h").is_file()
+    reused, = start_sprint(mgr, ws, **args)["replaced"]
+    assert reused["state"] == "existing" and reused["agent_id"] == started["agent_id"]
+    assert reused["branch"] == started["branch"]
+
+
+def test_explicit_base_solo_and_invalid_object_are_mutation_free_in_preview(env):
+    from opsb_core.agents.sprint import start_sprint
+    ws, mgr = env
+    title, = _make_contest(ws, 1)
+    repo = ws / title
+    base = subprocess.check_output(["git", "-C", repo, "rev-parse", "HEAD"], text=True).strip()
+    args = {"driver": "deepseek", "problems": [{"title": title, "base_sha": base}]}
+    planned, = start_sprint(mgr, ws, preview=True, **args)["assignments"]
+    assert planned["branch"] == "sprint-solo" and planned["base_sha"] == base
+    assert not Path(planned["worktree"]).exists()
+    for value in ("HEAD", "0" * 40):
+        with pytest.raises(ValueError, match="full Git commit SHA|unavailable"):
+            start_sprint(mgr, ws, problems=[{"title": title, "base_sha": value}], driver="deepseek")
+    assert not mgr._store(ws).list_agents(limit=-1)
+    started, = start_sprint(mgr, ws, **args)["assignments"]
+    assert started["state"] == "started" and Path(started["worktree"]).is_dir()
