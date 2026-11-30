@@ -245,15 +245,24 @@ def test_broadcast_reaches_every_running_seat_but_the_sender(mesh):
     sender = _spawn(mgr, ws, axis="algorithm")
     mate_a = _spawn(mgr, ws, axis="dataflow")
     mate_b = _spawn(mgr, ws, problem="Op2", axis="algorithm")
+    # 5.0.5: a problem-seated worker's to="all" reaches only same-problem teammates, never other problems.
     out = mgr.squad(ws, sender, to="all", claim="the small bucket repeats once",
                     evidence={"class": "local", "ref": "run-2026"})
     assert out["ok"] is True and out["broadcast"] is True
-    assert sorted(out["recipients"]) == sorted([mate_a, mate_b])
+    assert out["recipients"] == [mate_a]
     assert _pending(ws, sender) == []  # never to itself
-    assert len(_pending(ws, mate_a)) == 1 and len(_pending(ws, mate_b)) == 1
+    assert len(_pending(ws, mate_a)) == 1 and _pending(ws, mate_b) == []
+
+    # An unseated workspace-level seat (e.g. knowledge with problem="") still broadcasts workspace-wide.
+    kb_seat = _spawn(mgr, ws, problem="", axis="knowledge", role="knowledge")
+    ws_out = mgr.squad(ws, kb_seat, to="all", claim="cross-problem hardware law",
+                       evidence={"class": "paired", "ref": "pair-2026"})
+    assert ws_out["ok"] is True and ws_out["broadcast"] is True
+    assert sorted(ws_out["recipients"]) == sorted([sender, mate_a, mate_b])
+    assert _pending(ws, kb_seat) == []
     # the cross-problem recipient's ledger row lands in its own problem
     rows = ledger_store.read_rows(ledger_store.problem_dir(ws, "Op2") / f"{mate_b}.jsonl")
-    assert rows and rows[-1]["source"] == "peer" and "evidence local" in rows[-1]["why"]
+    assert rows and rows[-1]["source"] == "peer" and "evidence paired" in rows[-1]["why"]
 
 
 def test_worker_broadcast_is_limited_to_one_per_ten_minutes(mesh):

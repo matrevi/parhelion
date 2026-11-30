@@ -292,10 +292,14 @@ def test_squad_addresses_by_role_name_all_and_lists_teammates_on_error(env):
                      request_id="r1", evidence=ev)["duplicate"]
     assert mgr.squad(ws, sender, recipient="bench-author", message="check", evidence=ev)["recipient"] == author
 
-    # 4.3 P27: "all" is the whole workspace, not only this problem's mates.
+    # 5.0.5: for a problem-seated worker, "all" reaches same-problem mates only (never elsewhere).
     everyone = mgr.squad(ws, sender, recipient="all", message="x" * 5000, evidence=ev)
-    assert everyone["ok"] and set(everyone["recipients"]) == {dataflow, author, elsewhere}
+    assert everyone["ok"] and set(everyone["recipients"]) == {dataflow, author}
+    assert elsewhere not in everyone["recipients"]
     assert everyone["hint"]  # 4.2 F: the body is attached and the sender is told to write a claim
+    # The orchestrator still fans out workspace-wide.
+    orch_all = mgr.squad(ws, "orchestrator", recipient="all", claim="workspace directive", evidence=ev)
+    assert orch_all["ok"] and set(orch_all["recipients"]) == {sender, dataflow, author, elsewhere}
     for target in everyone["recipients"]:
         mgr._flush_peer(ws, target)
     body = next(m["body"] for m in store.list_messages(agent_id=author, limit=50, include_squad=True)

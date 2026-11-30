@@ -47,7 +47,8 @@ DEFAULT_WAIT_SEC = 25.0
 STAGNATION_STREAK_THRESHOLD = 6
 STRATEGIC_KINDS = frozenset({"breakthrough", "stagnation", "escape_zero", "directive", "question", "error"})
 PROVIDER_FAULT = re.compile(
-    r"insufficient balance|insufficient_quota|quota exceeded|billing|payment required|\b402\b|\b401\b"
+    r"insufficient balance|insufficient_quota|quota exceeded|individual quota reached|model capacity"
+    r"|billing|payment required|\b402\b|\b401\b"
     r"|unauthori[sz]ed|invalid api key|rate limit|\b429\b", re.I)
 SUSPENDED_ERROR = "suspended: provider fault"
 DAEMON_STOPPED = "Daemon stopped; send a follow-up to resume this seat."
@@ -237,7 +238,7 @@ class _WorkerRunner:
     def _should_compact(self) -> bool:
         """At a boundary once the context is past the floor; the threshold stays the hard ceiling."""
         from . import compact_window
-        boundary, self._boundary = self._boundary, ""
+        boundary = self._boundary
         try:
             cfg = _cfg.ConfigRepository.load()
         except Exception:
@@ -245,7 +246,10 @@ class _WorkerRunner:
         ok, self.compact_reason = compact_window.should_compact(
             self._context_tokens, self._context_window, boundary=boundary, cfg=cfg,
             tool_in_flight=bool(self._tools_running), percent=self._context_percent,
-            threshold=compact_threshold(self._context_window, cfg))
+            threshold=compact_threshold(self._context_window, cfg),
+            squad_turn=self.squad_turn)
+        if not self.squad_turn or ok:
+            self._boundary = ""
         return ok
 
     def _checkpoint(self, rec: dict[str, Any], reply: str) -> str:
@@ -547,7 +551,9 @@ class AgentMeshManager:
             if not request_id or not agent_id:
                 continue
             ledger_auto.guard(ledger_auto.on_test_settled, ws, record)  # idempotent backstop of the settle hook
-            self._note_boundary(agent_id, "test_terminal")
+            from . import compact_window
+            if compact_window.is_test_boundary(record):
+                self._note_boundary(agent_id, "test_terminal")
             line = test_runs.result_message(record, ws)  # brief line, or the bounded full digest
             msg = store.append_message(agent_id, "orch_to_worker", "test_result", line,
                                        problem=str(record.get("problem") or ""), event_key=f"test:{request_id}")
@@ -1117,46 +1123,52 @@ class AgentMeshManager:
               evidence=None, ask=""):
         """List teammates, or queue one peer envelope per target (4.2 F; ``to`` is ``recipient``).
 
-        4.3 P27: ``recipient="all"`` (or ``to="all"``) is a *workspace-wide* broadcast to every
-        running seat except the sender. A worker seat is limited to one broadcast per
-        ``peer.BROADCAST_MIN_SEC``; the orchestrator (no seat of its own) is never limited. The
-        evidence class is required on a send and decides the ``待验证`` mark the recipient reads.
+        5.0.5: for problem-seated workers, ``recipient="all"`` (or ``to="all"``) delivers ONLY to
+        running teammates on the same problem (excluding the sender). Workspace-wide ``all`` fan-out
+        is reserved for the orchestrator and unseated workspace-level roles (e.g. ``knowledge`` with
+        no bound problem). A worker seat is limited to one broadcast per ``peer.broadcast_window``;
+        the orchestrator (no seat of its own) is never limited. The evidence class decides the
+        ``待验证`` mark the recipient reads.
         """
         ws = Path(ws).expanduser().resolve()
         recipient = recipient or to
         store = self._store(ws)
         me = store.get_agent(sender)
-        seated = bool(me and me.get("problem"))
-        if seated and me["status"] in ("stopped", "error"):
+        me_problem = str((me or {}).get("problem") or "").strip()
+        seated = bool(me and me_problem and me_problem != ws.name)
+        if me and me["status"] in ("stopped", "error"):
             raise ValueError("An active problem worker is required")
         role = str((me or {}).get("role_label") or ("worker" if seated else "orchestrator")).strip().lower()
         running = {a["agent_id"]: a for a in store.list_agents(include_stopped=False, limit=-1)
                    if a["agent_id"] != sender}
         mates = {aid: a for aid, a in running.items()
-                 if seated and a.get("problem") == me["problem"]}
+                 if seated and a.get("problem") == me_problem}
         if not recipient and not any(str(v or "").strip() for v in (message, claim, evidence, ask)) \
                 and not refs:
-            return {"ok": True, "problem": (me or {}).get("problem") or "", "role": role, "peers": [
+            return {"ok": True, "problem": me_problem if seated else "", "role": role, "peers": [
                 {k: a[k] for k in ("agent_id", "role_label", "axis", "driver", "status", "problem")}
                 for a in (mates if seated else running).values()]}
         if len(request_id) > 128:
             raise ValueError("request_id is limited to 128 characters")
         is_all = recipient.strip().lower() == "all" and "all" not in mates
         if is_all:
-            targets = list(running)
+            targets = list(mates) if seated else list(running)
             gate = peer.broadcast_gate(ws, sender, role=role, evidence=evidence)
             if not gate["allowed"]:
+                scope_label = f"{me_problem} squad" if seated else "workspace"
                 return {"ok": False, "broadcast": True, "limited": True, "delivered": False,
-                        "reason": (f"a {role} seat sends at most one workspace broadcast per "
+                        "reason": (f"a {role} seat sends at most one {scope_label} broadcast per "
                                    f"{gate['window_sec'] // 60} minutes; retry in "
                                    f"{int(gate['retry_after_sec'])}s or send to named seats"),
                         "retry_after_sec": gate["retry_after_sec"], "recipients": []}
             if not targets:
+                empty_reason = (f"no other running seat for {me_problem}" if seated
+                                else "no other running seat in this workspace")
                 return {"ok": False, "broadcast": True, "limited": False, "delivered": False,
-                        "reason": "no other running seat in this workspace", "recipients": []}
+                        "reason": empty_reason, "recipients": []}
         else:
             targets = self._squad_targets(mates if seated else running, recipient)
-        out = peer.send(workspace=ws, sender=sender, problem=str((me or {}).get("problem") or ""),
+        out = peer.send(workspace=ws, sender=sender, problem=me_problem if seated else "",
                         targets=targets,
                         broadcast=is_all, request_id=request_id, claim=claim, message=message, refs=refs,
                         evidence=evidence, ask=ask, flush=lambda target: self._peer_poke(ws, target),

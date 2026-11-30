@@ -430,9 +430,12 @@ def tool_parhelion_test(args: dict[str, Any], workspace: Path) -> dict[str, Any]
     if reused is not None:
         return reused
     advisory = _near_duplicate_advisory(workspace, title, sha, level, args, agent_id)
+    remeasure = bool(args.get("remeasure", False)) or (
+        bool(args.get("force_rerun", False)) and bool(str(args.get("reason") or "").strip())
+    )
     view = test_runs.submit(
         workspace, problem=title, sha=sha, level=level,
-        cases=args.get("cases") or [], remeasure=bool(args.get("remeasure", False)),
+        cases=args.get("cases") or [], remeasure=remeasure,
         build_only=bool(args.get("build_only", False)), agent_id=agent_id, role=role,
         compare=str(args.get("compare") or "").strip() or None,
         result_format=result_format,

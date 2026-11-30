@@ -44,8 +44,9 @@ TASKS = {
     "recon": ("Read-only reconnaissance. Do not run tests and do not enqueue submissions (gate previews only). "
               "Read the problem repository, receipts, per-case and bottleneck views, then deliver one blueprint: "
               "the measured bottleneck split, 2-3 candidate mechanisms with their evidence, and which "
-              "implementation seat should own each one. Send it with parhelion_squad to the implementation "
-              "seats (recipient all works) and record it with parhelion_note."),
+              "implementation seat should own each one. Send it with parhelion_squad to this problem's "
+              "implementation seats (recipient all reaches same-problem teammates only) and record it with "
+              "parhelion_note."),
     "impl": ("Own one bottleneck split of this problem inside a pipeline: the recon blueprint and the ledger name "
              "the mechanisms, you own the ones assigned to you. Keep your branch independent, measure with "
              "parhelion_test, and hand the SHA to the integrator seat with parhelion_squad instead of submitting "
@@ -69,7 +70,8 @@ TASKS = {
                   "rewrites, zero-TPipe/raw-UB layouts, execution-unit switches, or hot/cold path splits). "
                   "Use parhelion_inspect (SDK/ELF/history) to verify hardware facts and parhelion_test "
                   "(level=probe) on your own branch to prototype core assumptions, then share the blueprint "
-                  "and measured or prototype SHAs with teammates via parhelion_squad."),
+                  "and measured or prototype SHAs with same-problem teammates via parhelion_squad (prefer "
+                  "named seat; recipient all reaches this problem only)."),
 }
 
 #: Worker subroles outside the plain worker table; the MCP tool filter and the brief contracts share them.

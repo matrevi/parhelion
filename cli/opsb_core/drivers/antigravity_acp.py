@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import select
 import subprocess
 import time
@@ -13,6 +14,33 @@ from .. import __version__ as _OPSB_VERSION
 from .. import config as _cfg
 from .. import worker_sandbox
 from .macos_gui import build_parhelion_mcp_command
+
+#: Antigravity ACP emits quota/capacity exhaustion as a plain `end_turn` text banner (often prefixed
+#: with `⚠`) rather than a JSON-RPC error. Match those banners precisely without false-triggering on
+#: ordinary assistant replies that mention numbers like 429 µs or long engineering prose.
+_ACP_QUOTA_BANNER_LINE = re.compile(
+    r"^\s*⚠\s*.*(?:individual quota reached|model capacity|quota exceeded|insufficient_quota|rate limit)",
+    re.I,
+)
+_ACP_QUOTA_SHORT_REPLY = re.compile(
+    r"individual quota reached|model capacity",
+    re.I,
+)
+_ACP_QUOTA_SHORT_MAX_CHARS = 400
+
+
+def detect_acp_text_provider_fault(text: str) -> str:
+    """Return the matched quota/capacity banner when ACP reports a provider fault as plain text."""
+    stripped = str(text or "").strip()
+    if not stripped:
+        return ""
+    for line in stripped.splitlines():
+        clean = line.strip()
+        if clean and _ACP_QUOTA_BANNER_LINE.search(clean):
+            return clean
+    if len(stripped) <= _ACP_QUOTA_SHORT_MAX_CHARS and _ACP_QUOTA_SHORT_REPLY.search(stripped):
+        return " ".join(stripped.split())
+    return ""
 
 
 class AcpSessionClient:
@@ -264,6 +292,9 @@ class AcpSessionClient:
         result = dict(resp.get("result") or {})
         if self.last_assistant_chunks and "text" not in result:
             result["text"] = "".join(self.last_assistant_chunks).strip()
+        fault = detect_acp_text_provider_fault(str(result.get("text") or ""))
+        if fault:
+            raise RuntimeError(f"ACP provider fault: {fault}")
         return result
 
     def cancel_session(self, session_id: str) -> None:

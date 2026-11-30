@@ -2,6 +2,15 @@
 
 > 设计：[00-OVERVIEW.md](00-OVERVIEW.md) · 详细设计：[10-DETAILED-INDEX.md](10-DETAILED-INDEX.md) · v5.0 Glass Lab：[../v5/00-MASTER-PLAN.md](../v5/00-MASTER-PLAN.md)
 
+## 5.0.5 — 多席位效率与配额保护：同题 `squad(all)` 隔离、ACP 配额熔断与边界压缩降噪
+
+- **同题席位 `parhelion_squad(recipient="all")` 严格收敛至同题队友**：`cli/opsb_core/agents/manager.py` 的 `AgentMeshManager.squad()` 对绑定题目的 worker 席位将 `recipient="all"` / `to="all"` 仅投递至同题运行中的 `mates`（排除发送者），彻底消除 80%+ 跨题广播噪声与无效唤醒；仅主控（`orchestrator`）与无绑定题目的工作区级席位（如全局 `knowledge` / `problem == ""`）保留全工作区 `all` 广播能力。同步更新 `cli/opsb_core/drivers/brief.py` 与 `cli/opsb_core/agents/seat_plan.py` 明确 `all` 仅触达同题队友。
+- **识别 Gemini 4 Neon / Antigravity ACP 纯文本配额与容量熔断**：`cli/opsb_core/agents/manager.py` 的 `PROVIDER_FAULT` 新增 `individual quota reached|model capacity` 匹配；`cli/opsb_core/drivers/antigravity_acp.py` 新增 `detect_acp_text_provider_fault()` 并在 `AcpSessionClient.send_prompt()` 检测到 `⚠ Individual quota reached` / `model capacity` 等 `end_turn` 文本横幅时直接抛出 `RuntimeError`（同时避免误判含 `429 us` 等普通正文回复），立即触发 `antigravity` 驱动级熔断，杜绝配额耗尽后的空转压缩与重试风暴。
+- **跳过 `squad_turn` 与轻量 `build`/`probe` 完成时的边界压缩**：`cli/opsb_core/agents/compact_window.py` 新增 `is_test_boundary()`（仅 `standard` / `final` 且非 `build_only` 触发 `test_terminal`），并在 `should_compact()` 中支持 `squad_turn=True` 时跳过边界压缩（仅在触及 `agents.compact_tokens` 硬上限或 `70%` 窗口安全阀时仍触发 `hard_cap`）；`manager.py` 在 `squad_turn` 跳过期间保留未消费边界供下一正常回合评估。确认配置键精确为 `agents.compact_tokens`（区间 `[80000, 600000]`）与 `agents.compact_floor_percent`（区间 `[10, 100]`）。
+- **修复 `parhelion_test(force_rerun=True, reason=...)` 30 分钟内仍命中去重缓存的问题**：`cli/opsb_core/mcp/handlers_bench.py` 在同时传入 `force_rerun=True` 与非空 `reason` 时自动透传 `remeasure=True` 至 `test_runs.submit`，确保端到端绕过 `retest.intercept` 与 30 分钟结果复用窗口。
+- **测试覆盖**：新增 `cli/tests/test_v5_0_5_efficiency.py`（14 项回归测试）并更新既有广播断言，全量 `pytest` 通过（`1212 passed`）。
+- **运维提示**：本次改动涉及 `agents/manager.py`、`agents/compact_window.py`、`drivers/antigravity_acp.py`（均不在守护进程热重载白名单内），需执行一次 `opsb daemon stop && opsb daemon start --background` 生效；未改动 Swift 代码，无需重编 `Parhelion.app`。
+
 ## 5.0.4 — 本地 Bench 6×–10× 提速：非计时正确性变体免重复采样、`final` 瘦身与 `plausibility` 同源比对
 
 - **排除 `wa-repro` / `hidden-final` 变体的冗余计时与 Profiler 采样**：`scheduler/suite.py` 的 `timed_ids()` 显式排除 `origin` 属于 `("wa-repro", "hidden-final", "hidden_final")` 或 ID 以 `local/wa-`、`local/hf-` 开头的平台正确性变体（除非在 `suite["timed"]` 显式列出），`scheduler/wa_repro.py` 同步写入 `perf=False` 并将新增变体 `SEEDS` 由 `12` 收敛至 `6`。`runtime/npu_runtime/case_batch.py`、`device_broker.py` 与 `profiler_capture.py` 协同避免对非计时正确性用例记录冗余 profiler 窗口与多轮冷启动，彻底消除 46 例 `final` 单次独占 NPU 5–7.5 分钟的拥堵。

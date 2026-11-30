@@ -258,7 +258,7 @@ def compose_session_brief(
         "parhelion_test (level=probe|smoke|standard|final, optional wait_sec) -> parhelion_test_wait -> "
         "parhelion_submit_gate (intent=exploit|probe|restore).",
         "Peers: parhelion_squad (share designs/data freely; platform auto-tags evidence: "
-        "local/paired/online_receipt); parhelion_kb_query when needed.",
+        "local/paired/online_receipt; all reaches same-problem mates only); parhelion_kb_query when needed.",
         DATA_CHANNEL,
         f"CLI: `opsb test {title} --sha <sha>`, `opsb submit {title} <sha> --note \"<evidence>\"`.",
     ]
@@ -347,8 +347,8 @@ def compose_seat_contract(workspace: Path, role: str, *, problem: str = "", work
             deliverable = ("at most three findings, each one parhelion_note type=insight: claim (what the docs "
                            "say that applies here), why (document and section or URL), actionable_next (one "
                            "experiment: the single change, expected effect, how to judge it), cases.")
-            recipient = ("the problem's seats via parhelion_squad (recipient all); the platform turns your first "
-                         "finding into a guide card for the stuck seat.")
+            recipient = ("the problem's seats via parhelion_squad (recipient all reaches same-problem teammates only); "
+                         "the platform turns your first finding into a guide card for the stuck seat.")
             stop = ("the findings are recorded, or the docs say nothing that applies: record one insight that names "
                     "what you searched, then stop.")
         elif role == "recon":
@@ -358,8 +358,8 @@ def compose_seat_contract(workspace: Path, role: str, *, problem: str = "", work
             deliverable = ("one blueprint: the measured bottleneck split, 2-3 candidate mechanisms with the "
                            "evidence that names them, and the implementation seat each one belongs to. Record it with "
                            "parhelion_note and name the document path.")
-            recipient = ("the implementation seats (parhelion_squad recipient all, or impl-1..K) and the integrator; "
-                         "the orchestrator gets it via parhelion_agent_report.")
+            recipient = ("this problem's implementation seats (parhelion_squad recipient impl-1..K, or all for "
+                         "same-problem teammates) and the integrator; the orchestrator gets it via parhelion_agent_report.")
             stop = ("the blueprint is delivered, the evidence you need does not exist locally (name the missing "
                     "receipt), or the orchestrator stops the seat.")
         else:  # integrator
@@ -433,7 +433,7 @@ def compose_bench_author_brief(workspace: Path, problem: str) -> str:
             "receipt on identical inputs. Reuse matching evidence instead of re-running.",
             f"The suite is platform-owned: propose variants to the orchestrator (parhelion_agent_report "
             f"kind=question), which runs `opsb bench suite add-variant {title} --json '<variant>'`.",
-            "Share run IDs and findings with parhelion_squad (agent_id, role name or all).",
+            "Share run IDs and findings with same-problem teammates via parhelion_squad (agent_id, role name or all).",
             "Do not edit kernels, submit, or touch the device directly (no ssh/flock).",
         ]), MAX_BRIEF_BYTES)
     spec = _cfg.workspace_bench_specs_dir(ws) / title / "cases_perf.json"
