@@ -149,13 +149,44 @@ def _template_layout(repo: Path) -> bool:
         return False
 
 
-def _board_line(ws: Path, title: str) -> str:
+def _board_line(ws: Path, title: str, weight: int | None = None) -> str:
     snapshot = _cfg.read_json(ws / "results" / "score-snapshot.json", {})
     row = snapshot.get(title) if isinstance(snapshot, dict) else None
-    if not isinstance(row, dict) or row.get("score") is None:
+    score: float | None = None
+    leader: float | None = None
+    rank = ""
+    status = "-"
+    if isinstance(row, dict):
+        if isinstance(row.get("score"), (int, float)) and not isinstance(row.get("score"), bool):
+            score = float(row["score"])
+        for key in ("leader_score", "leader", "frontier_top1"):
+            val = row.get(key)
+            if isinstance(val, (int, float)) and not isinstance(val, bool):
+                leader = float(val)
+                break
+        if row.get("rank"):
+            rank = f", rank #{row['rank']}"
+        status = str(row.get("status") or "-")
+    w = int(weight if weight is not None else _cfg.DEFAULT_DIFFICULTIES.get(title, 2))
+    if leader is None or score is None:
+        try:
+            from ..services import state_card_ext
+            stand = state_card_ext.standing(ws, title, w)
+            if leader is None and isinstance(stand.get("leader"), (int, float)):
+                leader = float(stand["leader"])
+            if score is None and isinstance(stand.get("board"), (int, float)):
+                score = float(stand["board"])
+        except Exception:
+            pass
+    if score is None and leader is None:
         return ""
-    rank = f", rank #{row['rank']}" if row.get("rank") else ""
-    return f"Board: score {float(row.get('score') or 0.0):.2f} (status {row.get('status') or '-'}{rank})."
+    if score is not None and leader is not None:
+        gap_w = max(0.0, leader - score) * w
+        return (f"Board: score {score:.2f} vs leader {leader:.2f} "
+                f"(weighted headroom {gap_w:.1f} pts; status {status}{rank}).")
+    if score is not None:
+        return f"Board: score {score:.2f} (status {status}{rank})."
+    return f"Board: leader {leader:.2f} (weighted headroom {leader * w:.1f} pts)."
 
 
 def _escape_line(ws: Path, title: str) -> str:
@@ -167,6 +198,10 @@ def _escape_line(ws: Path, title: str) -> str:
         return f"ESCAPE_LOCK on {str(cal.get('escape_sha') or '?')[:12]}: {step}."
     return (f"ESCAPE_LOCK on {str(cal.get('escape_sha') or '?')[:12]}: reproduce the failure, run level=final on "
             "the fix, then `opsb bench verify-escape`.")
+
+
+DATA_CHANNEL = ("Platform data (board, tbest, receipts, env) via parhelion_report views only "
+                "(no ~/.parhelion files, opsb_core internals, or ssh/flock).")
 
 
 def compose_session_brief(
@@ -184,7 +219,7 @@ def compose_session_brief(
     startup_pack_tokens: int | None = None,
     handover: str = "",
 ) -> str:
-    """Lean worker brief (<= MAX_BRIEF_BYTES) followed by the platform state card.
+    """Intelligence-first worker brief (<= MAX_BRIEF_BYTES) followed by the platform state card.
 
     The state card is appended after the budgeted part and does not count toward it.
     ``include_startup_pack`` appends the 4.2 G start-up pack (``startup_pack.build``) instead: its
@@ -195,38 +230,47 @@ def compose_session_brief(
     title, repo_dir, p_meta = resolve_problem_repo(ws, problem)
     diff = int((p_meta or {}).get("difficulty") or _cfg.DEFAULT_DIFFICULTIES.get(title, 2))
     wt = Path(worktree) if worktree else repo_dir
-    lines = [
+    commit_part = (
+        "commit in /workspace, pass full SHA"
+        if driver == "codex" and wt.parent.name == ".worktrees"
+        else "commit & `git push origin HEAD`, pass full SHA"
+    )
+    edit_part = (
+        "Edit `kernel.asc` (new *.asc/*.h ok, no new main()); template files read-only."
+        if _template_layout(repo_dir)
+        else "Keep `bench/reference.py` frozen, `bench/cases_perf.json` append-only."
+    )
+    wt_line = f"Worktree `{wt}`" + (f" ({branch})" if branch else "") + f": {commit_part}. {edit_part}"
+    goal_text = " ".join(goal.split()) or "Raise this problem’s official score with measured, gated candidates."
+
+    top = [
         f"# {title} · {role or 'worker'} (weight x{diff})",
-        f"Goal: {' '.join(goal.split()) or 'Raise this problem’s official score with measured, gated candidates.'}",
-        f"Worktree `{wt}`" + (f" on branch `{branch}`" if branch else "")
-        + ("; commit in /workspace and pass the full SHA to parhelion_test for publication."
-           if driver == "codex" and wt.parent.name == ".worktrees" else
-           "; commit there, `git push origin HEAD`, hand over full SHAs."),
+        f"Goal: {goal_text}",
     ]
-    if _template_layout(repo_dir):
-        lines.append("Edit only `kernel.asc` (new *.asc/*.h allowed, no new main()); `main.asc` `sample.py` "
-                     "`reference.py` `CMakeLists.txt` `run.sh` are read-only.")
-    else:
-        lines.append("Keep `bench/reference.py` frozen and `bench/cases_perf.json` append-only.")
-    lines.extend(x for x in (_board_line(ws, title), _escape_line(ws, title)) if x)
-    # The rules come first: the body is cut at MAX_BRIEF_BYTES, and a long worktree path plus an
-    # escape-lock line must never push the data-channel rule out of the brief (4.3.0 fix).
-    lines.extend([
-        "Loop: parhelion_test (level, sha) -> parhelion_test_wait -> compare with the baseline digest -> "
-        "parhelion_submit_gate (preview, then enqueue=true); verdicts: parhelion_agent_inbox; report every result, "
-        "negative too, via parhelion_agent_report.",
-        "No ssh or device access. Board, tbest, receipts, env: parhelion_report views only, never ~/.parhelion "
-        "files or opsb_core internals.",
-        "intent=probe: reversible speculative shot; intent=restore: roll back. Levels: smoke self-check, "
-        "standard correctness + warm timing, final once per candidate.",
-        "parhelion_squad to an agent_id, role or all: claim <=280 chars, refs, evidence{class, ref}; class "
-        "online_receipt = judge receipt, paired = same-batch per-case A/B, local = one local/profiler run. "
-        "Hardware laws need the first two.",
-        f"parhelion_kb_query when needed. CLI fallback: `opsb test {title} --sha <sha>`, "
-        f"`opsb submit {title} <sha> --note \"<evidence>\"`.",
+    top.extend(x for x in (_board_line(ws, title, diff), _escape_line(ws, title)) if x)
+    top.extend([
+        "You own the architecture: bold algorithmic/dataflow redesigns and multi-part rewrites are encouraged; "
+        "validate fast with probe runs.",
+        wt_line,
     ])
+    lab_lines = [
+        "Lab: parhelion_inspect (elf/sdk/history_diff/stage_breakdown) -> "
+        "parhelion_test (level=probe|smoke|standard|final, optional wait_sec) -> parhelion_test_wait -> "
+        "parhelion_submit_gate (intent=exploit|probe|restore).",
+        "Peers: parhelion_squad (share designs/data freely; platform auto-tags evidence: "
+        "local/paired/online_receipt); parhelion_kb_query when needed.",
+        DATA_CHANNEL,
+        f"CLI: `opsb test {title} --sha <sha>`, `opsb submit {title} <sha> --note \"<evidence>\"`.",
+    ]
+    lines = [*top, *lab_lines]
     if len("\n".join(lines).encode("utf-8")) > MAX_BRIEF_BYTES:
-        lines[-1] = "parhelion_kb_query when needed."  # the CLI fallback is the first thing to give way
+        lines = [*top, *lab_lines[:-1]]  # CLI fallback is the first thing to give way
+    if len("\n".join(lines).encode("utf-8")) > MAX_BRIEF_BYTES:
+        # Preserve the architecture mandate and bottom lab/data-channel rules by trimming a long goal first.
+        overflow = len("\n".join(lines).encode("utf-8")) - MAX_BRIEF_BYTES
+        trimmed = max(40, len(top[1].encode("utf-8")) - overflow - 4)
+        top[1] = top[1].encode("utf-8")[:trimmed].decode("utf-8", errors="ignore").rstrip() + "…"
+        lines = [*top, *lab_lines[:-1]]
     body = _truncate_utf8("\n".join(lines), MAX_BRIEF_BYTES)
     if include_startup_pack:
         from . import startup_pack
@@ -243,8 +287,6 @@ def compose_session_brief(
     return body + "\n\n" + state_card.build(ws, title, agent_id)
 
 
-DATA_CHANNEL = ("Platform data (board, tbest, receipts, env) comes from parhelion_report views "
-                "board/history/per_case/env, not from ~/.parhelion files, opsb_core imports or platform internals.")
 #: Seat roles with their own contract; ``race``/``recon``/``integrator``/``knowledge`` ship in 4.3 (P26).
 SEAT_CONTRACTS = ("race", "recon", "integrator", "knowledge", "scout")
 

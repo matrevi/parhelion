@@ -156,9 +156,14 @@ struct AgentExternalWorkerCard: View {
 
     var body: some View {
         let style = AgentDriverStyle.forDriver(worker.driver)
+        let isArchitect = worker.roleLabel.lowercased() == "architect"
+            || worker.axis.lowercased().hasPrefix("architect")
+            || worker.collabMode.lowercased() == "explore"
+        let archColor = Color(red: 0.62, green: 0.34, blue: 0.94)
+        let badgeAccent = isArchitect ? archColor : style.accent
         let stateColor: Color = {
             switch worker.status {
-            case "working", "spawning": return style.accent
+            case "working", "spawning": return badgeAccent
             case "waiting_input": return .orange
             case "error": return .red
             case "idle": return .green
@@ -167,7 +172,7 @@ struct AgentExternalWorkerCard: View {
         }()
         HStack(spacing: 8) {
             RoundedRectangle(cornerRadius: 2)
-                .fill(style.accent.opacity(worker.isActive ? 0.95 : 0.35))
+                .fill(badgeAccent.opacity(worker.isActive ? 0.95 : 0.35))
                 .frame(width: 3)
                 .padding(.vertical, 3)
 
@@ -178,13 +183,22 @@ struct AgentExternalWorkerCard: View {
                     Text(showProblemTitle ? worker.problem : worker.roleLabel)
                         .font(.system(size: 11.5, weight: .semibold))
                         .lineLimit(1)
-                    if !worker.axis.isEmpty {
+                    if isArchitect {
+                        Text("ARCH")
+                            .font(.system(size: 8.5, weight: .heavy, design: .monospaced))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 4.5)
+                            .padding(.vertical, 1)
+                            .background(Capsule().fill(archColor))
+                            .help(lang.tr("第一性原理架构师 / 探索席位", "First-principles Architect / Explore seat"))
+                    }
+                    if !worker.axis.isEmpty && !(isArchitect && worker.axis.lowercased() == "architect") {
                         Text(worker.axis)
                             .font(.system(size: 9, weight: .semibold, design: .monospaced))
-                            .foregroundStyle(style.accent)
+                            .foregroundStyle(badgeAccent)
                             .padding(.horizontal, 5)
                             .padding(.vertical, 1)
-                            .background(Capsule().fill(style.accent.opacity(0.13)))
+                            .background(Capsule().fill(badgeAccent.opacity(0.13)))
                             .lineLimit(1)
                     }
                     Spacer(minLength: 2)
@@ -261,7 +275,7 @@ struct AgentExternalWorkerCard: View {
         .overlay(
             RoundedRectangle(cornerRadius: 10, style: .continuous)
                 .strokeBorder(
-                    worker.isStagnated ? Color.orange.opacity(0.8) : (isSelected ? style.accent : Color.primary.opacity(0.09)),
+                    worker.isStagnated ? Color.orange.opacity(0.8) : (isSelected ? badgeAccent : (isArchitect ? archColor.opacity(0.38) : Color.primary.opacity(0.09))),
                     lineWidth: isSelected || worker.isStagnated ? 1.6 : 1
                 )
         )

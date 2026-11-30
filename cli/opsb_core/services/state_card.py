@@ -10,7 +10,7 @@ from .. import config as _cfg
 from .judge_score_fetch import receipts_module
 
 MAX_CARD_BYTES = 2000
-RULES_LINE = "rules: device work only via parhelion_test; submit via parhelion_submit_gate; no ssh/flock."
+RULES_LINE = "lab: parhelion_inspect (elf/sdk/diff/stage) · parhelion_test (probe/smoke/standard/final) · parhelion_submit_gate."
 
 
 def _clip(text: Any, limit: int) -> str:

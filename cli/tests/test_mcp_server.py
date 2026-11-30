@@ -244,7 +244,7 @@ def test_mcp_stdio_handshake_and_error_handling(isolated_mcp_env: Path, tmp_path
     assert init_resp["result"]["capabilities"] == {"tools": {}}
 
     tools = list_resp["result"]["tools"]
-    assert len(tools) == 30  # +3 ledger (P06), +3 escape (P07), +1 report (P12), +1 spill_read (P13), +1 peek (P08), +squad (P27)
+    assert len(tools) == 31  # +3 ledger (P06), +3 escape (P07), +1 report (P12), +1 spill_read (P13), +1 peek (P08), +squad (P27), +inspect (v5 WP5)
     assert {t["name"] for t in tools} == {t["name"] for t in list_tool_schemas()}
 
     assert status_resp["result"]["isError"] is False
@@ -260,8 +260,8 @@ def test_mcp_stdio_handshake_and_error_handling(isolated_mcp_env: Path, tmp_path
 
 
 TOOL_TABLE_BUDGET = {"orchestrator": 15_000, "worker": 13_000}  # 4.2 J-2, UTF-8 bytes of tools/list
-#: 4.3 P26 worker subroles: their tables are strictly shorter; the budget stays the worker one.
-SUBROLE_TOOL_COUNT = {"recon": 18, "knowledge": 14}
+#: 4.3 P26 / 5.0 WP5 worker subroles: their tables are strictly shorter; the budget stays the worker one.
+SUBROLE_TOOL_COUNT = {"recon": 19, "knowledge": 15, "architect": 23}
 
 
 def test_tool_table_stays_within_the_context_budget() -> None:
@@ -282,8 +282,8 @@ def test_tool_table_stays_within_the_context_budget() -> None:
         assert len(tools) == count, role
         assert size < sizes["worker"] <= TOOL_TABLE_BUDGET["worker"], role
         sizes[role] = size
-    assert sizes["recon"] < sizes["worker"] and sizes["knowledge"] < sizes["recon"]
-    assert len(list_tool_schemas(role="orchestrator")) == 30
+    assert sizes["recon"] < sizes["architect"] < sizes["worker"] and sizes["knowledge"] < sizes["recon"]
+    assert len(list_tool_schemas(role="orchestrator")) == 31
     assert len(list_tool_schemas(role="worker")) == 25
 
 
@@ -492,7 +492,7 @@ def test_mcp_cli_subcommands(isolated_mcp_env: Path, tmp_path: Path, capsys: pyt
     args = parser.parse_args(["mcp", "list-tools", "--json"])
     assert args.func(args) == 0
     tools_out = json.loads(capsys.readouterr().out)
-    assert len(tools_out["tools"]) == 30  # +3 ledger (P06), +3 escape (P07), +1 report (P12), +1 spill_read (P13), +1 peek (P08), +squad (P27)
+    assert len(tools_out["tools"]) == 31  # +3 ledger (P06), +3 escape (P07), +1 report (P12), +1 spill_read (P13), +1 peek (P08), +squad (P27), +inspect (v5 WP5)
 
     args = parser.parse_args(["mcp", "call", "parhelion_status", "--args-json", '{"include_npu":false}', "--workspace", str(ws)])
     assert args.func(args) == 0

@@ -1144,7 +1144,7 @@ class AgentMeshManager:
         is_all = recipient.strip().lower() == "all" and "all" not in mates
         if is_all:
             targets = list(running)
-            gate = peer.broadcast_gate(ws, sender, role=role)
+            gate = peer.broadcast_gate(ws, sender, role=role, evidence=evidence)
             if not gate["allowed"]:
                 return {"ok": False, "broadcast": True, "limited": True, "delivered": False,
                         "reason": (f"a {role} seat sends at most one workspace broadcast per "

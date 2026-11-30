@@ -110,7 +110,9 @@ def tool_parhelion_sprint_start(args: dict[str, Any], workspace: Path) -> dict[s
         raise ValueError(f"mode must be one of: {', '.join(MODES)}")
     body = {"driver": args.get("driver") or "", "preview": args.get("preview") is True,
             "enable_auto_submit": args.get("enable_auto_submit") is True, "mode": mode,
-            "adjust": args.get("adjust") is True, "role": str(args.get("role") or "")}
+            "adjust": args.get("adjust") is True, "role": str(args.get("role") or ""),
+            "force_stop": args.get("force_stop") is True,
+            "stop_reason": str(args.get("stop_reason") or "").strip()}
     if args.get("seats") is not None:
         body["seats"] = int(args["seats"])
     problems = args.get("problems")

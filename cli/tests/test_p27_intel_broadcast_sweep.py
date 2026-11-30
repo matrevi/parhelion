@@ -292,8 +292,9 @@ def test_evidence_is_required_and_the_class_marks_the_body(mesh):
     ws, mgr, _ = mesh
     sender = _spawn(mgr, ws, axis="algorithm")
     mate = _spawn(mgr, ws, axis="dataflow")
-    with pytest.raises(ValueError, match="evidence is required"):
-        mgr.squad(ws, sender, recipient=mate, claim="no evidence")
+    # v5.0: omitted evidence backfills as local/worker-analysis (marked 待验证) instead of failing
+    auto = mgr.squad(ws, sender, recipient=mate, claim="no evidence")
+    assert auto["ok"] is True and auto["evidence"] == "local:worker-analysis"
     with pytest.raises(ValueError, match="evidence.ref is required"):
         mgr.squad(ws, sender, recipient=mate, claim="empty ref", evidence={"class": "local", "ref": ""})
     with pytest.raises(ValueError, match="evidence class must be one of"):

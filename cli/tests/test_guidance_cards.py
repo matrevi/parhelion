@@ -56,14 +56,13 @@ def test_every_card_is_one_experiment_within_800_bytes(cls):
                              kb=["prior-art.md#2 (Radial, online_receipt)"])
     assert len(text.encode("utf-8")) <= 800
     assert text.startswith(f"[guide G-? · {cls} · FFT3DBatchComplex]")
-    for word in ("Hypothesis", "Change one thing", "Judge", "Sources"):
-        assert word in text
-    assert ".parhelion/dossier/index.md" in text and "G-?" in text
+    assert "Sources:" in text and ".parhelion/dossier/index.md" in text
+    assert "Change one thing" not in text and "Cite G-" not in text
 
 
 def test_scale_card_names_the_points_and_a_probe_and_wa_card_spots_a_silent_case():
     text, meta = cards.build("scale_mismatch", "Op", STUCK["scale_mismatch"], _triage())
-    assert "algorithm tier" in text and "100x = +" in text and "Probe first" in text
+    assert "algorithm tier" in text and "100x = +" in text and "probe" in text.lower()
     assert meta["targets"]["cases"][:2] == ["#01", "#02"]
     wa, _ = cards.build("wa_loop", "Op", STUCK["wa_loop"], None)
     assert "produces no output" in wa and 'cases=["05"]' in wa

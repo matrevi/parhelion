@@ -23,7 +23,7 @@ LEGACY_SEATS = ("solo", "algorithm", "dataflow", "calibration")
 NON_TEST_ROLES = frozenset({"recon", "knowledge", "scout"})
 MAX_TRACKS = 8
 DEFAULT_TRACKS = {"race": 2, "pipeline": 2}
-MODES = ("solo", "dual", "full", "race", "pipeline")
+MODES = ("solo", "dual", "full", "race", "pipeline", "explore")
 
 TASKS = {
     "solo": ("Choose a testable idea from the source, receipts or your own analysis. A redesign may change "
@@ -63,10 +63,17 @@ TASKS = {
                   "entries with parhelion_kb_record (mechanism, trigger conditions, cost, applicable problems, "
                   "evidence), and write the supporting documents in the workspace. Deliverable: KB entries plus "
                   "the document paths, not a score."),
+    "architect": ("First-principles architect seat: reason from the mathematical formula, operator semantics, "
+                  "and hardware memory/instruction hierarchy to challenge the core assumptions of the current "
+                  "passing implementation. Propose 2-3 orthogonal disruptive architectures (such as algorithmic "
+                  "rewrites, zero-TPipe/raw-UB layouts, execution-unit switches, or hot/cold path splits). "
+                  "Use parhelion_inspect (SDK/ELF/history) to verify hardware facts and parhelion_test "
+                  "(level=probe) on your own branch to prototype core assumptions, then share the blueprint "
+                  "and measured or prototype SHAs with teammates via parhelion_squad."),
 }
 
 #: Worker subroles outside the plain worker table; the MCP tool filter and the brief contracts share them.
-CONTRACT_ROLES = ("race", "recon", "integrator", "knowledge")
+CONTRACT_ROLES = ("race", "recon", "integrator", "knowledge", "architect")
 
 
 def track_name(seat: str) -> str:
@@ -82,11 +89,13 @@ def seat_role(seat: str) -> str:
         return "race"
     if seat == "scout" or seat.startswith("scout-"):
         return "scout"
+    if seat == "architect" or seat.startswith("architect-"):
+        return "architect"
     return seat if seat in ("recon", "knowledge", "integrator", "race") else "worker"
 
 
 def expand_seats(mode: str, tracks: int | None = None) -> list[dict[str, Any]]:
-    """The seat specs of one problem under ``mode``; ``tracks`` overrides N (race) or K (pipeline)."""
+    """The seat specs of one problem under ``mode``; ``tracks`` overrides N (race) or K (pipeline/explore)."""
     mode = str(mode or "solo").strip().lower()
     if mode not in MODES:
         raise ValueError(f"Unknown sprint mode '{mode}'. Choose one of: {', '.join(MODES)}")
@@ -107,16 +116,28 @@ def expand_seats(mode: str, tracks: int | None = None) -> list[dict[str, Any]]:
         names = ["algorithm", "dataflow", "calibration"]
     elif mode == "race":
         names = [f"race-{i}" for i in range(1, (count or DEFAULT_TRACKS["race"]) + 1)]
+    elif mode == "explore":
+        arch_count = count or 1
+        if arch_count <= 1:
+            names = ["solo", "architect"]
+        else:
+            names = ["solo", *[f"architect-{i}" for i in range(1, arch_count + 1)]]
     else:  # pipeline
         impl = count or DEFAULT_TRACKS["pipeline"]
         names = ["recon", *[f"impl-{i}" for i in range(1, impl + 1)], "integrator", "harness"]
     out = []
     for name in names:
         role = seat_role(name)
-        task_text = TASKS["calibration"] if name == "harness" else \
-            TASKS["recon"] if name == "recon" else TASKS["knowledge"] if name == "knowledge" else \
-            TASKS["integrator"] if name == "integrator" else TASKS["race"] if name.startswith("race-") else \
-            TASKS["impl"] if name.startswith("impl-") else TASKS[name]
+        task_text = (
+            TASKS["calibration"] if name == "harness" else
+            TASKS["recon"] if name == "recon" else
+            TASKS["knowledge"] if name == "knowledge" else
+            TASKS["integrator"] if name == "integrator" else
+            TASKS["race"] if name.startswith("race-") else
+            TASKS["impl"] if name.startswith("impl-") else
+            TASKS["architect"] if name == "architect" or name.startswith("architect-") else
+            TASKS[name]
+        )
         task = task_text.format(tracks=count or DEFAULT_TRACKS.get("race", 2))
         out.append({
             "seat": name, "role": role, "task": task + ("" if role in NON_TEST_ROLES else DEVICE_HINT),
@@ -165,8 +186,8 @@ def normalize_specs(raw: Any, *, mode: str, tracks: int | None) -> list[dict[str
             raise ValueError("problems must be titles or objects {title, mode, seats, role}")
         title = str(item.get("title") or "").strip()
         role = str(item.get("role") or "").strip().lower()
-        if role and role not in ("worker", "knowledge"):
-            raise ValueError("problem role must be worker or knowledge")
+        if role and role not in ("worker", "knowledge", "architect"):
+            raise ValueError("problem role must be worker, knowledge or architect")
         base = item.get("base_sha")
         if base is not None and (not isinstance(base, str) or not re.fullmatch(r"[a-fA-F0-9]{40}", base) or not title):
             raise ValueError("base_sha requires a named problem and a full Git commit SHA")

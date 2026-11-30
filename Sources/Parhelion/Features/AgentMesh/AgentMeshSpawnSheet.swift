@@ -39,11 +39,12 @@ struct SpawnExternalWorkerSheet: View {
                     Text(lang.tr("协作哲学", "Philosophy")).font(.system(size: 11, weight: .semibold)).foregroundStyle(.secondary)
                     Picker("", selection: $collabMode) {
                         Text(lang.tr("正交探索", "Orthogonal")).tag("orthogonal")
+                        Text(lang.tr("探索", "Explore")).tag("explore")
                         Text(lang.tr("环节特化", "Pipeline")).tag("pipeline")
                         Text(lang.tr("单兵", "Solo")).tag("solo")
                     }
                     .pickerStyle(.segmented)
-                    .frame(width: 210)
+                    .frame(width: 280)
                 }
             }
 
@@ -59,10 +60,29 @@ struct SpawnExternalWorkerSheet: View {
                 VStack(alignment: .leading, spacing: 4) {
                     Text(lang.tr("角色 / 轴标签", "Role / Axis")).font(.system(size: 11, weight: .semibold)).foregroundStyle(.secondary)
                     HStack(spacing: 6) {
-                        TextField("impl", text: $roleLabel).textFieldStyle(.roundedBorder).frame(width: 72)
-                        TextField("L1I-pack / audit", text: $axis).textFieldStyle(.roundedBorder).frame(width: 120)
+                        TextField("impl / architect", text: $roleLabel).textFieldStyle(.roundedBorder).frame(width: 94)
+                        TextField("architect / L1I-pack", text: $axis).textFieldStyle(.roundedBorder).frame(width: 132)
                     }
                 }
+            }
+
+            HStack(spacing: 6) {
+                Text(lang.tr("快捷角色", "Role Presets")).font(.system(size: 10.5, weight: .semibold)).foregroundStyle(.secondary)
+                ForEach(["impl", "architect", "recon", "knowledge"], id: \.self) { preset in
+                    let active = roleLabel.lowercased() == preset
+                    let chipColor: Color = preset == "architect" ? Color(red: 0.62, green: 0.34, blue: 0.94) : .accentColor
+                    Button(preset) {
+                        roleLabel = preset
+                        if preset == "architect" { collabMode = "explore" }
+                    }
+                    .buttonStyle(.plain)
+                    .font(.system(size: 10, weight: active ? .bold : .medium, design: .monospaced))
+                    .foregroundStyle(active ? .white : chipColor)
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 2)
+                    .background(Capsule().fill(active ? chipColor : chipColor.opacity(0.12)))
+                }
+                Spacer()
             }
 
             HStack(spacing: 10) {
@@ -88,14 +108,21 @@ struct SpawnExternalWorkerSheet: View {
                 Spacer()
                 Button(lang.tr("立即派发", "Launch Worker")) {
                     let chosen = driver.isEmpty ? (eligibleDrivers.first?.kind ?? "") : driver
-                    onSpawn(chosen, roleLabel.isEmpty ? "worker" : roleLabel, problem, collabMode, axis, worktreeMode, taskPrompt)
+                    let resolvedRole = roleLabel.isEmpty ? (collabMode == "explore" ? "architect" : "worker") : roleLabel
+                    let resolvedCollab = collabMode == "explore" ? "orthogonal" : collabMode
+                    onSpawn(chosen, resolvedRole, problem, resolvedCollab, axis, worktreeMode, taskPrompt)
                 }
                 .buttonStyle(.borderedProminent)
                 .disabled(taskPrompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || eligibleDrivers.isEmpty)
             }
         }
         .padding(16)
-        .frame(width: 500)
+        .frame(width: 530)
+        .onChange(of: collabMode) { _, next in
+            if next == "explore" && (roleLabel.isEmpty || roleLabel == "impl") {
+                roleLabel = "architect"
+            }
+        }
         .onAppear {
             driver = !initialDriver.isEmpty ? initialDriver : (eligibleDrivers.first?.kind ?? "")
             if !initialProblem.isEmpty { problem = initialProblem }

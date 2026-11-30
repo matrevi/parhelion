@@ -20,8 +20,10 @@ from __future__ import annotations
 import json
 import math
 import os
+import re
 from pathlib import Path
 from typing import Any, Callable
+from urllib.parse import unquote, urlsplit
 
 from .. import config as _cfg
 
@@ -270,6 +272,63 @@ def _problems(workspace: Path) -> list[dict[str, Any]]:
             for p in rows if isinstance(p, dict) and p.get("title")]
 
 
+def _contest_identity(workspace: Path) -> tuple[str, str]:
+    from .contest_service import resolve_workspace_meta
+
+    meta = resolve_workspace_meta(workspace)
+    try:
+        page = urlsplit(str(meta.get("contest_url") or ""))
+        parts = [unquote(p) for p in page.path.strip("/").split("/")]
+        if (meta.get("layout") == "uninitialized" or page.scheme not in ("http", "https") or not page.hostname
+                or page.username is not None or page.password is not None or len(parts) != 2
+                or any(not p or p in (".", "..") or "/" in p or "\\" in p for p in parts)):
+            return "", ""
+        url = page._replace(path=page.path.rstrip("/"), query="", fragment="").geturl()
+        return (url, str(meta.get("contest_id") or "")) if len(url.encode()) <= 512 else ("", "")
+    except ValueError:
+        return "", ""
+
+
+def contest_source(workspace: Path) -> dict[str, str]:
+    """An offline, identity-bound projection of the published contest page and its rule text."""
+    url, ref = _contest_identity(workspace)
+    if not url:
+        return {}
+    evidence = workspace / "results" / "scoring-evidence"
+    snapshot = _cfg.read_json(evidence / "contest-rules.json", {})
+    if (isinstance(snapshot, dict) and snapshot.get("contest_url") == url
+            and (not re.fullmatch(r"[0-9a-fA-F]{24}", ref) or snapshot.get("contest_id") == ref)):
+        content = snapshot.get("scoring_rules_content")
+    else:
+        detail = _cfg.read_json(evidence / "contest-detail.json", {})
+        group, name = [unquote(p) for p in urlsplit(url).path.strip("/").split("/")]
+        same = isinstance(detail, dict) and (
+            (detail.get("_id") or detail.get("id")) == ref if re.fullmatch(r"[0-9a-fA-F]{24}", ref)
+            else detail.get("name") == name and detail.get("group_name") == group)
+        content = detail.get("scoring_rules_content") if same else None
+    out = {"contest_url": url}
+    if isinstance(content, str) and content.strip():
+        out["scoring_rules_content"] = content
+    return out
+
+
+def refresh_contest_source(workspace: Path, *, timeout: float = 10.0) -> dict[str, Any]:
+    """Refresh only the public text on explicit request, preserving the last snapshot on error."""
+    from ..device_env import device_text
+    from .contest_scrape_service import ContestScrapeError, fetch_scoring_rules
+    from .judge_score_fetch import atomic_write_json
+
+    url, ref = _contest_identity(workspace)
+    if not url or urlsplit(url)[:2] != urlsplit(device_text("judge_base"))[:2]:
+        return {"saved": False, "reason": "no contest page on the configured Judge"}
+    try:
+        snapshot = fetch_scoring_rules(url, ref, timeout)
+        atomic_write_json(workspace / "results" / "scoring-evidence" / "contest-rules.json", snapshot)
+    except (ContestScrapeError, OSError, ValueError) as exc:
+        return {"saved": False, "reason": type(exc).__name__}
+    return {"saved": True, "contest_url": url, "has_content": bool(snapshot["scoring_rules_content"].strip())}
+
+
 def refresh(
     workspace: Path | str,
     titles: list[str] | None = None,
@@ -293,6 +352,7 @@ def refresh(
         targets = [p for p in targets if p["title"] in wanted]
     out: dict[str, Any] = {"ok": True, "workspace": str(ws), "logged_in": False,
                            "snapshots": [], "missing": [], "errors": []}
+    out["contest_source"] = refresh_contest_source(ws, timeout=timeout)
     sessions = resolve_sessions_for_account("primary")
     if not sessions or not targets:
         out["logged_in"] = bool(sessions)

@@ -1,10 +1,9 @@
-"""P32 guide cards: one experiment of at most 800 bytes, one active card per seat, every outcome logged.
+"""Diagnostic radar cards (v5.0): at most 800 bytes, one active card per seat, every outcome logged.
 
-A card names the situation in numbers, one hypothesis, one variable to change, the expected effect,
-how to judge it and its sources (dossier anchors, the worker's own ledger refs, KB entries only when
-verified or backed by an online receipt). It is built from a template per stuck class and data; the
-worker's own unexploited insight or open hypothesis becomes the hypothesis when one exists, because
-most knowledge is what the agents searched and probed themselves.
+Each card reports quantitative physical/telemetry radar signals (per-case tbest ratio, weighted
+headroom, compile/WA signatures, scout highlights) and points to fast lab tools (`parhelion_inspect`,
+`parhelion_test(level="probe")`) without prescriptive single-step micromanagement or mandatory
+citation directives.
 
 Store: ``<workspace state>/guidance/``. ``seats.json`` holds each seat's stuck class and active card
 (read by the hot state), ``cards.jsonl`` is the append-only log of issued, delivered, adopted, declined,
@@ -27,13 +26,6 @@ FINAL = ("declined", "not_adopted", "superseded", "closed")
 DOSSIER = ".parhelion/dossier"
 DECLINE = re.compile(r"\b(ignor\w*|skip\w*|declin\w*|not applicable|n/a|reject\w*)\b", re.I)
 NO_OUTPUT = re.compile(r"missing|no output|unexpected output|timeout|time limit|killed|signal", re.I)
-CHANGE = {
-    "algorithm": "replace the algorithm (or execution unit) of the path these cases share; keep the small-case path",
-    "datapath": "one data-movement change on these cases (transfer size, double buffering or on-chip reuse)",
-    "tuning": "one micro change on these cases (unroll, merged synchronisation or less scalar work)",
-}
-SHORT = {"algorithm": "a different algorithm or execution unit", "datapath": "data movement and tiling",
-         "tuning": "micro-tuning"}
 
 
 def root(ws: Path | str) -> Path:
@@ -203,7 +195,7 @@ def _fit(lines: list[str], limit: int) -> str:
 
 def build(cls: str, problem: str, stuck: dict[str, Any], gap: dict[str, Any] | None, *,
           lead: dict[str, Any] | None = None, kb: list[str] | None = None, limit: int = 800) -> tuple[str, dict[str, Any]]:
-    """``(text, meta)`` of a card; the id placeholder ``G-?`` is replaced when the card is issued."""
+    """``(text, meta)`` of a diagnostic radar card; ``G-?`` is replaced when the card is issued."""
     ev = stuck.get("evidence") or {}
     tiers = (gap or {}).get("tiers") or {}
     head = f"[guide G-? · {cls} · {problem}]"
@@ -213,71 +205,104 @@ def build(cls: str, problem: str, stuck: dict[str, Any], gap: dict[str, Any] | N
     lead_line = f"Untested lead of yours: {lead.get('ref')} (findings.md)." if lead else ""
     if cls == "build_loop":
         sig = str(ev.get("signature") or "") if ev.get("same_error") else ""
-        lines = [head, f"{stuck.get('signal')}" + (f" (error signature {sig}; the text is in your test result)."
-                                                   if sig else "."),
-                 "Hypothesis: one interface or syntax use in the newest change is wrong; the rest is not the cause.",
-                 f"Change one thing: start from {_sha7(ev.get('last_ok_sha')) or 'the last SHA that built'} and "
-                 "re-apply only the smallest piece; check it with a build_only test.",
-                 "Judge: the build passes = add the next piece; the same error again = drop that piece and record a "
-                 "failure citing G-?."]
+        base = _sha7(ev.get("last_ok_sha")) or "unknown"
+        lines = [
+            head,
+            f"{stuck.get('signal')}" + (f" (error signature {sig}; full text in test output)." if sig else "."),
+            f"Last passing build: {base}. Fast check: parhelion_test(level=\"probe\", build_only=True) "
+            "or parhelion_inspect(kind=\"sdk\"|\"history_diff\").",
+        ]
         sources += ["dead-ends.md", "findings.md"]
     elif cls == "wa_loop":
         case = str(ev.get("case") or "?")
         targets["cases"] = [case]
         silent = bool(NO_OUTPUT.search(str(ev.get("detail") or "")))
-        base = _sha7(ev.get("last_pass_sha")) or "the board SHA"
-        lines = [head, f"{stuck.get('signal')}: {str(ev.get('detail') or '')[:60]}",
-                 ("Hypothesis: case " + case + " produces no output (crash, resource limit or the environment), "
-                  "not a numeric error." if silent else
-                  "Hypothesis: one boundary or numeric condition of case " + case + " is wrong; the rest passes."),
-                 f"Change one thing: run only case {case} (cases=[\"{case}\"]) on {base} and on HEAD before editing.",
-                 f"Judge: {base} fails too = the cause is outside your diff, record a constraint and stop editing "
-                 "for it; only HEAD fails = bisect your diff."]
+        base = _sha7(ev.get("last_pass_sha")) or "board SHA"
+        lines = [
+            head,
+            f"{stuck.get('signal')}: {str(ev.get('detail') or '')[:60]}",
+            (f"Diagnostic: case {case} produces no output (crash, resource limit, or env); last passing SHA {base}."
+             if silent else
+             f"Diagnostic: case {case} numeric/boundary mismatch; last passing SHA {base}."),
+            f"Fast check: parhelion_test(level=\"probe\", cases=[\"{case}\"]) or parhelion_inspect(kind=\"history_diff\").",
+        ]
         sources += ["dead-ends.md", "findings.md"]
-    elif cls in ("scale_mismatch", "plateau"):
-        tier = "algorithm" if cls == "scale_mismatch" and "algorithm" in tiers else str((gap or {}).get("focus") or "")
+    elif cls == "scale_mismatch":
+        tier = "algorithm" if "algorithm" in tiers else str((gap or {}).get("focus") or "")
         t = tiers.get(tier) or {}
         cases = list(t.get("cases") or [])[:4]
         targets["cases"] = cases
         focus = next((c for c in (gap or {}).get("cases") or [] if cases and c["case"] == cases[0]), None)
         factor = float(t.get("factor") or 2.0)
-        best10 = (gap or {}).get("best_10pct") or {}
-        points = "Points: no judged per-case times yet."
+        radar = "Radar: no judged per-case times yet."
         if t:
             from .gap import fmt_ratio
             low, high = t["ratio_range"]
-            points = (f"Points: {tier} tier ({len(t.get('cases') or [])} cases, {fmt_ratio(low)}-{fmt_ratio(high)}x "
-                      f"tbest): {factor:g}x there = +{t['gain_typical_w']:.1f} w pts"
-                      + (f", 100x = +{t['gain100_w']:.1f}" if tier == "algorithm" else "")
-                      + (f"; a 10% change earns at most +{best10['gain_w']:.1f} ({best10['case']})." if best10
-                         else "."))
-        hyp = (f"Hypothesis: {', '.join(cases) or 'these cases'} need {SHORT.get(tier, 'a change of method')}, "
-               "not more tuning.")
-        target = (f"{focus['case']} local time below {focus['ours_us'] / factor:.4g} us (now {focus['ours_us']:g})"
-                  if focus else "the focus case gets faster beyond noise")
-        lines = [head, str(stuck.get("signal") or ""), points, hyp,
-                 f"Change one thing: {CHANGE.get(tier, 'one change on the focus cases')}.",
-                 f"Judge: {target} = it holds; slower or WA = revert and record a dead end citing G-?.",
-                 "Unsure which stage holds the time? Probe first: time that case with one stage stubbed and note "
-                 "the split as an insight." if cls == "scale_mismatch" else ""]
+            headroom = float(t.get("headroom_w") or 0.0)
+            top_str = (f", top {focus['case']} {fmt_ratio(focus['ratio'])}x "
+                       f"({focus['ours_us']:g}/{focus['tbest_us']:g} us)") if focus else ""
+            radar = (f"Radar: {tier} tier ({len(t.get('cases') or [])} cases, {fmt_ratio(low)}-{fmt_ratio(high)}x tbest, "
+                     f"headroom {headroom:.1f} w pts{top_str}); {factor:g}x = +{t['gain_typical_w']:.1f} w pts"
+                     + (f", 100x = +{t['gain100_w']:.1f}" if tier == "algorithm" else "") + ".")
+        lines = [
+            head,
+            str(stuck.get("signal") or ""),
+            radar,
+            "Current architecture is likely ceiling-bound; full algorithm/dataflow redesign (multi-part rewrite, "
+            "zero-TPipe, execution-unit switch) is encouraged. Use parhelion_inspect (elf/sdk/stage_breakdown) "
+            "and parhelion_test(level='probe') to test bold ideas fast.",
+        ]
         sources += ["gap.md", *(list(kb or [])[:2] or ["prior-art.md", "hardware.md"])]
-    elif cls == "scout":  # 4.4 P34: a doc scout answered; the findings are cited by ref only
+    elif cls == "plateau":
+        tier = str((gap or {}).get("focus") or "")
+        t = tiers.get(tier) or {}
+        cases = list(t.get("cases") or [])[:4]
+        targets["cases"] = cases
+        best_val = ev.get("best")
+        best_part = f"local ceiling {float(best_val):.3f}x; " if isinstance(best_val, (int, float)) else ""
+        if t:
+            from .gap import fmt_ratio
+            low, high = t["ratio_range"]
+            headroom = float(t.get("headroom_w") or 0.0)
+            radar = (f"Radar: {best_part}{tier} tier ({len(t.get('cases') or [])} cases, "
+                     f"{fmt_ratio(low)}-{fmt_ratio(high)}x tbest, headroom {headroom:.1f} w pts; "
+                     f"focus {', '.join(cases) or 'n/a'}).")
+        else:
+            radar = f"Radar: {best_part}no judged per-case times yet."
+        lines = [
+            head,
+            str(stuck.get("signal") or ""),
+            radar,
+            "Local tuning looks saturated. Inspect ELF/L1I/SDK or stage breakdown via parhelion_inspect, "
+            "or pivot to an orthogonal algorithm/dataflow approach and validate fast with parhelion_test(level='probe').",
+        ]
+        sources += ["gap.md", *(list(kb or [])[:2] or ["prior-art.md", "hardware.md"])]
+    elif cls == "scout":
         refs = list(ev.get("refs") or [])[:3]
-        lines = [head, f"A doc scout answered the question about your stuck state ({ev.get('reason') or 'stuck'}).",
-                 f"Findings: {', '.join(refs) or 'see findings.md'} (findings.md, section Doc scout findings).",
-                 "Hypothesis: the first finding applies to your focus cases as its conditions say.",
-                 "Change one thing: run the first finding's suggested experiment exactly as written there.",
-                 "Judge: as the finding states; if it does not hold, record a dead end citing G-? and the ref."]
+        highlights = [
+            " ".join(str(h).split())[:90]
+            for h in (ev.get("highlights") or [])[:3]
+            if str(h or "").strip()
+        ]
+        lines = [
+            head,
+            f"Scout leads for your evaluation (adopt, adapt, or discard) — context: {ev.get('reason') or 'stuck'}.",
+            f"Refs: {', '.join(refs) or 'see findings.md'} (findings.md, Doc scout findings).",
+        ]
+        if highlights:
+            lines.append("Highlights: " + " | ".join(highlights))
         sources += ["findings.md", *refs]
     else:  # no_candidate
-        lines = [head, str(stuck.get("signal") or ""),
-                 "Hypothesis: the working tree mixes a working part and a broken part.",
-                 "Change one thing: run standard on your best passing SHA, or cut HEAD back to the part that passes.",
-                 "Judge: a passing standard run = request the gate on it; failing again = record a failure and "
-                 "restore that SHA."]
+        base = _sha7(ev.get("last_pass_sha") or ev.get("last_ok_sha")) or "unknown"
+        lines = [
+            head,
+            str(stuck.get("signal") or "No passing candidate recorded recently."),
+            f"Last passing SHA: {base}. Validate fresh ideas fast with parhelion_test(level='probe') "
+            "or consolidate the worktree toward a verifiable candidate.",
+        ]
         sources += ["findings.md", "dead-ends.md"]
     lines.append(lead_line)
-    lines.append("Sources: " + ", ".join(sources) + ". Cite G-? in your next note.")
+    lines.append("Sources: " + ", ".join(sources) + ".")
     meta = {"targets": targets, "sources": sources,
             "baseline": {k: ev.get(k) for k in ("best", "runs", "case") if ev.get(k) is not None}}
     return _fit(lines, limit), meta

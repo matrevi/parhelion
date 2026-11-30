@@ -16,6 +16,14 @@ from typing import Any
 from . import model, view
 
 
+_ALL_WORKER_TYPED_FIELDS: frozenset[str] = frozenset(
+    field
+    for type_fields in model.BY_TYPE.values()
+    for field in type_fields
+    if field not in model.PLATFORM_ONLY
+)
+
+
 class NoteError(model.LedgerError):
     """A note the model may not write (platform field, bad reference, cap)."""
 
@@ -39,8 +47,26 @@ def target_of(fields: dict[str, Any]) -> str:
     return ""
 
 
-def prepare(fields: dict[str, Any], rows: list[dict[str, Any]], *, source: str = "worker") -> tuple[str, dict[str, Any]]:
-    """``(target, fields)`` of a new note row: platform fields rejected, the update target resolved."""
+def dropped_fields(entry_type: str, fields: dict[str, Any], *, tolerant: bool = False) -> list[str]:
+    """Non-platform fields that should be stripped for ``entry_type`` before persisting.
+
+    By default strips valid worker fields declared on *other* ledger entry types (e.g. ``priority``,
+    ``status``, ``predicted_effect`` accidentally passed on an ``insight``), eliminating schema-friction
+    errors without masking typos or platform-field violations. When ``tolerant=True``, strips any
+    unknown non-platform key as well.
+    """
+    if entry_type not in model.BY_TYPE or entry_type == "measurement":
+        return []
+    allowed = set(model.COMMON) | set(model.BY_TYPE[entry_type]) | {"type"}
+    if tolerant:
+        return sorted(k for k in fields if k not in allowed and k not in model.PLATFORM_ONLY)
+    return sorted(k for k in fields if k not in allowed and k in _ALL_WORKER_TYPED_FIELDS)
+
+
+def prepare(fields: dict[str, Any], rows: list[dict[str, Any]], *, source: str = "worker",
+            tolerant: bool = False) -> tuple[str, dict[str, Any]]:
+    """``(target, fields)`` of a new note row: platform fields rejected, update target resolved,
+    and harmless cross-type (or, with ``tolerant=True``, stray non-platform) fields stripped."""
     check_platform_fields(fields)
     body = {k: v for k, v in fields.items() if k != "id"}
     target = target_of(fields)
@@ -54,6 +80,9 @@ def prepare(fields: dict[str, Any], rows: list[dict[str, Any]], *, source: str =
             raise NoteError("measurements are written by the platform only")
     elif body.get("supersedes"):
         body["supersedes"] = [str(s) for s in body["supersedes"]] if isinstance(body["supersedes"], list) else [str(body["supersedes"])]
+    entry_type = str(body.get("type") or "").strip()
+    for key in dropped_fields(entry_type, body, tolerant=tolerant):
+        body.pop(key, None)
     if body.get("confidence") == "measured":
         body["confidence"] = "inferred"  # a model cannot claim a measured confidence
     if body.get("confidence") == "unverified" and source != "peer":
@@ -61,16 +90,19 @@ def prepare(fields: dict[str, Any], rows: list[dict[str, Any]], *, source: str =
     return target, body
 
 
-def write(ledger: Any, fields: dict[str, Any], *, source: str = "worker") -> dict[str, Any]:
+def write(ledger: Any, fields: dict[str, Any], *, source: str = "worker",
+          tolerant: bool = False) -> dict[str, Any]:
     """Append (or supersede) one model-written entry and return the stored row."""
     rows = ledger.rows()
-    target, body = prepare(fields, rows, source=source)
+    target, body = prepare(fields, rows, source=source, tolerant=tolerant)
     entry_type = str(body.pop("type", "") or "")
     if not entry_type:
         raise NoteError("type is required: one of " + ", ".join(model.TYPES))
-    if target:
-        return ledger.supersede(target, body, source=source)
-    return ledger.append(entry_type, body, source=source)
+    ignored = dropped_fields(entry_type, {k: v for k, v in fields.items() if k != "id"}, tolerant=tolerant)
+    row = ledger.supersede(target, body, source=source) if target else ledger.append(entry_type, body, source=source)
+    if ignored:
+        return {**row, "ignored_fields": ignored}
+    return row
 
 
 def gate_hypothesis(ledger: Any, fields: dict[str, Any], *, sha: str, source: str = "worker") -> dict[str, Any]:

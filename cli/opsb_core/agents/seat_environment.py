@@ -9,13 +9,15 @@ import fcntl
 import hashlib
 import ipaddress
 import json
+import os
 import re
 import secrets
 import subprocess
 import threading
 from pathlib import Path
 
-from ..drivers.base import resolve_workspace_state_dir
+from ..config import ConfigRepository
+from ..drivers.base import resolve_parhelion_home, resolve_workspace_state_dir
 from ..drivers.brief import resolve_problem_repo
 from .seat_checkout import Snapshot, snapshot
 
@@ -24,6 +26,94 @@ IMAGE = f"parhelion-local/codex-seat:{VERSION}"
 INGRESS = "haproxy@sha256:7816a9801a6846b912bc37e48529808e2fa87c3c47992441940f68e393ebcfeb"
 OWNER = "io.parhelion.codex-seat"
 CHECKOUT = "/workspace"
+SDK_MOUNT = "/opt/parhelion-sdk"
+_SENSITIVE_FILES = frozenset({"cj_accounts.json", "config.json", "id_rsa", "id_ed25519"})
+
+
+def _is_sensitive_sdk_path(resolved: Path, ph: Path) -> bool:
+    home = Path.home().resolve()
+    exact_denied = {Path("/").resolve(), home, ph}
+    if resolved in exact_denied:
+        return True
+    denied_trees = (
+        ph / "sessions",
+        ph / "workspaces",
+        ph / "logs",
+        ph / "cache",
+        home / ".ssh",
+        home / ".gnupg",
+        home / ".aws",
+        home / ".kube",
+        home / ".codex",
+        home / ".claude",
+        home / ".config",
+        Path("/etc"),
+        Path("/private/etc"),
+        Path("/root"),
+    )
+    for denied in denied_trees:
+        try:
+            dres = denied.resolve()
+        except OSError:
+            dres = denied
+        if resolved == dres or resolved.is_relative_to(dres):
+            return True
+    for marker in _SENSITIVE_FILES:
+        if (resolved / marker).exists():
+            return True
+    return False
+
+
+def _dir_has_file(root: Path) -> bool:
+    try:
+        for dirpath, _, filenames in os.walk(root, followlinks=False):
+            dp = Path(dirpath)
+            for name in filenames:
+                fp = dp / name
+                if not fp.is_symlink() and fp.is_file():
+                    return True
+    except OSError:
+        return False
+    return False
+
+
+def _resolve_sdk_mirror_dir() -> Path | None:
+    """Resolve optional read-only SDK/docs mirror directory for seat mount & X-Ray inspection."""
+    ph = resolve_parhelion_home().resolve()
+    configured = ""
+    try:
+        cfg = ConfigRepository.load()
+        seat_cfg = cfg.get("seat") if isinstance(cfg, dict) else None
+        if isinstance(seat_cfg, dict):
+            configured = str(seat_cfg.get("sdk_mirror_dir") or "").strip()
+    except Exception:
+        configured = ""
+
+    raw_str = configured or str(os.environ.get("PARHELION_SDK_MIRROR") or "").strip()
+    candidate = Path(raw_str).expanduser() if raw_str else (ph / "docs-mirror")
+    if candidate.is_symlink() or not candidate.is_dir():
+        return None
+    try:
+        resolved = candidate.resolve(strict=True)
+    except OSError:
+        return None
+    if not resolved.is_dir() or _is_sensitive_sdk_path(resolved, ph):
+        return None
+    if not _dir_has_file(resolved):
+        return None
+    return resolved
+
+
+def _bind_mount_is_readonly(mount: dict) -> bool:
+    if "ReadOnly" in mount:
+        if mount.get("ReadOnly") is not True:
+            return False
+        if "RW" in mount and mount.get("RW") is not False:
+            return False
+        return True
+    if "RW" in mount:
+        return mount.get("RW") is False
+    return False
 
 
 def docker(*args: str, data: bytes | None = None, check: bool = True) -> subprocess.CompletedProcess:
@@ -114,12 +204,17 @@ class SeatEnvironment:
 
     def _seed(self, snap: Snapshot) -> None:
         # The missing blobs have no promisor URL. Git can keep them in the unchanged
-        # parent tree, but their contents and history never enter the seat.
+        # parent tree, while bounded public history stays traversable via git log/diff.
         self._exec("git", "init", "-q", "-b", snap.branch)
         self._exec("git", "index-pack", "--stdin", data=snap.pack)
-        self._exec("sh", "-ec", 'printf "%s\\n" "$1" > .git/shallow; '
-                   'for pack in .git/objects/pack/*.pack; do touch "${pack%.pack}.promisor"; done',
-                   "sh", snap.base)
+        boundary = snap.shallow_boundary or snap.base
+        self._exec(
+            "sh", "-ec",
+            'if [ -n "$1" ] && git cat-file -p "$1" | grep -q "^parent "; then '
+            'printf "%s\\n" "$1" > .git/shallow; fi; '
+            'for pack in .git/objects/pack/*.pack; do touch "${pack%.pack}.promisor"; done',
+            "sh", boundary,
+        )
         for key, value in (("core.repositoryformatversion", "1"), ("extensions.partialclone", "offline"),
                            ("remote.offline.promisor", "true"), ("user.name", "Parhelion seat"),
                            ("user.email", "seat@localhost")):
@@ -162,9 +257,13 @@ class SeatEnvironment:
             self._prepare_management_network()
             shared = ["--label", self.label, "--read-only", "--cap-drop", "ALL", "--security-opt",
                       "no-new-privileges", "--dns", "127.0.0.1", "--cpus", "1"]
+            sdk_dir = _resolve_sdk_mirror_dir()
+            run_mounts = ["--mount", f"type=volume,src={self.volume},dst={CHECKOUT}"]
+            if sdk_dir is not None:
+                run_mounts.extend(["--mount", f"type=bind,src={sdk_dir},dst={SDK_MOUNT},readonly"])
             docker("run", "-d", "--name", self.name, *shared, "--network", self.private,
                    "--user", "10001:10001", "--memory", "512m", "--pids-limit", "96",
-                   "--mount", f"type=volume,src={self.volume},dst={CHECKOUT}",
+                   *run_mounts,
                    "--tmpfs", "/tmp:rw,nosuid,nodev,size=32m",
                    "--tmpfs", "/home/seat:rw,nosuid,nodev,size=16m,uid=10001,gid=10001,mode=0700",
                    "--workdir", CHECKOUT, image["Id"], "--listen", "ws://0.0.0.0:9890",
@@ -172,11 +271,18 @@ class SeatEnvironment:
             guest = self._owned("container", self.name)
             config = guest["HostConfig"]
             networks = guest["NetworkSettings"]["Networks"]
-            mounts = [(m["Type"], m.get("Name"), m["Destination"]) for m in guest["Mounts"] if m["Type"] != "tmpfs"]
+            raw_mounts = [m for m in guest["Mounts"] if m["Type"] != "tmpfs"]
+            mounts = [(m["Type"], m.get("Name") if m["Type"] == "volume" else m.get("Source"), m["Destination"])
+                      for m in raw_mounts]
+            expected_mounts = [("volume", self.volume, CHECKOUT)]
+            if sdk_dir is not None:
+                expected_mounts.append(("bind", str(sdk_dir), SDK_MOUNT))
+            mounts_match = len(mounts) == len(expected_mounts) and set(mounts) == set(expected_mounts)
+            bind_mounts_ro = all(_bind_mount_is_readonly(m) for m in raw_mounts if m["Type"] == "bind")
             if (not guest["State"]["Running"] or not config["ReadonlyRootfs"] or config["Privileged"] or
                     config["CapDrop"] != ["ALL"] or "no-new-privileges" not in config["SecurityOpt"] or
                     guest["Config"]["User"] != "10001:10001" or set(networks) != {self.private} or
-                    mounts != [("volume", self.volume, CHECKOUT)]):
+                    not mounts_match or not bind_mounts_ro):
                 raise RuntimeError("Isolated execution boundary did not match the requested configuration")
             digest = self._exec("sha256sum", "/usr/local/bin/codex-exec-server").split()[0]
             if digest != b"0936cecfd672fba979fa045d4b1b96a2fa21f45fe87eb2821e99493a08998c7d":

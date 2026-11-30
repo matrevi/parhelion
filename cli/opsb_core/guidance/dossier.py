@@ -37,12 +37,12 @@ TIER_CATEGORIES = {
     "tuning": {"hardware-law", "vectorization", "deterministic-sync", "async-pipeline"},
 }
 DESCRIBE = {
-    "gap.md": "per-case ratio to tbest, judge points, weighted gain of a 2x/10x/100x, tiers",
-    "findings.md": "what you and your teammates found (insights, constraints, open hypotheses), evidence level",
-    "dead-ends.md": "directions this problem's ledger already refuted",
-    "hardware.md": "verified hardware laws and anti-patterns, evidence level shown",
-    "prior-art.md": "breakthroughs, community notes and snippets ranked for the focus tier",
-    "cards.md": "guide cards so far and their outcomes",
+    "gap.md": "per-case ratio to tbest, points, weighted 2x/10x/100x gains, tiers",
+    "findings.md": "worker & scout discoveries (insights, constraints, open hypotheses)",
+    "dead-ends.md": "refuted directions and failure notes from all seats",
+    "hardware.md": "hardware laws & anti-patterns with evidence levels",
+    "prior-art.md": "breakthroughs, community notes & snippets for focus tier",
+    "cards.md": "diagnostic radar cards and outcomes",
 }
 _CAMEL = re.compile(r"[A-Z]+(?=[A-Z][a-z])|[A-Z]?[a-z]+|[A-Z]+|\d+")
 
@@ -259,18 +259,27 @@ def render_cards(problem: str, history: list[dict[str, Any]]) -> str:
 
 
 def render_index(problem: str, gap_line: str, built_at: str, mirror: dict[str, Any] | None = None) -> str:
-    head = f"# {problem} dossier (built by the platform {built_at[:16]} UTC; regenerated, do not edit)"
+    head = f"# {problem} dossier ({built_at[:16]} UTC; auto-refreshed)"
+    lab = ('Explore freely: parhelion_inspect (elf/sdk/history_diff/stage_breakdown) for X-ray inspection; '
+           'parhelion_test(level="probe") to validate bold ideas fast.')
     files = [f"- {name} — {DESCRIBE[name]}" for name in FILES if name in DESCRIBE]
     if mirror and mirror.get("docs_dir"):  # 4.4 P34: the official docs mirror every seat reads and grows
         from ..commands.docs_cmd import SAVE_HINT
-        files.append(f"- official docs mirror `{mirror['docs_dir']}` ({mirror.get('files', 0)} files): read it "
-                     "before searching the web; " + SAVE_HINT.format(dir=mirror["docs_dir"]))
-    fixed = len("\n".join([head, "", "", *files, ""]).encode("utf-8"))
-    room = max(40, INDEX_MAX - fixed)
-    line = clip(gap_line, room)
-    while len(line.encode("utf-8")) > room:  # clip counts characters; the budget is bytes
-        line = clip(line, len(line) - 8)
-    return "\n".join([head, line, "", *files]) + "\n"
+        files.append(f"- docs mirror `{mirror['docs_dir']}` ({mirror.get('files', 0)} files): "
+                     + SAVE_HINT.format(dir=mirror["docs_dir"]))
+    fixed = len("\n".join([head, "", lab, "", *files, ""]).encode("utf-8"))
+    room = INDEX_MAX - fixed
+    if room >= 24:
+        line = clip(gap_line, room)
+        while len(line.encode("utf-8")) > room and len(line) > 8:  # clip counts characters; the budget is bytes
+            line = clip(line, len(line) - 8)
+        parts = [head, line, lab, "", *files]
+    else:
+        parts = [head, lab, "", *files]
+    text = "\n".join(parts) + "\n"
+    if len(text.encode("utf-8")) > INDEX_MAX:
+        text = text.encode("utf-8")[: INDEX_MAX - 1].decode("utf-8", "ignore").rstrip() + "\n"
+    return text
 
 
 # ---- writing --------------------------------------------------------------------------------------

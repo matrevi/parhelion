@@ -357,7 +357,7 @@ def test_state_card_empty_ledger_and_byte_budget(env, monkeypatch):
     ws, _ = env
     empty = state_card.build(ws, "Demo")
     assert empty.startswith("STATE Demo @ ") and "best: n/a" in empty and "last tests: n/a" in empty
-    assert empty.splitlines()[-1].startswith("rules: device work only via parhelion_test")
+    assert empty.splitlines()[-1] == state_card.RULES_LINE
     assert len(empty.encode("utf-8")) <= 2000
 
     results = ws / "results"

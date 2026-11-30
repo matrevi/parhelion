@@ -22,7 +22,8 @@ from .. import config as _cfg
 from ..drivers.base import resolve_workspace_state_dir
 from .contest_service import resolve_workspace_meta
 
-LEVELS = ("smoke", "standard", "final")
+LEVELS = ("probe", "smoke", "standard", "final")
+PROBE_MAX_CASES = 3
 ACTIVE = ("queued", "running")
 TERMINAL = ("finished", "failed", "cancelled")
 REUSE_WINDOW_SEC = 30 * 60
@@ -211,7 +212,8 @@ def _base_command(ws: Path) -> list[str]:
 
 def build_command(ws: Path, title: str, sha: str, level: str, cases: list[str], remeasure: bool,
                   build_only: bool, compare: str | None = None) -> list[str]:
-    cmd = [*_base_command(ws), "test", title, "--workspace", str(ws), "--sha", sha, "--level", level]
+    cli_level = "smoke" if str(level or "").strip().lower() == "probe" else level
+    cmd = [*_base_command(ws), "test", title, "--workspace", str(ws), "--sha", sha, "--level", cli_level]
     if compare:
         cmd.extend(["--compare", compare])
     for case_id in cases:
@@ -223,12 +225,17 @@ def build_command(ws: Path, title: str, sha: str, level: str, cases: list[str], 
     return cmd
 
 
-def _normalize_cases(cases: Any) -> list[str]:
+def _normalize_cases(cases: Any, *, level: str | None = None) -> list[str]:
     if cases is None:
-        return []
-    if not isinstance(cases, list) or not all(isinstance(c, str) and c.strip() for c in cases):
-        raise ValueError("cases must be a list of nonempty case IDs")
-    return [c.strip() for c in cases]
+        out: list[str] = []
+    else:
+        if not isinstance(cases, list) or not all(isinstance(c, str) and c.strip() for c in cases):
+            raise ValueError("cases must be a list of nonempty case IDs")
+        out = [c.strip() for c in cases]
+    if str(level or "").strip().lower() == "probe":
+        if not out or len(out) > PROBE_MAX_CASES:
+            raise ValueError("probe level accepts 1 to 3 focused cases; use smoke or standard for broader runs")
+    return out
 
 
 def submit(ws: Path, *, problem: str, sha: str | None = None, level: str | None = "standard",
@@ -240,7 +247,7 @@ def submit(ws: Path, *, problem: str, sha: str | None = None, level: str | None 
     req_level = str(level or "standard").strip().lower()
     if req_level not in LEVELS:
         raise ValueError(f"level must be one of {'|'.join(LEVELS)}")
-    case_ids = _normalize_cases(cases)
+    case_ids = _normalize_cases(cases, level=req_level)
     title, full_sha = _problem_commit(ws, problem, str(sha or "HEAD"))
     rec_level = "build" if build_only else req_level
     gc(ws)
@@ -255,7 +262,7 @@ def submit(ws: Path, *, problem: str, sha: str | None = None, level: str | None 
                 continue
             if rec.get("status") in ACTIVE and _pid_alive(rec.get("pid")):
                 return {**public_view(rec), "joined": True}
-            if (not remeasure and rec.get("status") == "finished" and rec.get("exit_code") == 0
+            if (rec_level != "probe" and not remeasure and rec.get("status") == "finished" and rec.get("exit_code") == 0
                     and (age := _age_sec(rec.get("finished_at"))) is not None and age <= REUSE_WINDOW_SEC):
                 return {**public_view(rec), "reused": True}
 
@@ -269,6 +276,8 @@ def submit(ws: Path, *, problem: str, sha: str | None = None, level: str | None 
             "progress": None, "joined": None, "reused": None, "deferred": None, "reason": None, "error": None,
             "result_format": "full" if str(result_format).strip().lower() == "full" else "brief",
         }
+        if rec_level == "probe":
+            record["formal"] = False
         _write(ws, record)
         cmd = build_command(ws, title, full_sha, req_level, case_ids, bool(remeasure), bool(build_only), compare)
         env = dict(os.environ)
@@ -335,6 +344,10 @@ def _finalize(ws: Path | str, record: dict[str, Any], *, returncode: int | None 
         fields: dict[str, Any] = {"finished_at": _now_iso()}
         if final is not None:
             fields.update({k: final[k] for k in _FINAL_KEYS if k in final})
+        if current.get("level") == "probe" or current.get("formal") is False:
+            fields["formal"] = False
+            if isinstance(fields.get("digest"), dict):
+                fields["digest"] = {**fields["digest"], "formal": False}
         exit_code = fields.get("exit_code", returncode)
         fields["exit_code"] = exit_code
         if current.get("cancel_requested"):
@@ -496,6 +509,8 @@ def public_view(record: dict[str, Any], *, full: bool = False) -> dict[str, Any]
         "reused": record.get("reused"), "reason": record.get("reason"),
         "error": (str(error) if full else str(error)[-ERROR_LIMIT:]) if error else None,
     }
+    if record.get("formal") is False:
+        view["formal"] = False
     if full:
         return view
 

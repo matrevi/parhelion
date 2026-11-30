@@ -192,7 +192,8 @@ def test_missing_headings_get_one_repair_then_fall_back_to_the_ledger_only_seed(
     out = session.build_seed("free text", "CP", repair=repair_bad)
     assert len(prompts) == 2 and out.status == "ledger_only"
     assert out.findings["missing_headings"] == list(handoff.HEADINGS)
-    for part in ("rules: device work only via parhelion_test", "STATE Op00", "LEDGER SUMMARY", h1["id"], h2["id"],
+    from opsb_core.services import state_card
+    for part in (state_card.RULES_LINE, "STATE Op00", "LEDGER SUMMARY", h1["id"], h2["id"],
                  ins["id"], "git status:", "kernel.cpp", "git diff --stat:"):
         assert part in out.text, part
     assert "free text" not in out.text and "Last reported result" not in out.text

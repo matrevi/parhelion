@@ -129,8 +129,8 @@ def test_envelope_validation_aliases_listing_and_request_id(env):
     sender = _spawn(mgr, ws, axis="algorithm")
     mate = _spawn(mgr, ws, axis="dataflow")
 
-    with pytest.raises(ValueError, match="280"):
-        mgr.squad(ws, sender, recipient=mate, claim="x" * 281, evidence={"class": "local", "ref": "run-p14"})
+    with pytest.raises(ValueError, match="600"):
+        mgr.squad(ws, sender, recipient=mate, claim="x" * 601, evidence={"class": "local", "ref": "run-p14"})
     with pytest.raises(ValueError, match="ledger ids"):
         mgr.squad(ws, sender, recipient=mate, claim="x", refs=["L-1", "not-a-ref"], evidence={"class": "local", "ref": "run-p14"})
     with pytest.raises(ValueError, match="claim or message"):
@@ -317,7 +317,7 @@ def test_stage_result_is_persisted_with_a_claim_and_a_ledger_decision(env):
 
     row = [item for item in _messages(ws, mgr, mate, direction="worker_to_orch") if item["kind"] == "result"][-1]
     assert row["body"].startswith("[result ") and "claim:" in row["body"] and str(path) in row["body"]
-    assert len(row["body"]) < 700 and "result line 40" not in row["body"]
+    assert len(row["body"]) < 1000 and "result line 40" not in row["body"]
 
     decision = _ledger_rows(ws, mate)[-1]
     assert decision["type"] == "decision" and decision["evidence"] == [str(path)]
@@ -332,7 +332,7 @@ def test_stage_result_is_persisted_with_a_claim_and_a_ledger_decision(env):
 def test_a_long_turn_reply_is_attached_by_the_runner(env):
     ws, mgr, adapters = env
     mate = _spawn(mgr, ws, axis="dataflow")
-    adapters[mate].reply = "\n".join(f"turn row {i}: measured the repeat bucket" for i in range(60))
+    adapters[mate].reply = "\n".join(f"turn row {i}: measured the repeat bucket" for i in range(80))
     mgr.send_message(ws, mate, "next step")
 
     def attached():
@@ -342,7 +342,7 @@ def test_a_long_turn_reply_is_attached_by_the_runner(env):
     assert _wait(attached)
     row = attached()[-1]
     path = _attachment_of(row["body"])
-    assert path.is_file() and "turn row 59" in path.read_text(encoding="utf-8")
+    assert path.is_file() and "turn row 79" in path.read_text(encoding="utf-8")
     assert "turn row 30" not in row["body"]
 
 

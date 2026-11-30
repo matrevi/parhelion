@@ -55,6 +55,8 @@ def suite_version(workspace: Path, problem: str) -> Any:
 
 def formal_record(record: dict[str, Any]) -> bool:
     """A finished, timed, all-pass formal run: the evidence a repeat request would only re-measure."""
+    if str(record.get("level") or "").strip().lower() == "probe" or record.get("formal") is False:
+        return False
     digest = record.get("digest") if isinstance(record.get("digest"), dict) else {}
     summary = digest.get("summary") if isinstance(digest.get("summary"), dict) else {}
     counts = summary.get("counts") or {}
@@ -105,6 +107,8 @@ def ledger_ids(workspace: Path, problem: str, record: dict[str, Any], agent_id: 
 def intercept(workspace: Path | str, problem: str, sha: str, level: str, *, cases: list[str] | None = None,
               force_rerun: bool = False, reason: str = "", agent_id: str = "") -> dict[str, Any] | None:
     """The reply for a retest of an already-formal ``(sha, level, suite version)``; None to queue it."""
+    if str(level or "").strip().lower() == "probe":
+        return None
     ws = Path(workspace).expanduser()
     if force_rerun and str(reason or "").strip():
         return None  # a written reason is the documented way to measure again

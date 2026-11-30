@@ -19,7 +19,7 @@ from ..services.test_runs import _find_problem, _problem_commit
 
 STATUS_PROBLEM_COLUMNS = ("title", "status", "current_score", "best_score", "leader_score", "rank", "head_sha", "best_sha")
 STATUS_QUEUE_KEYS = ("title", "sha7", "status", "estimated_score", "delta_expected")
-WORKER_LEVEL_ONLY = "Workers select a level (smoke|standard|final); the platform owns the suite"
+WORKER_LEVEL_ONLY = "Workers select a level (probe|smoke|standard|final); the platform owns the suite"
 EXPERIMENT_ARGS = ("profile", "experiment", "timing", "repeats", "bucket")
 
 
@@ -285,7 +285,7 @@ def _plan_level(args: dict[str, Any], mode: str) -> str:
     if args.get("level") is not None:
         level = str(args["level"]).strip().lower()
         if level not in test_runs.LEVELS:
-            raise ValueError("level must be smoke, standard or final")
+            raise ValueError("level must be probe, smoke, standard or final")
         return level
     if args.get("suite") is not None:
         suite = str(args["suite"]).strip().lower()
@@ -307,9 +307,9 @@ def _ledger_warnings(workspace: Path, title: str, agent_id: str | None) -> list[
 
 def _retest_reply(workspace: Path, title: str, sha: str, level: str, args: dict[str, Any],
                   agent_id: str | None) -> dict[str, Any] | None:
-    """The reply of a retest or a near duplicate, or None to spend the device time (4.2 #7, R7)."""
-    from ..ledger import auto, retest
-    if args.get("build_only"):
+    """The reply of an exact formal-cache retest, or None to spend the device time (v5 WP2)."""
+    from ..ledger import retest
+    if args.get("build_only") or str(level or "").strip().lower() == "probe":
         return None
     reason = str(args.get("reason") or "").strip()
     force = bool(args.get("force_rerun") or args.get("remeasure"))
@@ -317,17 +317,57 @@ def _retest_reply(workspace: Path, title: str, sha: str, level: str, args: dict[
                            force_rerun=force, reason=reason, agent_id=agent_id or "")
     if hit is not None:
         return {**hit, "warnings": _ledger_warnings(workspace, title, agent_id)}
-    if force and reason:
+    return None
+
+
+def _near_duplicate_advisory(workspace: Path, title: str, sha: str, level: str, args: dict[str, Any],
+                             agent_id: str | None) -> dict[str, Any] | None:
+    """Non-blocking near-duplicate reminder attached to a queued test reply (v5 WP2)."""
+    from ..ledger import auto, retest
+    if args.get("build_only") or str(level or "").strip().lower() == "probe":
+        return None
+    if str(args.get("reason") or "").strip():
         return None
     try:
         rows = auto._ledger(workspace, title, agent_id).rows()
-        found = retest.duplicate_note(retest.near_duplicate(workspace, title, sha, rows, agent_id or ""))
+        return retest.duplicate_note(retest.near_duplicate(workspace, title, sha, rows, agent_id or ""))
     except Exception:
-        found = None
-    if found and not reason:
-        return {"ok": True, "sha7": sha[:7], "problem": title, "queued": False, "intercepted": True,
-                **found, "warnings": _ledger_warnings(workspace, title, agent_id)}
-    return None
+        return None
+
+
+def _parse_inline_wait_sec(raw: Any) -> float | None:
+    """Optional inline wait budget for ``parhelion_test``: None/<=0 stays async, >0 capped at WAIT_MAX_SEC."""
+    if raw is None:
+        return None
+    if isinstance(raw, bool):
+        raise ValueError("wait_sec must be a non-negative number")
+    try:
+        sec = float(raw)
+    except (TypeError, ValueError) as exc:
+        raise ValueError("wait_sec must be a non-negative number") from exc
+    if sec <= 0:
+        return None
+    return min(float(test_runs.WAIT_MAX_SEC), sec)
+
+
+def _wait_for_run(workspace: Path, request_id: str, wait_sec: Any, *, full: bool,
+                  agent_id: str | None) -> dict[str, Any]:
+    """Shared blocking wait path for ``parhelion_test(wait_sec=...)`` and ``parhelion_test_wait``."""
+    from ..guidance import monitor as guidance
+    from .handlers_agents import _proxy_daemon, daemon_hub
+    hub = daemon_hub(workspace)
+    if hub is not None:  # inside the daemon: sleep on the run's state changes
+        reply = test_runs.wait(workspace, request_id, wait_sec, block=hub.test_blocker(request_id), full=full)
+        return guidance.attach(reply, workspace, agent_id)
+    try:
+        budget = min(float(test_runs.WAIT_MAX_SEC), max(1.0, float(wait_sec)))
+    except (TypeError, ValueError):
+        budget = 30.0
+    proxied = _proxy_daemon("POST", "/v1/events/test_wait", workspace,
+                            {"request_id": request_id, "wait_sec": budget, "full": full},
+                            timeout=budget + 6.0, missing_ok=True)
+    reply = proxied if proxied is not None else test_runs.wait(workspace, request_id, wait_sec, full=full)
+    return guidance.attach(reply, workspace, agent_id)
 
 
 def _test_commit(workspace: Path, problem: str, revision: str, agent_id: str | None) -> tuple[str, str]:
@@ -379,15 +419,17 @@ def tool_parhelion_test(args: dict[str, Any], workspace: Path) -> dict[str, Any]
     if not problem:
         raise ValueError("'problem' is required for parhelion_test")
     role, agent_id = _caller(args)
-    level = str(args.get("level") or "standard")
+    level = str(args.get("level") or "standard").strip().lower()
     result_format = _format(args)  # brief (default) or the full delivered result message
-    if level.strip().lower() not in test_runs.LEVELS:
-        raise ValueError("level must be smoke, standard or final")
-    test_runs._normalize_cases(args.get("cases"))
+    if level not in test_runs.LEVELS:
+        raise ValueError("level must be probe, smoke, standard or final")
+    test_runs._normalize_cases(args.get("cases"), level=level)
+    inline_wait = _parse_inline_wait_sec(args.get("wait_sec"))
     title, sha = _test_commit(workspace, problem, str(args.get("sha") or "HEAD"), agent_id)
     reused = _retest_reply(workspace, title, sha, level, args, agent_id)
     if reused is not None:
         return reused
+    advisory = _near_duplicate_advisory(workspace, title, sha, level, args, agent_id)
     view = test_runs.submit(
         workspace, problem=title, sha=sha, level=level,
         cases=args.get("cases") or [], remeasure=bool(args.get("remeasure", False)),
@@ -395,6 +437,18 @@ def tool_parhelion_test(args: dict[str, Any], workspace: Path) -> dict[str, Any]
         compare=str(args.get("compare") or "").strip() or None,
         result_format=result_format,
     )
+    if inline_wait is not None:
+        flags = {k: view[k] for k in ("joined", "reused") if view.get(k)}
+        if view.get("status") not in test_runs.TERMINAL and view.get("request_id"):
+            view = _wait_for_run(workspace, str(view["request_id"]), inline_wait,
+                                 full=(result_format == "full"), agent_id=agent_id)
+            if flags:
+                view = {**view, **flags}
+        else:
+            from ..guidance import monitor as guidance
+            view = guidance.attach(view, workspace, agent_id)
+    if advisory is not None:
+        view = {**view, "advisory_near_duplicate": advisory}
     warnings = _ledger_warnings(workspace, title, agent_id)
     return {**view, "warnings": warnings} if warnings else view
 
@@ -405,22 +459,8 @@ def tool_parhelion_test_wait(args: dict[str, Any], workspace: Path) -> dict[str,
         raise ValueError("'request_id' is required for parhelion_test_wait")
     wait_sec = 30 if args.get("wait_sec") is None else args.get("wait_sec")
     full = _format(args) == "full"
-    from ..guidance import monitor as guidance
-    from .handlers_agents import _proxy_daemon, daemon_hub
     _, agent_id = _caller(args)  # 4.4 P32: a worker's undelivered guide card rides on this reply
-    hub = daemon_hub(workspace)
-    if hub is not None:  # inside the daemon: sleep on the run's state changes
-        reply = test_runs.wait(workspace, request_id, wait_sec, block=hub.test_blocker(request_id), full=full)
-        return guidance.attach(reply, workspace, agent_id)
-    try:
-        budget = min(float(test_runs.WAIT_MAX_SEC), max(1.0, float(wait_sec)))
-    except (TypeError, ValueError):
-        budget = 30.0
-    proxied = _proxy_daemon("POST", "/v1/events/test_wait", workspace,
-                            {"request_id": request_id, "wait_sec": budget, "full": full},
-                            timeout=budget + 6.0, missing_ok=True)
-    reply = proxied if proxied is not None else test_runs.wait(workspace, request_id, wait_sec, full=full)
-    return guidance.attach(reply, workspace, agent_id)
+    return _wait_for_run(workspace, request_id, wait_sec, full=full, agent_id=agent_id)
 
 
 def tool_parhelion_test_cancel(args: dict[str, Any], workspace: Path) -> dict[str, Any]:
@@ -455,6 +495,8 @@ def tool_parhelion_test_plan(args: dict[str, Any], workspace: Path) -> dict[str,
     case_ids = args.get("cases") or []
     if not isinstance(case_ids, list) or not all(isinstance(k, str) and k for k in case_ids):
         raise ValueError("cases must contain nonempty case IDs")
+    if level == "probe":
+        case_ids = test_runs._normalize_cases(case_ids, level=level)
 
     title, sha = _test_commit(workspace, problem, str(args.get("sha") or "HEAD"), agent_id if execute else None)
     if execute:
@@ -474,7 +516,7 @@ def tool_parhelion_test_plan(args: dict[str, Any], workspace: Path) -> dict[str,
     opsb_cmd = [_cfg.resolve_python_exe(workspace), str(_cfg.CLI_DIR / "opsb"), "test", title, "--workspace", str(workspace)]
     if sha and sha != "HEAD":
         opsb_cmd.extend(["--sha", sha])
-    opsb_cmd.extend(["--level", level])
+    opsb_cmd.extend(["--level", "smoke" if level == "probe" else level])
     if lane["flag"]:
         opsb_cmd.append(str(lane["flag"]))
     if args.get("remeasure"):
@@ -493,6 +535,76 @@ def tool_parhelion_test_plan(args: dict[str, Any], workspace: Path) -> dict[str,
 
     return {"ok": True, "title": title, "sha": sha, "mode": mode, "level": level, "lane": lane,
             "executed": False, "command": opsb_cmd}
+
+
+def _best_online_pass_sha(workspace: Path, title: str) -> str | None:
+    """Highest-scoring online Pass SHA for ``title`` from outcome receipts, or None."""
+    best_sha: str | None = None
+    best_score = -1.0
+    for row in _cfg.read_jsonl(workspace / "results" / "submit-queue-outcome.jsonl"):
+        if str(row.get("title") or "") != title or row.get("status") != "Pass":
+            continue
+        raw_score = row.get("official_score")
+        if raw_score is None:
+            raw_score = row.get("score")
+        try:
+            score = float(raw_score)
+        except (TypeError, ValueError):
+            continue
+        if score <= 0:
+            continue
+        cand = str(row.get("canonical_sha") or row.get("sha") or "").strip()
+        if cand and score > best_score:
+            best_score = score
+            best_sha = cand
+    return best_sha
+
+
+def _probe_safety(workspace: Path, title: str, verdict: dict[str, Any]) -> dict[str, Any]:
+    """Explicit rollback safety summary for ``intent=probe`` submissions (v5 WP2)."""
+    s2_metrics: dict[str, Any] = {}
+    for stage in verdict.get("stages") or []:
+        if isinstance(stage, dict) and stage.get("stage") == "NOISE_FLOOR" and isinstance(stage.get("metrics"), dict):
+            s2_metrics = stage["metrics"]
+            break
+    undo = verdict.get("undo") if isinstance(verdict.get("undo"), dict) else {}
+    if not undo and isinstance(s2_metrics.get("undo"), dict):
+        undo = s2_metrics["undo"]
+
+    targets = [t for t in (undo.get("targets") or []) if isinstance(t, dict) and t.get("sha")]
+    kind = str(undo.get("kind") or "")
+    target_sha: str | None = None
+    rollback_ready = False
+
+    if targets:
+        target_sha = str(targets[0]["sha"])
+        rollback_ready = True
+        kind = kind or "proven_sha_at_or_above_board"
+    elif kind in ("best_board_keeps_its_score", "board_open"):
+        target_sha = _best_online_pass_sha(workspace, title)
+        rollback_ready = True
+    elif undo.get("exists") is False:
+        target_sha = None
+        rollback_ready = False
+        kind = kind or "none"
+    else:
+        target_sha = _best_online_pass_sha(workspace, title)
+        rollback_ready = bool(target_sha)
+        kind = kind or ("online_pass" if target_sha else "none")
+
+    safety: dict[str, Any] = {
+        "rollback_target_sha": target_sha,
+        "rollback_ready": rollback_ready,
+        "undo_kind": kind,
+    }
+    if isinstance(s2_metrics.get("budget"), dict):
+        safety["budget"] = s2_metrics["budget"]
+    restore_cmd = str(s2_metrics.get("restore_command") or "").strip()
+    if not restore_cmd and target_sha:
+        restore_cmd = f'opsb submit {title} {target_sha[:7]} --intent restore --note "undo a failed probe"'
+    if restore_cmd:
+        safety["restore_command"] = restore_cmd
+    return safety
 
 
 def tool_parhelion_submit_gate(args: dict[str, Any], workspace: Path) -> dict[str, Any]:
@@ -537,6 +649,8 @@ def tool_parhelion_submit_gate(args: dict[str, Any], workspace: Path) -> dict[st
               "health": view["health"],  # 4.3 P24: the S1 mechanical health of this SHA
               "reasons": reasons or ([view["detail"]] if view["badge"] == gate_view.WAITING else []),
               "enqueued": bool(reply.get("enqueued")), "dry_run": not enqueue}
+    if intent == "probe" or str(verdict.get("intent") or "").strip().lower() == "probe":
+        result["probe_safety"] = _probe_safety(workspace, title, verdict)
     # A request, not a preview: it names its hypothesis, or the platform generates the one P05 wrote from
     # the submission note and says which id it created (4.2 C #3). A ledger fault never fails a submission.
     from ..ledger import auto

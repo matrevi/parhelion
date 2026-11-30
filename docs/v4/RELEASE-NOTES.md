@@ -1,6 +1,29 @@
 # Parhelion 发布说明
 
-> 设计：[00-OVERVIEW.md](00-OVERVIEW.md) · 详细设计：[10-DETAILED-INDEX.md](10-DETAILED-INDEX.md)
+> 设计：[00-OVERVIEW.md](00-OVERVIEW.md) · 详细设计：[10-DETAILED-INDEX.md](10-DETAILED-INDEX.md) · v5.0 Glass Lab：[../v5/00-MASTER-PLAN.md](../v5/00-MASTER-PLAN.md)
+
+## 5.0.0 — Glass Lab（透明实验室）：物理 X 光机、秒级探针、诊断雷达与第一性原理席位
+
+设计蓝图见 [docs/v5/00-MASTER-PLAN.md](../v5/00-MASTER-PLAN.md)。本版本面向「既不绕过平台、又不禁锢模型架构创新」的目标，将 Parhelion 从偏指令式控制面演进为低摩擦、高透明度的硬件优化实验室：
+
+- **WP1 透明硬件 X 光机与历史视野（X-Ray Lab）**：
+  - 新增只读 MCP 工具 `parhelion_inspect`（`elf`、`sdk`、`history_diff`、`stage_breakdown` 四类诊断视图，单次输出严格 ≤ 3800B，覆盖符号/段/指令热区、只读 SDK 镜像、近期公开演化 diff 与阶段耗时拆解）。
+  - 隔离席位离线 Git 快照（`seat_checkout.py`）默认放宽至最多 20 层公开历史提交（超体积上限时自动降级回 1 层），并在主机存在 SDK 镜像时以只读方式挂载至容器 `/opt/parhelion-sdk`（`seat_environment.py`）。
+- **WP2 秒级探针闭环与非阻断提醒（Probe Loop）**：
+  - `parhelion_test` 新增非正式 `level="probe"`（最多 3 个代表性用例、免正式缓存复用）与可选内联等待参数 `wait_sec`（0–45 秒），大幅压缩快速结构试错往返；`probe` 不污染正式证据与重测拦截。
+  - 近似重复 diff 降级为非阻断的 `advisory_near_duplicate` 提示，不再强行拦截实验提交；`parhelion_submit_gate(intent="probe")` 返回 `probe_safety`（含 `rollback_target_sha` 与 `rollback_ready`）。
+- **WP3 诊断雷达卡与情报优先 Brief（Radar & Brief）**：
+  - 全面重写 `guidance/cards.py` 全部 6 类引导卡（≤ 800B），移除「只改一处」「强制引用 `G-N`」等指令式枷锁，改为纯客观差距与瓶颈雷达，在 `scale_mismatch` 上显式给予架构/数据流重写绿灯，并按客观 `next_best` 自动判别采纳。
+  - `compose_session_brief` 升级为情报优先布局（≤ 1500B，首行即呈现榜首差距与加权提分空间），赋予 worker 端到端架构改写主权；`dossier.py` 与 `state_card.py` 同步引导使用 `parhelion_inspect` 与 `probe`。
+- **WP4 第一性原理架构师席位、防误杀与高频同伴协作（Architect & Peer）**：
+  - `parhelion_sprint_start` 新增 `mode="explore"`（每题并行开启 `solo` + `architect` 双席位）与 `role="architect"`（聚焦零 TPipe / 裸 UB / 专用调度等大跨度架构重写，限定使用 `probe`/`smoke`/`build_only` 与只读预览门禁）。
+  - 停席保护（`_stop_seats`）：默认保护正在 `compacting` 或有在途 `queued`/`running` 测试的席位，防止主控在压缩或长测中途误杀有效席位；显式覆盖需提供 `force_stop=True` 与 `stop_reason`（经 MCP 与 `/v1/agents/sprint` 完整透传）。
+  - 放宽同伴消息协议（`claim` 280→600 字、`attach` 1200→2400 字、已验证证据广播冷却降至 180 秒、缺省 `evidence` 自动补齐为 `local:worker-analysis` 并标「待验证」）。
+- **WP5 精简 MCP 表面、容错账本与 SwiftUI Glass Lab 视图**：
+  - worker 默认工具表隐藏冗余的 `parhelion_test_plan`（保留调用级向后兼容），压缩描述使主控 31 工具保持 14,804B（≤ 14,950B）、worker 25 工具保持 12,079B（≤ 13,000B）。
+  - `ledger/note.py` 自动过滤跨类型字段并保留全部平台字段与只读护栏；`parhelion_report(view=rules)` 支持返回离线缓存的官方比赛页规则正文（`contest_url` / `scoring_rules_content`）。
+  - SwiftUI Agent Mesh（`AgentMeshNodeCards.swift`、`AgentMeshSpawnSheet.swift`）新增紫水晶色 `ARCH` 徽标与 `探索 / Explore` 并发哲学及 `architect` 快捷预设。
+- **运维提示**：正在进行中的冲刺无需立即重启守护进程，升级后的功能将在下次重启 `opsb daemon` 与重新打开应用后生效。
 
 ## 4.5.0 — 隔离 Codex 席位环境、显式基线与稳定性修复
 

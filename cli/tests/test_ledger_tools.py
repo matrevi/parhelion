@@ -403,10 +403,14 @@ def test_near_duplicate_diff_is_reported_with_its_ledger_id(contest):
     found = retest.near_duplicate(ws, "Op00", contest["near"], rows, WORKER)
     assert found is not None and found["id"].endswith("L-0001") and found["kind"] in ("similar_diff", "same_diff")
     assert found["similarity"] >= retest.SIMILARITY
-    out = call_tool("parhelion_test", {"problem": "Op00", "sha": contest["near"]}, ws, role="worker",
-                    agent_id=WORKER)
-    assert out["intercepted"] is True and out["near_duplicate"]["id"].endswith("L-0001")
-    assert "near_duplicate" in out and "difference" in out["note"]
+    with mock.patch.object(handlers_bench.test_runs, "submit", return_value={"request_id": "m" * 32,
+                                                                            "status": "queued"}) as submit:
+        out = call_tool("parhelion_test", {"problem": "Op00", "sha": contest["near"]}, ws, role="worker",
+                        agent_id=WORKER)
+    assert submit.called and out["request_id"] == "m" * 32 and "intercepted" not in out
+    adv = out.get("advisory_near_duplicate") or {}
+    assert adv.get("near_duplicate", {}).get("id", "").endswith("L-0001")
+    assert "difference" in str(adv.get("note") or "")
     assert retest.near_duplicate(ws, "Op00", contest["base"], rows, WORKER) is None  # a different change
     assert retest.similarity("", "x") == 0.0
     assert retest.normalize_patch("@@ -1 +1 @@\n-old line\n+new line\n") == ["-old line", "+new line"]

@@ -458,3 +458,20 @@ def test_paired_and_historical_results_remain_distinct_in_notification():
     assert line == "Demo 263d830 final finished 19/19 · 同机配对 ×0.9493 (53e9c3e) · 历史摘要 ×1.038 (abc1234)"
     del record["digest"]["baseline"]
     assert test_runs.compact_line(record).endswith("同机配对 ×0.9493 (53e9c3e)")
+
+
+def test_probe_level_bounds_and_non_formal_record(env):
+    ws, sha, ctl = env["ws"], env["sha"], env["ctl"]
+    with pytest.raises(ValueError, match="probe level accepts 1 to 3 focused cases"):
+        test_runs.submit(ws, problem="Demo", sha=sha, level="probe", cases=[])
+    with pytest.raises(ValueError, match="probe level accepts 1 to 3 focused cases"):
+        test_runs.submit(ws, problem="Demo", sha=sha, level="probe", cases=["01", "02", "03", "04"])
+    (ctl / "release").touch()
+    view = test_runs.submit(ws, problem="Demo", sha=sha, level="probe", cases=["01", "02"])
+    assert view["level"] == "probe" and view["formal"] is False
+    done = test_runs.wait(ws, view["request_id"], 10)
+    assert done["status"] == "finished" and done["level"] == "probe" and done["formal"] is False
+    assert done["digest"]["formal"] is False
+    inv = _invocations(ctl)[-1]["argv"]
+    assert inv[inv.index("--level") + 1] == "smoke"
+    assert ["--case", "01", "--case", "02"] == inv[inv.index("--case"):]

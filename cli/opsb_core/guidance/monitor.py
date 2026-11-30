@@ -168,7 +168,7 @@ def kb_refs(ctx: Context, problem: str, tier: str) -> list[str]:
 
 def follow(ctx: Context, agent_id: str, card: dict[str, Any], own: list[dict[str, Any]],
            exps: list[dict[str, Any]]) -> None:
-    """Record a live card's outcome: adoption or decline, the next local best, expiry."""
+    """Record a live card's outcome: adoption (citation or objective speedup), next local best, expiry."""
     cid, status = str(card.get("card_id")), str(card.get("status"))
     if status not in cards.LIVE:
         return
@@ -178,17 +178,26 @@ def follow(ctx: Context, agent_id: str, card: dict[str, Any], own: list[dict[str
             cards.mark(ctx.ws, agent_id, cid, found[0], adopted_by=found[1])
             status = found[0]
     since = str(card.get("delivered_at") or "")
-    if since and not card.get("next_best"):
+    best = card.get("next_best")
+    if since and not best:
         events = [e for e in stuck.progress(exps, ctx.s)["events"] if str(e.get("ts") or "") > since]
         if events:
             first = events[0]
             minutes = (stuck.parse_ts(first["ts"]) - stuck.parse_ts(since)).total_seconds() / 60.0
             best = {"speedup": round(float(first["speedup"]), 4), "minutes": round(minutes, 1), "ref": first["id"]}
             cards.set_next_best(ctx.ws, agent_id, cid, best)
+    # v5.0 WP3: objective local-best speedup after delivery marks the card adopted without requiring a G-N note.
+    if status == "delivered" and isinstance(best, dict) and best.get("ref"):
+        exp_ref = str(best["ref"])
+        if "/" not in exp_ref and agent_id:
+            exp_ref = f"{agent_id}/{exp_ref}"
+        cards.mark(ctx.ws, agent_id, cid, "adopted", adopted_by=exp_ref)
+        status = "adopted"
     issued = stuck.parse_ts(card.get("issued_at"))
     window = float(ctx.s.get("outcome_window_minutes") or 120) * 60.0
     if issued and (ctx.now - issued).total_seconds() > window and status in ("issued", "delivered"):
-        cards.mark(ctx.ws, agent_id, cid, "not_adopted", outcome="no ledger row cited the card in the window")
+        cards.mark(ctx.ws, agent_id, cid, "not_adopted",
+                   outcome="no objective progress or card citation in the window")
 
 
 def deliver(manager: Any, ctx: Context, rec: dict[str, Any], card: dict[str, Any]) -> bool:
@@ -253,15 +262,46 @@ def seat(manager: Any, ctx: Context, rec: dict[str, Any]) -> dict[str, Any]:
     return {"agent_id": agent_id, "class": cls}
 
 
+def _scout_evidence(found_rows: list[dict[str, Any]], reason: Any) -> dict[str, Any]:
+    """Build scout card evidence with refs and up to 3 newest claim highlights (<=90 chars each)."""
+    from ..ledger import view
+    recent = list(reversed(found_rows))[:3]
+    refs = [view.ref(r) for r in recent]
+    highlights = [dossier.clip(r.get("claim") or "", 90) for r in recent if str(r.get("claim") or "").strip()]
+    return {"refs": refs, "reason": reason, "highlights": highlights}
+
+
 def scouting(manager: Any, ctx: Context, rec: dict[str, Any], found: dict[str, Any] | None,
              triage: dict[str, Any], exps: list[dict[str, Any]], rows: list[dict[str, Any]],
-             worktree: Path | None) -> None:
-    """4.4 P34: the doc-scout step of one seat (``guidance.scout.step``)."""
-    lead = lead_of(rows, str(rec["agent_id"]))
-    made = _scout.step(manager, ctx.ws, ctx.s, ctx.now, rec, found, triage, exps, rows, ctx.scouts,
-                       lead_ref=(lead or {}).get("ref", ""), live=ctx.live)
-    if made and worktree is not None:
-        _FINGERPRINTS.pop((str(worktree), str(rec.get("problem") or "")), None)
+             worktree: Path | None) -> dict[str, Any] | None:
+    """4.4 P34 / v5.0 WP3: doc-scout step with highlight-enriched scout cards."""
+    agent_id, problem = str(rec["agent_id"]), str(rec.get("problem") or "")
+    lead = lead_of(rows, agent_id)
+    card = (cards.read_seats(ctx.ws).get(agent_id) or {}).get("card")
+    sha = str(exps[-1].get("sha") or "") if exps else ""
+    key = _scout.key_of(problem, (found or {}).get("class", ""), triage, sha)
+    reason = _scout.due(ctx.ws, problem, found, card, key, ctx.now, ctx.s)
+    if reason:
+        _scout.request(
+            manager, ctx.ws, problem, agent_id, reason,
+            _scout.question(problem, found or {}, triage, reason=reason, lead_ref=(lead or {}).get("ref", "")),
+            key, ctx.s, now=ctx.now,
+        )
+    pending = _scout.open_request(ctx.ws, problem, agent_id, ctx.live)
+    if not pending or not ctx.s.get("cards", True):
+        return None
+    found_rows = _scout.answers(rows, ctx.scouts, str(pending.get("ts") or ""))
+    if not found_rows:
+        return None
+    ev = _scout_evidence(found_rows, pending.get("reason"))
+    doc = {"signal": "doc scout answer", "evidence": ev}
+    text, meta = cards.build("scout", problem, doc, triage, limit=int(ctx.s.get("card_max_bytes") or 800))
+    made = cards.issue(ctx.ws, agent_id, problem, "scout", text, meta, repeat_sec=0)
+    if made:
+        _scout.mark_answered(ctx.ws, str(pending.get("key")), ev["refs"], made["card_id"])
+        if worktree is not None:
+            _FINGERPRINTS.pop((str(worktree), problem), None)
+    return made
 
 
 def tick(manager: Any, ws: Path | str, *, force: bool = False, now: datetime.datetime | None = None) -> dict[str, Any]:

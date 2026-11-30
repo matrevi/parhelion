@@ -1,11 +1,16 @@
 import io
 import json
 import subprocess
+import sys
 import tomllib
 from pathlib import Path
 from unittest.mock import patch
 
 import pytest
+
+_CLI_DIR = str(Path(__file__).resolve().parents[1])
+if _CLI_DIR not in sys.path:
+    sys.path.insert(0, _CLI_DIR)
 
 from opsb_core.agents import seat_environment
 from opsb_core.agents.seat_checkout import public_file, snapshot
@@ -116,3 +121,248 @@ def test_worker_mcp_inventory_fails_closed(status, tools, passes):
     else:
         with pytest.raises(RuntimeError, match="Parhelion"):
             client.require_worker_tools("thread", expected)
+
+
+def test_multicommit_snapshot_packs_public_history_only_and_seeds_git_log(tmp_path):
+    repo = tmp_path / "Op"
+    repo.mkdir()
+    git(repo, "init", "-b", "sprint-v5")
+    commit_shas = []
+    hidden_oids = []
+    for idx in range(5):
+        (repo / "kernel.asc").write_text(f"// version {idx}\n")
+        sec = repo / "internal" / "secret.h"
+        sec.parent.mkdir(exist_ok=True)
+        sec.write_text(f"top-secret-{idx}\n")
+        git(repo, "add", ".")
+        git(repo, "-c", "user.name=QA", "-c", "user.email=qa@localhost", "commit", "-m", f"step {idx}")
+        commit_shas.append(git(repo, "rev-parse", "HEAD").decode())
+        hidden_oids.append(git(repo, "rev-parse", "HEAD:internal/secret.h"))
+
+    # Request depth=3 out of 5 commits -> shallow boundary is commit index 2 (which has a parent)
+    snap = snapshot(repo, history_depth=3)
+    assert snap.base == commit_shas[-1]
+    assert snap.shallow_boundary == commit_shas[2]
+    assert set(snap.files) == {"kernel.asc"}
+
+    # Depth=1 preserves legacy behavior with shallow_boundary == base
+    snap1 = snapshot(repo, history_depth=1)
+    assert snap1.shallow_boundary == snap1.base
+
+    dest = tmp_path / "isolated"
+    dest.mkdir()
+    seat = SeatEnvironment(tmp_path, repo, "fixture-v5")
+
+    def run(*args, data=None):
+        return subprocess.run(args, cwd=dest, input=data, capture_output=True, check=True).stdout
+
+    with patch.object(seat, "_exec", side_effect=run):
+        seat._seed(snap)
+
+    # Shallow file is written to oldest included commit so git log stops cleanly at depth=3
+    assert (dest / ".git" / "shallow").read_text().strip() == commit_shas[2]
+    log_subjects = git(dest, "log", "--format=%s").decode().splitlines()
+    assert log_subjects == ["step 4", "step 3", "step 2"]
+    diff_out = git(dest, "diff", f"{commit_shas[2]}..HEAD", "--", "kernel.asc").decode()
+    assert "// version 2" in diff_out and "// version 4" in diff_out
+
+    # None of the historical hidden blobs entered the pack
+    assert not (dest / "internal" / "secret.h").exists()
+    for hidden_oid in hidden_oids:
+        assert subprocess.run(["git", "-C", dest, "cat-file", "-e", hidden_oid], capture_output=True).returncode != 0
+
+
+def test_multicommit_snapshot_falls_back_to_depth_one_on_budget_exceeded(tmp_path, monkeypatch):
+    from opsb_core.agents import seat_checkout
+
+    repo = tmp_path / "OpBudget"
+    repo.mkdir()
+    git(repo, "init", "-b", "sprint-budget")
+    (repo / "kernel.asc").write_text("A" * 600 + "\n")
+    git(repo, "add", ".")
+    git(repo, "-c", "user.name=QA", "-c", "user.email=qa@localhost", "commit", "-m", "c0")
+    (repo / "kernel.asc").write_text("B" * 600 + "\n")
+    git(repo, "add", ".")
+    git(repo, "-c", "user.name=QA", "-c", "user.email=qa@localhost", "commit", "-m", "c1")
+
+    # Budget fits 1 blob (~601 B) + small pack, but NOT 2 blobs (~1202 B)
+    monkeypatch.setattr(seat_checkout, "MAX_PACK_BYTES", 900)
+    snap = snapshot(repo, history_depth=10)
+    assert snap.shallow_boundary == snap.base
+
+
+def test_resolve_sdk_mirror_dir_rules_and_readonly_mount_check(tmp_path, monkeypatch):
+    ph = tmp_path / "ph"
+    ph.mkdir()
+    monkeypatch.setenv("PARHELION_HOME", str(ph))
+    monkeypatch.delenv("PARHELION_SDK_MIRROR", raising=False)
+    monkeypatch.setattr(seat_environment.ConfigRepository, "load", staticmethod(lambda: {}))
+
+    # Empty / absent fallback -> None (no mount added)
+    assert seat_environment._resolve_sdk_mirror_dir() is None
+    docs = ph / "docs-mirror"
+    docs.mkdir()
+    assert seat_environment._resolve_sdk_mirror_dir() is None
+    (docs / "guide.md").write_text("# SDK\n")
+    assert seat_environment._resolve_sdk_mirror_dir() == docs.resolve()
+
+    # Env override with real dir containing a file
+    env_sdk = tmp_path / "custom-sdk"
+    env_sdk.mkdir()
+    (env_sdk / "api.h").write_text("// api\n")
+    monkeypatch.setenv("PARHELION_SDK_MIRROR", str(env_sdk))
+    assert seat_environment._resolve_sdk_mirror_dir() == env_sdk.resolve()
+
+    # Symlink to sensitive directory is rejected
+    sessions = ph / "sessions"
+    sessions.mkdir()
+    (sessions / "tok.json").write_text("{}")
+    link = tmp_path / "sdk-link"
+    link.symlink_to(sessions)
+    monkeypatch.setenv("PARHELION_SDK_MIRROR", str(link))
+    assert seat_environment._resolve_sdk_mirror_dir() is None
+
+    # Direct sensitive directory is rejected
+    monkeypatch.setenv("PARHELION_SDK_MIRROR", str(sessions))
+    assert seat_environment._resolve_sdk_mirror_dir() is None
+
+    # Config seat.sdk_mirror_dir takes precedence over env
+    cfg_sdk = tmp_path / "cfg-sdk"
+    cfg_sdk.mkdir()
+    (cfg_sdk / "ref.md").write_text("ok\n")
+    monkeypatch.setattr(
+        seat_environment.ConfigRepository,
+        "load",
+        staticmethod(lambda: {"seat": {"sdk_mirror_dir": str(cfg_sdk)}}),
+    )
+    assert seat_environment._resolve_sdk_mirror_dir() == cfg_sdk.resolve()
+
+    # ReadOnly check helper enforces readonly bind mounts
+    assert seat_environment._bind_mount_is_readonly({"Type": "bind", "ReadOnly": True}) is True
+    assert seat_environment._bind_mount_is_readonly({"Type": "bind", "RW": False}) is True
+    assert seat_environment._bind_mount_is_readonly({"Type": "bind", "ReadOnly": False}) is False
+    assert seat_environment._bind_mount_is_readonly({"Type": "bind", "RW": True}) is False
+    assert seat_environment._bind_mount_is_readonly({"Type": "bind"}) is False
+
+
+@pytest.mark.parametrize("with_sdk, bind_ro, should_pass", [
+    (False, True, True),
+    (True, True, True),
+    (True, False, False),
+])
+def test_start_sdk_mount_and_readonly_boundary_check(tmp_path, monkeypatch, with_sdk, bind_ro, should_pass):
+    repo = tmp_path / "OpStart"
+    repo.mkdir()
+    git(repo, "init", "-b", "sprint-mount")
+    (repo / "kernel.asc").write_text("int k = 1;\n")
+    git(repo, "add", ".")
+    git(repo, "-c", "user.name=QA", "-c", "user.email=qa@localhost", "commit", "-m", "base")
+
+    sdk_dir = None
+    if with_sdk:
+        sdk_dir = (tmp_path / "sdk-ro").resolve()
+        sdk_dir.mkdir()
+        (sdk_dir / "doc.md").write_text("# SDK\n")
+    monkeypatch.setattr(seat_environment, "_resolve_sdk_mirror_dir", lambda: sdk_dir)
+    monkeypatch.setattr(seat_environment, "resolve_workspace_state_dir", lambda _: tmp_path / "state")
+
+    seat = SeatEnvironment(tmp_path, repo, "mount-agent")
+    docker_calls: list[tuple[str, ...]] = []
+    volume_created = {"ok": False}
+
+    def fake_docker(*args, data=None, check=True):
+        docker_calls.append(args)
+        if args[:3] == ("context", "inspect", "colima"):
+            return subprocess.CompletedProcess(args, 0, stdout=b"unix:///tmp/colima.sock\n", stderr=b"")
+        if args[:2] == ("volume", "create"):
+            volume_created["ok"] = True
+            return subprocess.CompletedProcess(args, 0, stdout=b"", stderr=b"")
+        if args[:2] == ("port", seat.ingress):
+            return subprocess.CompletedProcess(args, 0, stdout=b"127.0.0.1:41234\n", stderr=b"")
+        return subprocess.CompletedProcess(args, 0, stdout=b"", stderr=b"")
+
+    def fake_inspect(kind, name):
+        if kind == "image":
+            return {"Id": "sha256:img"}
+        if kind == "volume" and name == seat.volume:
+            if not volume_created["ok"]:
+                return None
+            return {
+                "Driver": "local",
+                "Options": None,
+                "Labels": {
+                    seat_environment.OWNER: seat.owner,
+                    "io.parhelion.branch": "sprint-mount",
+                    "io.parhelion.base": git(repo, "rev-parse", "HEAD").decode(),
+                },
+            }
+        if kind == "network" and name == seat.front:
+            return {
+                "Driver": "bridge",
+                "Labels": {"io.parhelion.management": seat.front_owner},
+                "Internal": False,
+                "EnableIPv6": False,
+            }
+        if kind == "network" and name == seat.private:
+            return {
+                "Labels": {seat_environment.OWNER: seat.owner},
+                "Internal": True,
+                "EnableIPv6": False,
+                "Options": {"com.docker.network.bridge.gateway_mode_ipv4": "isolated"},
+            }
+        if kind == "container" and name == seat.name:
+            if not any(c[0] == "run" for c in docker_calls):
+                return None
+            mounts = [{"Type": "volume", "Name": seat.volume, "Destination": seat_environment.CHECKOUT}]
+            if sdk_dir is not None:
+                mounts.append({
+                    "Type": "bind",
+                    "Source": str(sdk_dir),
+                    "Destination": seat_environment.SDK_MOUNT,
+                    "ReadOnly": bind_ro,
+                    "RW": not bind_ro,
+                })
+            return {
+                "Config": {"Labels": {seat_environment.OWNER: seat.owner}, "User": "10001:10001"},
+                "State": {"Running": True},
+                "HostConfig": {
+                    "ReadonlyRootfs": True,
+                    "Privileged": False,
+                    "CapDrop": ["ALL"],
+                    "SecurityOpt": ["no-new-privileges"],
+                },
+                "NetworkSettings": {"Networks": {seat.private: {"IPAddress": "172.20.0.2"}}},
+                "Mounts": mounts,
+            }
+        return None
+
+    def fake_exec(*args, data=None):
+        if args[:1] == ("sha256sum",):
+            return b"0936cecfd672fba979fa045d4b1b96a2fa21f45fe87eb2821e99493a08998c7d  /usr/local/bin/codex-exec-server\n"
+        if args[:2] == ("cat", "/proc/net/route"):
+            return b"Iface\tDestination\n"
+        if args[:3] == ("git", "symbolic-ref", "--short"):
+            return b"sprint-mount\n"
+        return b""
+
+    real_run = subprocess.run
+
+    def fake_run(cmd, *a, **kw):
+        if cmd and cmd[0] == "/usr/local/bin/codex":
+            return subprocess.CompletedProcess(cmd, 0, stdout=f"codex {seat_environment.VERSION}\n", stderr="")
+        return real_run(cmd, *a, **kw)
+
+    monkeypatch.setattr(seat_environment, "docker", fake_docker)
+    monkeypatch.setattr(seat_environment, "inspect", fake_inspect)
+    monkeypatch.setattr(seat, "_exec", fake_exec)
+    monkeypatch.setattr(seat, "_seed", lambda snap: None)
+    monkeypatch.setattr(seat_environment.subprocess, "run", fake_run)
+
+    if should_pass:
+        seat.start("/usr/local/bin/codex")
+        run_call = next(c for c in docker_calls if c[0] == "run")
+        expected_sdk_flag = f"type=bind,src={sdk_dir},dst={seat_environment.SDK_MOUNT},readonly"
+        assert (expected_sdk_flag in run_call) is with_sdk
+    else:
+        with pytest.raises(RuntimeError, match="boundary"):
+            seat.start("/usr/local/bin/codex")

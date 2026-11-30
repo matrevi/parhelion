@@ -16,7 +16,7 @@ import re
 import urllib.error
 import urllib.request
 from typing import Any
-from urllib.parse import urlparse
+from urllib.parse import quote, unquote, urlparse
 
 from ..device_env import device_text
 
@@ -78,6 +78,47 @@ def _get_json(base_url: str, path: str, timeout: float) -> Any:
         raise ContestScrapeError(f"GET {url} returned non-JSON payload") from exc
 
 
+def _lookup_contest(base: str, group_name: str, contest_name: str, timeout: float) -> dict[str, Any]:
+    group_path = "/api/groups/public" if group_name == "public" else "/api/groups/name/" + quote(group_name, safe="")
+    group = _get_json(base, group_path, timeout)
+    group_id = str(group.get("_id") or group.get("id") or "") if isinstance(group, dict) else ""
+    if not group_id:
+        raise ContestScrapeError(f"group id missing in {group_path}")
+    contests = _get_json(base, "/api/contests/group/" + quote(group_id, safe=""), timeout)
+    if not isinstance(contests, list):
+        raise ContestScrapeError("unexpected /api/contests/group payload")
+    match = next(
+        (c for c in contests if isinstance(c, dict) and str(c.get("name") or "").strip().lower() == contest_name.lower()),
+        None,
+    )
+    if match is None:
+        names = ", ".join(str(c.get("name") or "?") for c in contests[:8] if isinstance(c, dict))
+        raise ContestScrapeError(f"contest {contest_name!r} not found in {group_name} group (e.g. {names} ...)")
+    return match
+
+
+def fetch_scoring_rules(contest_url: str, contest_id: str, timeout: float) -> dict[str, str]:
+    """Read only the public contest's identity and rule text; no platform session is used."""
+    page = urlparse(contest_url)
+    group, name = [unquote(p) for p in page.path.split("/") if p]
+    base = f"{page.scheme}://{page.netloc}"
+    if not _OBJECT_ID_RE.fullmatch(contest_id) and _OBJECT_ID_RE.fullmatch(name):
+        contest_id = name
+    if not _OBJECT_ID_RE.fullmatch(contest_id):
+        contest = _lookup_contest(base, group, name, timeout)
+        contest_id = str(contest.get("_id") or contest.get("id") or "")
+    if not _OBJECT_ID_RE.fullmatch(contest_id):
+        raise ContestScrapeError("missing contest object id")
+    doc = _get_json(base, f"/api/contests/{contest_id}", timeout)
+    if (not isinstance(doc, dict) or (doc.get("_id") or doc.get("id")) != contest_id
+            or name not in (contest_id, doc.get("name"))):
+        raise ContestScrapeError("contest detail does not match the requested page")
+    content = doc.get("scoring_rules_content")
+    if not isinstance(content, str):
+        raise ContestScrapeError("contest detail has no published scoring rule text")
+    return {"contest_url": contest_url, "contest_id": contest_id, "scoring_rules_content": content}
+
+
 def fetch_contest_problems(
     ref: str,
     *,
@@ -92,22 +133,8 @@ def fetch_contest_problems(
     contest: dict[str, Any] = {}
 
     if not contest_id:
-        group = _get_json(base, "/api/groups/public", timeout)
-        group_id = str(group.get("_id") or group.get("id") or "")
-        if not group_id:
-            raise ContestScrapeError("public group id missing in /api/groups/public")
-        contests = _get_json(base, f"/api/contests/group/{group_id}", timeout)
-        if not isinstance(contests, list):
-            raise ContestScrapeError("unexpected /api/contests/group payload")
-        match = next(
-            (c for c in contests if str(c.get("name") or "").strip().lower() == contest_name.lower()),
-            None,
-        )
-        if match is None:
-            names = ", ".join(str(c.get("name") or "?") for c in contests[:8])
-            raise ContestScrapeError(f"contest {contest_name!r} not found in public group (e.g. {names} ...)")
-        contest = match
-        contest_id = str(match.get("_id") or match.get("id") or "")
+        contest = _lookup_contest(base, "public", contest_name, timeout)
+        contest_id = str(contest.get("_id") or contest.get("id") or "")
         if not contest_id:
             raise ContestScrapeError(f"contest {contest_name!r} has no id")
 

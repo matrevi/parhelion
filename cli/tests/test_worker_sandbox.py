@@ -274,15 +274,20 @@ def test_a_sandboxed_process_still_loads_the_platform_config(tmp_path):
 
 def test_only_the_orchestrator_launch_runs_outside_the_sandbox(tmp_path, monkeypatch):
     """4.3.0: the contest orchestrator must read the daemon state to start seats; workers stay sandboxed."""
+    import threading
     from opsb_core.drivers import base as drv_base
     from opsb_core.drivers.registry import get_driver
 
     launched: list[list[str]] = []
+    caller_thread = threading.current_thread()
+    real_popen = drv_base.subprocess.Popen
 
     class _Proc:
         pid = 4242
 
     def fake_popen(cmd, *args, **kwargs):
+        if threading.current_thread() is not caller_thread:
+            return real_popen(cmd, *args, **kwargs)
         launched.append(list(cmd))
         return _Proc()
 

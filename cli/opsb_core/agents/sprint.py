@@ -80,9 +80,42 @@ def scout_seat(ws: Path, title: str, occupied: dict[tuple[str, str], dict[str, A
             "mode": "scout"}
 
 
-def _stop_seats(manager, ws: Path, names: list[str], *, preview: bool) -> list[dict[str, Any]]:
+def architect_seat(title: str, occupied: dict[tuple[str, str], dict[str, Any]]) -> dict[str, Any]:
+    """The first-principles architect seat of one problem: ``architect`` while live, else next ``architect-N``."""
+    name, n = "architect", 1
+    while (title, name) in occupied and occupied[(title, name)]["status"] in ("stopped", "error"):
+        n += 1
+        name = f"architect-{n}"
+    return {
+        "seat": name,
+        "role": "architect",
+        "task": seat_plan.TASKS["architect"] + DEVICE_HINT,
+        "collab": "orthogonal",
+        "track": track_name(name),
+        "mode": "architect",
+        "testable": True,
+    }
+
+
+def _has_inflight_test(ws: Path, agent_id: str) -> bool:
+    """True when ``test_runs`` records an active (queued or running) test owned by ``agent_id``."""
+    if not agent_id:
+        return False
+    try:
+        from ..services import test_runs
+        for rec in test_runs._all_records(ws):
+            if str(rec.get("agent_id") or "") == agent_id and rec.get("status") in ("queued", "running"):
+                return True
+    except Exception:
+        return False
+    return False
+
+
+def _stop_seats(manager, ws: Path, names: list[str], *, preview: bool,
+                force: bool = False, reason: str = "") -> list[dict[str, Any]]:
     store = manager._store(ws)
     workers = store.list_agents(limit=-1)
+    clean_reason = str(reason or "").strip()
     out: list[dict[str, Any]] = []
     for raw in names:
         name = str(raw or "").strip()
@@ -97,10 +130,32 @@ def _stop_seats(manager, ws: Path, names: list[str], *, preview: bool) -> list[d
             raise ValueError(f"Seat {name!r} exists on several problems; name it as '<title>/<seat>'")
         for worker in hits:
             live = worker["status"] not in ("stopped", "error")
-            slot = {"problem": worker["problem"], "seat": seat_of(worker), "agent_id": worker["agent_id"],
-                    "state": "stopped" if live and not preview else "planned" if live else "already_stopped"}
-            if live and not preview:
+            slot: dict[str, Any] = {
+                "problem": worker["problem"],
+                "seat": seat_of(worker),
+                "agent_id": worker["agent_id"],
+            }
+            if not live:
+                slot["state"] = "already_stopped"
+            elif preview:
+                slot["state"] = "planned"
+            elif not force and worker.get("status") == "compacting":
+                slot["state"] = "protected"
+                slot["reason"] = "seat is compacting; wait for compaction to finish or pass force_stop=true with stop_reason"
+            elif not force and _has_inflight_test(ws, worker["agent_id"]):
+                slot["state"] = "protected"
+                slot["reason"] = "seat has an in-flight test run; pass force_stop=true with stop_reason to override"
+            else:
+                slot["state"] = "stopped"
                 manager.stop_agent(ws, worker["agent_id"])
+                if force:
+                    slot["forced"] = True
+                    if clean_reason:
+                        slot["stop_reason"] = clean_reason
+                    body = (f"Force-stopped seat {seat_of(worker)} ({worker['agent_id']}): {clean_reason}"
+                            if clean_reason else f"Force-stopped seat {seat_of(worker)} ({worker['agent_id']}).")
+                    store.append_message(worker["agent_id"], "system", "lifecycle", body,
+                                         problem=str(worker.get("problem") or ""))
             out.append(slot)
     return out
 
@@ -240,14 +295,15 @@ def _replace_seats(manager, ws: Path, titles: list[str], *, preview: bool, drive
 def start_sprint(manager, workspace: Path, *, driver: str = "", preview: bool = False,
                  enable_auto_submit: bool = False, mode: str = "solo",
                  problems: list | None = None, seats: int | None = None, role: str = "",
-                 adjust: bool = False, stop: list | None = None, replace: list | None = None) -> dict:
+                 adjust: bool = False, stop: list | None = None, replace: list | None = None,
+                 force_stop: bool = False, stop_reason: str = "") -> dict:
     ws = workspace.expanduser().resolve()
     mode = str(mode or "solo").strip().lower()
     if mode not in MODES:
         raise ValueError(f"Unknown sprint mode '{mode}'. Choose one of: {', '.join(MODES)}")
     role = str(role or "").strip().lower()
-    if role not in ("", "worker", "knowledge", "scout"):
-        raise ValueError("role must be worker, knowledge or scout")
+    if role not in ("", "worker", "knowledge", "scout", "architect"):
+        raise ValueError("role must be worker, knowledge, scout or architect")
     if role == "scout" and not problems:
         raise ValueError("role=scout needs the problems to scout (the platform's scout request names them)")
     # 4.4 P34: seats use only the Harnesses the user ticked; without a choice, the orchestrator's own
@@ -301,7 +357,8 @@ def start_sprint(manager, workspace: Path, *, driver: str = "", preview: bool = 
             manager.clear_driver_suspension(ws, driver)
             suspended = False
         if stop:
-            stopped = _stop_seats(manager, ws, [str(s) for s in stop], preview=preview)
+            stopped = _stop_seats(manager, ws, [str(s) for s in stop], preview=preview,
+                                  force=bool(force_stop), reason=str(stop_reason or ""))
             occupied = sprint_seats(manager._store(ws).list_agents(limit=-1))
         if replace:
             replaced = _replace_seats(manager, ws, [str(t) for t in replace], preview=preview,
@@ -311,6 +368,9 @@ def start_sprint(manager, workspace: Path, *, driver: str = "", preview: bool = 
         for spec, problem in rows:
             if spec.get("role") == "scout":  # 4.4 P34: one read-only doc scout per problem and request
                 plans.append((spec, {**scout_seat(ws, problem["title"], occupied), "problem": problem}))
+                continue
+            if spec.get("role") == "architect":  # 5.0 WP4: first-principles architect seat per problem
+                plans.append((spec, {**architect_seat(problem["title"], occupied), "problem": problem}))
                 continue
             for seat in expand_seats(spec["mode"], spec.get("seats")):
                 if spec.get("role") == "knowledge":
@@ -410,8 +470,8 @@ def start_sprint(manager, workspace: Path, *, driver: str = "", preview: bool = 
             "assignments": assignments, "stopped": stopped, "replaced": replaced}
 
 
-__all__ = ["DEVICE_HINT", "HANDOFF_DIRECTIVE", "MODES", "expand_seats", "seat_plan", "seat_role",
-           "sprint_seats", "start_sprint", "track_name"]
+__all__ = ["DEVICE_HINT", "HANDOFF_DIRECTIVE", "MODES", "architect_seat", "expand_seats", "scout_seat",
+           "seat_plan", "seat_role", "sprint_seats", "start_sprint", "track_name"]
 
 
 def seat_role(seat: str) -> str:

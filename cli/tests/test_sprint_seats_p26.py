@@ -130,6 +130,11 @@ def test_modes_expand_to_the_documented_seats():
                                  ("impl-2", "worker", "sprint-impl-2"), ("integrator", "integrator", "sprint-integrator"),
                                  ("harness", "bench-author", "sprint-harness")]
     assert [s for s, _, _ in seats("pipeline", 1)] == ["recon", "impl-1", "integrator", "harness"]
+    assert seats("explore") == [("solo", "worker", "sprint-solo"),
+                                ("architect", "architect", "sprint-architect")]
+    assert seats("explore", 2) == [("solo", "worker", "sprint-solo"),
+                                   ("architect-1", "architect", "sprint-architect-1"),
+                                   ("architect-2", "architect", "sprint-architect-2")]
     race = expand_seats("race", 3)
     assert "one of 3 tracks" in race[0]["task"]
     with pytest.raises(ValueError, match="Unknown sprint mode"):
@@ -396,7 +401,7 @@ def test_recon_and_knowledge_tables_are_shorter_and_enforced(env, monkeypatch):
     worker = {t["name"] for t in list_tool_schemas(role="worker")}
     recon = {t["name"] for t in list_tool_schemas(role="recon")}
     knowledge = {t["name"] for t in list_tool_schemas(role="knowledge")}
-    assert len(worker) == 25 and len(recon) == 18 and len(knowledge) == 14
+    assert len(worker) == 25 and len(recon) == 19 and len(knowledge) == 15
     assert recon < worker and knowledge < recon
     assert {"parhelion_test", "parhelion_test_wait", "parhelion_test_cancel", "parhelion_test_plan"} & recon == set()
     assert "parhelion_submit_gate" in recon and "parhelion_submit_gate" not in knowledge

@@ -46,16 +46,17 @@ from .handlers_kb import (
     tool_parhelion_kb_query,
     tool_parhelion_kb_record,
 )
+from .handlers_xray import tool_parhelion_inspect
 from .schemas import TOOL_SCHEMAS
 from .seat_source import read_seat_source
 
 ToolHandler = Callable[[dict[str, Any], Path], dict[str, Any]]
 VALID_ROLES = ("orchestrator", "worker")
-#: Worker subroles (4.3 P26 item 3). They narrow the worker table and are the only permission boundary:
+#: Worker subroles (4.3 P26 item 3, 5.0 WP5). They narrow the worker table and are the only permission boundary:
 #: every ``parhelion_*`` call passes through this registry, whatever the driver.
-WORKER_SUBROLES = ("recon", "knowledge", "scout")
+WORKER_SUBROLES = ("recon", "knowledge", "scout", "architect")
 WORKER_ROLES = ("worker",) + WORKER_SUBROLES
-#: Tools a subrole does not get at all. ``recon`` keeps ``parhelion_submit_gate`` for previews only.
+#: Tools a subrole does not get at all. ``recon`` and ``architect`` keep ``parhelion_submit_gate`` for previews only.
 SUBROLE_DENIED: dict[str, frozenset[str]] = {
     "recon": frozenset({
         "parhelion_seat_source",
@@ -74,19 +75,28 @@ SUBROLE_DENIED: dict[str, frozenset[str]] = {
         "parhelion_escape_rebind", "parhelion_escape_reproducer", "parhelion_submit_gate",
         "parhelion_bench_diagnose", "parhelion_pmu_card", "parhelion_elf_cold3_check",
     }),
+    # 5.0 WP5: architect inspects freely and runs probe/smoke/build_only tests, but never rebinds escapes or submits.
+    "architect": frozenset({
+        "parhelion_escape_rebind", "parhelion_escape_reproducer", "parhelion_test_plan",
+    }),
 }
 #: Tools a subrole may call only in their preview form (never to enqueue or change state).
-SUBROLE_PREVIEW_ONLY = {"recon": ("parhelion_submit_gate",)}
+SUBROLE_PREVIEW_ONLY = {
+    "recon": ("parhelion_submit_gate",),
+    "architect": ("parhelion_submit_gate",),
+}
+ARCHITECT_ALLOWED_TEST_LEVELS = frozenset({"probe", "smoke"})
 WORKER_SCOPED_TEST_TOOLS = ("parhelion_test", "parhelion_test_wait", "parhelion_test_cancel", "parhelion_test_plan")
 # Tools whose handler needs to know whether a worker or the orchestrator is calling.
 ROLE_AWARE_TOOLS = WORKER_SCOPED_TEST_TOOLS + ("parhelion_wait", "parhelion_note", "parhelion_ledger",
                                                "parhelion_recall", "parhelion_spill_read", "parhelion_squad")
-# Tools that check a worker acts on the problem its bus record names (escape locks, report views).
+# Tools that check a worker acts on the problem its bus record names (escape locks, report views, inspect).
 WORKER_SCOPED_PROBLEM_TOOLS = ("parhelion_escape_status", "parhelion_escape_rebind", "parhelion_escape_reproducer",
-                               "parhelion_report")
+                               "parhelion_report", "parhelion_inspect")
 
 TOOL_HANDLERS: dict[str, ToolHandler] = {
     "parhelion_seat_source": read_seat_source,
+    "parhelion_inspect": tool_parhelion_inspect,
     "parhelion_status": tool_parhelion_status,
     "parhelion_report": tool_parhelion_report,
     "parhelion_spill_read": tool_parhelion_spill_read,
@@ -127,6 +137,10 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
 ]
 
 _TOOL_ROLES: dict[str, tuple[str, ...]] = {t["name"]: t["roles"] for t in TOOL_DEFINITIONS}
+_HIDDEN_FOR_ROLES: dict[str, tuple[str, ...]] = {
+    t["name"]: tuple(t.get("hidden_for_roles") or ())
+    for t in TOOL_DEFINITIONS
+}
 
 
 def normalize_role(role: str | None) -> str:
@@ -153,7 +167,7 @@ def list_tool_schemas(role: str | None = None) -> list[dict[str, Any]]:
     return [
         {k: t[k] for k in ("name", "description", "inputSchema", "annotations") if k in t}
         for t in TOOL_DEFINITIONS
-        if tool_allowed(t["name"], norm)
+        if tool_allowed(t["name"], norm) and norm not in _HIDDEN_FOR_ROLES.get(t["name"], ())
     ]
 
 
@@ -208,12 +222,20 @@ def call_tool(
         raise PermissionError("Worker submissions must pass the platform gate")
     if name in SUBROLE_PREVIEW_ONLY.get(norm_role, ()) and (call_args.get("enqueue") or call_args.get("force")):
         raise PermissionError(f"A {norm_role} seat may preview {name} but cannot enqueue a submission")
+    if norm_role == "architect" and name == "parhelion_test":
+        req_level = str(call_args.get("level") or "standard").strip().lower()
+        if not call_args.get("build_only") and req_level not in ARCHITECT_ALLOWED_TEST_LEVELS:
+            raise PermissionError(
+                "An architect seat may run parhelion_test only with level='probe', level='smoke', "
+                "or build_only=true (standard/final are reserved for implementation seats)"
+            )
     if agent_id:
         call_args["_caller_agent_id"] = agent_id
     return handler(call_args, workspace.expanduser().resolve())
 
 
 __all__ = [
+    "ARCHITECT_ALLOWED_TEST_LEVELS",
     "SUBROLE_DENIED",
     "SUBROLE_PREVIEW_ONLY",
     "TOOL_DEFINITIONS",
@@ -237,6 +259,7 @@ __all__ = [
     "tool_parhelion_bench_diagnose",
     "tool_parhelion_elf_cold3_check",
     "tool_parhelion_harness_pool",
+    "tool_parhelion_inspect",
     "tool_parhelion_kb_feedback",
     "tool_parhelion_kb_query",
     "tool_parhelion_kb_record",

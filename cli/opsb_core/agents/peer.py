@@ -33,8 +33,8 @@ from .. import evidence as _evidence
 from ..ledger import model, note
 from ..ledger.store import Ledger
 
-CLAIM_MAX = 280
-ATTACH_MAX = 1200
+CLAIM_MAX = 600
+ATTACH_MAX = 2400
 EVIDENCE_MAX = 300
 DEDUP_JACCARD = 0.8
 DEDUP_RECENT = 12
@@ -42,9 +42,12 @@ SHINGLE = 3
 REF_MAX = 12
 INDEX_HARD_BYTES = 256_000
 INDEX_KEEP = 500
-BROADCAST_MIN_SEC = 600  # 4.3 P27: a worker seat sends at most one workspace broadcast per 10 minutes
+BROADCAST_MIN_SEC = 600  # 4.3 P27: unverified local broadcast cooldown (10 minutes)
+BROADCAST_VERIFIED_MIN_SEC = 180  # 5.0 WP4: verified (paired/online_receipt) broadcast cooldown (3 minutes)
+VERIFIED_BROADCAST_CLASSES = frozenset({"paired", "online_receipt"})
+DEFAULT_EVIDENCE: dict[str, str] = {"class": "local", "ref": "worker-analysis"}
 BROADCAST_KEEP = 200  # senders remembered in the rate-limit file; oldest entries fall off
-CLAIM_HINT = ("claim was taken from the start of the text; pass claim (<= 280 characters) next time and "
+CLAIM_HINT = ("claim was taken from the start of the text; pass claim (<= 600 characters) next time and "
               "keep the body out of the message")
 _SAFE = re.compile(r"[^A-Za-z0-9._-]+")
 
@@ -83,11 +86,22 @@ def parse_refs(value: Any) -> list[str]:
         raise ValueError(f"refs is limited to {REF_MAX} ledger ids")
     return out
 
+def _resolve_evidence(evidence: Any) -> dict[str, Any]:
+    """Backfill omitted/empty evidence as unverified local analysis; still validate explicit values."""
+    if evidence is None:
+        return dict(DEFAULT_EVIDENCE)
+    if isinstance(evidence, str) and not evidence.strip():
+        return dict(DEFAULT_EVIDENCE)
+    if isinstance(evidence, Mapping) and (not evidence or not any(str(v or "").strip() for v in evidence.values())):
+        return dict(DEFAULT_EVIDENCE)
+    return _evidence.require(evidence)
+
+
 def envelope(workspace: Path | str, *, sender: str, recipient: str, claim: Any = "", message: Any = "",
              refs: Any = None, evidence: Any = None, ask: Any = "") -> dict[str, Any]:
     text = str(message or "").strip()
     given = " ".join(str(claim or "").split())  # a claim is one line
-    item_evidence = _evidence.require(evidence)
+    item_evidence = _resolve_evidence(evidence)
     if len(given) > CLAIM_MAX:
         raise ValueError(f"claim is limited to {CLAIM_MAX} characters; put the rest in message or cite "
                          "the path in evidence.ref")
@@ -336,19 +350,30 @@ def _broadcast_state(workspace: Path | str) -> dict[str, float]:
     return out
 
 
-def broadcast_gate(workspace: Path | str, sender: str, *, role: str = "worker",
-                   now: float | None = None) -> dict[str, Any]:
-    """Whether ``sender`` may send a workspace-wide broadcast now (4.3 P27).
+def broadcast_window(evidence: Any = None) -> int:
+    """Broadcast cooldown in seconds: 180s for paired/online_receipt breakthroughs, 600s for local."""
+    cls = _evidence.class_of(evidence)
+    if not cls and isinstance(evidence, str):
+        cls = evidence.strip().lower()
+    return BROADCAST_VERIFIED_MIN_SEC if cls in VERIFIED_BROADCAST_CLASSES else BROADCAST_MIN_SEC
 
-    A worker seat gets one broadcast per ``BROADCAST_MIN_SEC``; the orchestrator is not limited.
-    The reply is always a dict so a caller can explain a refusal instead of delivering.
+
+def broadcast_gate(workspace: Path | str, sender: str, *, role: str = "worker",
+                   now: float | None = None, evidence: Any = None) -> dict[str, Any]:
+    """Whether ``sender`` may send a workspace-wide broadcast now (4.3 P27, 5.0 WP4).
+
+    A worker seat gets one broadcast per ``BROADCAST_MIN_SEC`` (600s) for unverified ``local``
+    claims, or ``BROADCAST_VERIFIED_MIN_SEC`` (180s) for ``paired``/``online_receipt`` evidence;
+    the orchestrator is not limited. The reply is always a dict so a caller can explain a refusal
+    instead of delivering.
     """
     stamp = float(now if now is not None else time.time())
+    window = broadcast_window(evidence)
     limited = str(role or "").strip().lower() not in ("", "orchestrator")
     last = _broadcast_state(workspace).get(str(sender), 0.0) if limited else 0.0
-    wait = max(0.0, float(last) + BROADCAST_MIN_SEC - stamp) if last else 0.0
+    wait = max(0.0, float(last) + window - stamp) if last else 0.0
     return {"allowed": not limited or wait <= 0.0, "limited": limited, "retry_after_sec": round(wait, 1),
-            "window_sec": BROADCAST_MIN_SEC, "last_epoch": last or None}
+            "window_sec": window, "last_epoch": last or None}
 
 
 def note_broadcast(workspace: Path | str, sender: str, *, now: float | None = None) -> None:
