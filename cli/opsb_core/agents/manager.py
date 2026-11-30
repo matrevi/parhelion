@@ -908,6 +908,7 @@ class AgentMeshManager:
         axis: str = "",
         worktree_mode: str = "isolated",
         track: str = "",
+        base_sha: str = "",
         seat: str = "",
         handover: str = "",
         _sprint: bool = False,
@@ -955,7 +956,8 @@ class AgentMeshManager:
             resolved_title, repo_dir, _ = resolve_problem_repo(ws, prob_title)
             prob_title = resolved_title
             if mode == "isolated":
-                wt = prepare_session_worktree(ws, resolved_title, track_name=track or f"{drv_kind}-{safe_role}-{agent_id[-4:]}")
+                wt = prepare_session_worktree(ws, resolved_title, track_name=track or f"{drv_kind}-{safe_role}-{agent_id[-4:]}",
+                                              base_sha=base_sha)
                 if _sprint and wt == repo_dir:
                     raise ValueError(f"Cannot isolate a sprint worker in {repo_dir}; check the repository HEAD")
             else:

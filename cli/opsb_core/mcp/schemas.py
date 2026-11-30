@@ -385,7 +385,7 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
     },
     {
         "name": "parhelion_sprint_start",
-        "description": "Start or reuse seats per problem; preview only checks readiness.",
+        "description": "Start/reuse seats. Preview plans branches. Problem specs accept a full base_sha.",
         "roles": ("orchestrator",),
         "inputSchema": {"type": "object", "properties": {
             "driver": {"type": "string"}, "preview": {"type": "boolean"},

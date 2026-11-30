@@ -11,6 +11,7 @@ replacement seat needs them in its start-up pack and nothing else in the platfor
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 from typing import Any
 
@@ -166,6 +167,9 @@ def normalize_specs(raw: Any, *, mode: str, tracks: int | None) -> list[dict[str
         role = str(item.get("role") or "").strip().lower()
         if role and role not in ("worker", "knowledge"):
             raise ValueError("problem role must be worker or knowledge")
+        base = item.get("base_sha")
+        if base is not None and (not isinstance(base, str) or not re.fullmatch(r"[a-fA-F0-9]{40}", base) or not title):
+            raise ValueError("base_sha requires a named problem and a full Git commit SHA")
         if not title:
             if role == "knowledge":
                 specs.append({"title": "", "mode": mode, "seats": None, "role": "knowledge"})
@@ -175,7 +179,7 @@ def normalize_specs(raw: Any, *, mode: str, tracks: int | None) -> list[dict[str
         if seats is not None and (not isinstance(seats, int) or isinstance(seats, bool)):
             raise ValueError(f"seats for {title} must be an integer")
         specs.append({"title": title, "mode": str(item.get("mode") or mode).strip().lower(),
-                      "seats": seats, "role": role})
+                      "seats": seats, "role": role, **({"base_sha": base.lower()} if base else {})})
     return specs
 
 
