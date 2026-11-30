@@ -21,7 +21,7 @@ from typing import Any
 
 from .. import __version__ as OPSB_VERSION
 from .. import config as _cfg
-from .paging import paginate
+from .paging import encode_cursor, offset_of, paginate
 
 BIG, ENV_BYTES, LIMIT_MAX = 4096, 1024, 50
 RULES_BYTES = 2048
@@ -364,6 +364,39 @@ def _fit(doc: dict[str, Any], budget: int, optional: tuple[str, ...], rows: str 
     return doc
 
 
+def _rules_page(out: dict[str, Any], source: dict[str, str], args: dict[str, Any],
+                optional: tuple[str, ...], rows: str = "") -> dict[str, Any]:
+    if "contest_url" in source:
+        out["contest_url"] = source["contest_url"]
+    content = source.get("scoring_rules_content", "")
+    if not content:
+        return _fit(out, RULES_BYTES, optional, rows)
+    start = offset_of(args)
+    if not start:
+        _fit(out, RULES_BYTES - 256, optional, rows)
+    if start or _bytes(out) > RULES_BYTES - 256:
+        out = {k: out[k] for k in ("view", "problem", "contest_url") if k in out}
+        if not start:
+            out["truncated"] = True
+    # Select by serialized byte size so quotes, newlines and multibyte scripts survive paging exactly.
+    end = min(len(content), start + RULES_BYTES)
+    out["scoring_rules_content"] = content[start:end]
+    if end == len(content) and _bytes(out) <= RULES_BYTES:
+        return out
+    low, high = start, end
+    out["next_cursor"] = encode_cursor(end)
+    while low < high:
+        mid = (low + high + 1) // 2
+        out["scoring_rules_content"] = content[start:mid]
+        if _bytes(out) <= RULES_BYTES:
+            low = mid
+        else:
+            high = mid - 1
+    out["scoring_rules_content"] = content[start:low]
+    out["next_cursor"] = encode_cursor(low)
+    return out
+
+
 def _rules(workspace: Path | str, problem: str | None, args: dict[str, Any], role: str) -> dict[str, Any]:
     _cfg.ensure_scheduler_path()
     from ..services import judge_rules
@@ -371,6 +404,7 @@ def _rules(workspace: Path | str, problem: str | None, args: dict[str, Any], rol
 
     ws = Path(workspace)
     stored = judge_rules.snapshots(ws)
+    source = judge_rules.contest_source(ws)
     if not problem:
         out: dict[str, Any] = {
             "view": "rules", "formula": RULES_FORMULA,
@@ -387,7 +421,7 @@ def _rules(workspace: Path | str, problem: str | None, args: dict[str, Any], rol
             ])
         if not out["problems"]:
             out["reason"] = "no rule snapshot yet: run `opsb workspace rules --refresh`"
-        return _fit(out, RULES_BYTES, ("formula",), rows="problems")
+        return _rules_page(out, source, args, ("formula",), rows="problems")
     title = str(problem)
     doc = stored.get(title) or {}
     rows = receipts.load(ws, title)
@@ -406,7 +440,7 @@ def _rules(workspace: Path | str, problem: str | None, args: dict[str, Any], rol
     if not doc:
         out["reason"] = "no rule snapshot yet: run `opsb workspace rules --refresh`"
     out = {key: value for key, value in out.items() if value not in ({}, None)}
-    return _fit(out, RULES_BYTES, ("split", "tbest", "noise", "flips", "formula"))
+    return _rules_page(out, source, args, ("split", "tbest", "noise", "flips", "formula"))
 
 
 # ---------------------------------------------------------------- sweep (4.3 P27)

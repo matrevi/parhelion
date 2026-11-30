@@ -109,16 +109,13 @@ HELP: dict[str, dict[str, Any]] = {
                  "problem is named, and the team ranking; reads the cache only, no network",
         "bottleneck": "category and limited_resource_pct from the PMU card, top_metrics (3 buckets), fixes "
                       "(KB ids and summaries), raw report/log/run_dir paths",
-        "rules": "the judge's own rule for one problem; rule carries score_mode, use_baseline, "
-                 "ranking_submission_mode, iterations, judge_revision, testcases{total, by_type, public, hidden} "
-                 "and time_limit (only when Judge publishes one) plus fetched_at; formula is how a case and then "
-                 "the problem are scored; tbest.cases/changed_at/changed_cases/observed_at say when the times "
-                 "being scored against last moved; noise.sigma_hat/df/scope is this problem's judge noise or the "
-                 "contest-wide estimate; flips counts same-source verdict changes (Pass<->WA/TLE) as judge noise; "
-                 "split gives public and hidden points of the best and the board receipt "
-                 "with verified{rows, public_cases, max_err}, and is absent when no receipt reproduces its own "
-                 "judge score. Name a problem (a worker reads only its own) or omit it for the table "
-                 "(columns: title, mode, cases, sigma_hat, fetched_at); <=2KB",
+        "rules": "contest_url is the official page. scoring_rules_content is its cached text; pass next_cursor as cursor "
+                 "to continue. rule has score_mode, use_baseline, ranking_submission_mode, iterations, judge_revision, "
+                 "testcases{total,by_type,public,hidden}, published time_limit and fetched_at. formula scores a case and "
+                 "problem; tbest.cases/changed_at/changed_cases/observed_at trace timing changes. noise.sigma_hat/df/scope "
+                 "and same-source verdict flips measure judge noise. split gives best and board public/hidden points when "
+                 "a receipt reproduces its score (verified.rows/public_cases/max_err). Workers see their problem. The "
+                 "contest table has title, mode, cases, sigma_hat and fetched_at; <=2KB.",
         "close": "closing reconciliation (4.3 P25): per-problem board vs best scores plus restore/merge/tag "
                  "flags; board replayed as of the close (the G5 gap); merge lists branches, never merges; <=3KB",
         "sweep": "cross-problem metric sweep for the orchestrator, one row per problem: board_sha and board_score "

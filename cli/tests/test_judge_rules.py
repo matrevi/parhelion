@@ -340,6 +340,81 @@ def test_rules_view_stays_inside_its_budget_and_names_the_missing_snapshot(tmp_p
     assert len(_text(table).encode("utf-8")) <= handlers_report.RULES_BYTES
 
 
+def test_contest_rule_source_refreshes_once_and_pages_offline(tmp_path, monkeypatch):
+    from opsb_core.services import contest_scrape_service as scrape
+
+    ws = _receipt_workspace(tmp_path, [])
+    manifest = ws / "opsb.workspace.json"
+    url = "https://judge.invalid/public/p22"
+    manifest.write_text(json.dumps({**json.loads(manifest.read_text()), "contest_url": url}))
+    monkeypatch.setattr("opsb_core.device_env.device_text", lambda key: "https://judge.invalid")
+    monkeypatch.setattr("opsb_core.services.orphan_receipts.resolve_sessions_for_account", lambda a: [])
+    cid = "b" * 24
+    content = ('赛规 "quoted" 📐\n\t' * 230) + "END"
+    paths = []
+
+    def get(base, path, timeout):
+        assert base == "https://judge.invalid"
+        paths.append(path)
+        return {"/api/groups/public": {"_id": "g"}, "/api/contests/group/g": [{"_id": cid, "name": "p22"}],
+                "/api/contests/" + cid: {"_id": cid, "name": "p22", "scoring_rules_content": content,
+                                         "signup_status": {"private": "DO NOT PROJECT"}}}[path]
+
+    monkeypatch.setattr(scrape, "_get_json", get)
+    assert judge_rules.refresh(ws)["contest_source"]["has_content"]
+    assert paths == ["/api/groups/public", "/api/contests/group/g", "/api/contests/" + cid]
+    cache = ws / "results/scoring-evidence/contest-rules.json"
+    assert "DO NOT PROJECT" not in cache.read_text()
+    monkeypatch.setattr(scrape, "_get_json", lambda *a: pytest.fail("rules report tried to fetch"))
+    for args in ({"view": "rules"}, {"view": "rules", "problem": "Op"}):
+        pieces = []
+        while True:
+            reply = call_tool("parhelion_report", args, ws)
+            assert reply["contest_url"] == url and 0 < len(_text(reply).encode()) <= handlers_report.RULES_BYTES
+            pieces.append(reply["scoring_rules_content"])
+            if "next_cursor" not in reply:
+                break
+            assert pieces[-1] and args.get("cursor") != reply["next_cursor"]
+            args = {**args, "cursor": reply["next_cursor"]}
+        assert len(pieces) > 1 and "".join(pieces) == content
+    monkeypatch.setattr(scrape, "_get_json", lambda *a: {"id": "wrong"})
+    assert not judge_rules.refresh_contest_source(ws)["saved"]
+    assert judge_rules.contest_source(ws)["scoring_rules_content"] == content
+
+
+def test_only_matching_public_rules_are_served_from_legacy_evidence(tmp_path):
+    ws = _receipt_workspace(tmp_path, [])
+    path = ws / "opsb.workspace.json"
+    source = json.loads(path.read_text())
+    url = "https://judge.invalid/group/p22"
+    path.write_text(json.dumps({**source, "contest_url": url + "?session=private#internal"}))
+    old = ws / "results/scoring-evidence/contest-detail.json"
+    old.parent.mkdir()
+    for group in ("other", "group"):
+        old.write_text(json.dumps({"name": "p22", "group_name": group, "scoring_rules_content": "published",
+                                   "signup_status": {"private": True}}))
+        out = judge_rules.contest_source(ws)
+        assert out["contest_url"] == url
+        assert out.get("scoring_rules_content") == ("published" if group == "group" else None)
+    path.write_text(json.dumps({**source, "contest_url": "https://user:password@judge.invalid/group/p22"}))
+    assert judge_rules.contest_source(ws) == {}
+
+
+def test_explicit_refresh_binds_the_group_and_ignores_unpublished_content(monkeypatch):
+    from opsb_core.services import contest_scrape_service as scrape
+
+    cid = "a" * 24
+    detail = {"_id": cid, "name": "same-slug", "scoring_rules_content": "official"}
+    payloads = {"/api/groups/name/club": {"_id": "g"}, "/api/contests/group/g": [{"_id": cid, "name": "same-slug"}],
+                "/api/contests/" + cid: detail}
+    monkeypatch.setattr(scrape, "_get_json", lambda base, path, timeout: payloads[path])
+    url = "https://judge.invalid/club/same-slug"
+    assert scrape.fetch_scoring_rules(url, "same-slug", 1)["scoring_rules_content"] == "official"
+    detail.pop("scoring_rules_content")
+    with pytest.raises(scrape.ContestScrapeError, match="no published"):
+        scrape.fetch_scoring_rules(url, cid, 1)
+
+
 def test_rules_view_serves_a_worker_only_its_own_problem(tmp_path: Path) -> None:
     import sqlite3
 
