@@ -377,6 +377,10 @@ class CodexWorkerAdapter(BaseWorkerAdapter):
             self.worktree, resume_id=self.native_session_id or None,
             approval_policy="never", sandbox="workspace-write", model=self.model,
         )
+        if self._seat:
+            from ..mcp.tools import list_tool_schemas, worker_subrole
+            role = worker_subrole(self.workspace, self.agent_id) or "worker"
+            client.require_worker_tools(tid, {tool["name"] for tool in list_tool_schemas(role)})
         self.native_session_id = tid or self.native_session_id or self.agent_id
         if on_event and self.model:
             on_event("model", self.model)
