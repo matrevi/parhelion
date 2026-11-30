@@ -12,6 +12,19 @@ from typing import Any
 
 TOOL_SCHEMAS: list[dict[str, Any]] = [
     {
+        "name": "parhelion_seat_source",
+        "roles": ("worker",),
+        "description": "Page your seat's template source or preview exact kernel.asc edits against its SHA-256; returns an unapplied diff.",
+        "annotations": {"readOnlyHint": True},
+        "inputSchema": {"type": "object", "additionalProperties": False, "properties": {
+            "file": {"type": "string", "enum": ["kernel.asc", "main.asc", "reference.py", "sample.py", "PROBLEM.md", "README.md"]},
+            "offset": {"type": "integer", "minimum": 0},
+            "sha256": {"type": "string"},
+            "edits": {"type": "array", "items": {"type": "object", "properties": {
+                "before": {"type": "string"}, "after": {"type": "string"}}, "required": ["before", "after"]}},
+        }},
+    },
+    {
         "name": "parhelion_status",
         "description": "Contest scores, quota and per-problem rows. Pass a rev as if_rev for {not_modified:true}; wait with "
                        "parhelion_wait, not a loop.",

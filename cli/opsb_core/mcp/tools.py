@@ -47,6 +47,7 @@ from .handlers_kb import (
     tool_parhelion_kb_record,
 )
 from .schemas import TOOL_SCHEMAS
+from .seat_source import read_seat_source
 
 ToolHandler = Callable[[dict[str, Any], Path], dict[str, Any]]
 VALID_ROLES = ("orchestrator", "worker")
@@ -57,15 +58,18 @@ WORKER_ROLES = ("worker",) + WORKER_SUBROLES
 #: Tools a subrole does not get at all. ``recon`` keeps ``parhelion_submit_gate`` for previews only.
 SUBROLE_DENIED: dict[str, frozenset[str]] = {
     "recon": frozenset({
+        "parhelion_seat_source",
         "parhelion_test", "parhelion_test_wait", "parhelion_test_cancel", "parhelion_test_plan",
         "parhelion_escape_rebind", "parhelion_escape_reproducer",
     }),
     # 4.4 P34: a doc scout reads documents and the platform views; it measures and submits nothing.
     "scout": frozenset({
+        "parhelion_seat_source",
         "parhelion_test", "parhelion_test_wait", "parhelion_test_cancel", "parhelion_test_plan",
         "parhelion_escape_rebind", "parhelion_escape_reproducer", "parhelion_submit_gate",
     }),
     "knowledge": frozenset({
+        "parhelion_seat_source",
         "parhelion_test", "parhelion_test_wait", "parhelion_test_cancel", "parhelion_test_plan",
         "parhelion_escape_rebind", "parhelion_escape_reproducer", "parhelion_submit_gate",
         "parhelion_bench_diagnose", "parhelion_pmu_card", "parhelion_elf_cold3_check",
@@ -82,6 +86,7 @@ WORKER_SCOPED_PROBLEM_TOOLS = ("parhelion_escape_status", "parhelion_escape_rebi
                                "parhelion_report")
 
 TOOL_HANDLERS: dict[str, ToolHandler] = {
+    "parhelion_seat_source": read_seat_source,
     "parhelion_status": tool_parhelion_status,
     "parhelion_report": tool_parhelion_report,
     "parhelion_spill_read": tool_parhelion_spill_read,

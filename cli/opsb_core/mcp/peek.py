@@ -57,7 +57,7 @@ def bus_db(workspace: Path) -> Path:
     return resolve_workspace_state_dir(Path(workspace).expanduser().resolve()) / "agent_bus.db"
 
 
-def agent_row(workspace: Path, agent_id: str) -> dict[str, Any]:
+def agent_row(workspace: Path, agent_id: str, *, isolation: bool = False) -> dict[str, Any]:
     """The worker's bus row, or an empty dict when the bus or the agent is missing."""
     db = bus_db(workspace)
     if not db.is_file():
@@ -68,9 +68,10 @@ def agent_row(workspace: Path, agent_id: str) -> dict[str, Any]:
         return {}
     try:
         conn.row_factory = sqlite3.Row
-        row = conn.execute(
-            "SELECT agent_id, problem, worktree, branch, status FROM agents WHERE agent_id = ?",
-            (str(agent_id),)).fetchone()
+        columns = "agent_id, problem, worktree, branch, status"
+        if isolation:
+            columns += ", workspace, worktree_mode"
+        row = conn.execute(f"SELECT {columns} FROM agents WHERE agent_id = ?", (str(agent_id),)).fetchone()
     except sqlite3.Error:
         return {}
     finally:
