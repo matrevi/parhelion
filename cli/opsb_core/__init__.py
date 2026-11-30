@@ -1,3 +1,3 @@
 """opsb_core — Modular domain & service package for KernelC Contest Supervision."""
 
-__version__ = "5.0.5"
+__version__ = "5.0.6"

@@ -62,6 +62,110 @@ def unused_base_track(repo: Path, preferred: str, base_sha: str) -> str:
         track = f"{preferred}-{base_sha[:12]}" + (f"-{suffix}" if suffix > 1 else "")
 
 
+def _local_commit_sha(repo: Path, raw: Any) -> str:
+    """Resolve ``raw`` to a 40-hex local commit SHA in ``repo`` without fetching, else empty string."""
+    s = str(raw or "").strip().lower()
+    if not re.fullmatch(r"[0-9a-f]{7,40}", s):
+        return ""
+    try:
+        proc = subprocess.run(
+            ["git", "--no-replace-objects", "-C", str(repo), "rev-parse", "--verify", f"{s}^{{commit}}"],
+            stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=5.0,
+            env={**os.environ, "GIT_NO_LAZY_FETCH": "1"},
+        )
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    if proc.returncode != 0:
+        return ""
+    resolved = proc.stdout.strip().lower()
+    return resolved if re.fullmatch(r"[0-9a-f]{40}", resolved) else ""
+
+
+def _finite_score(value: Any) -> float | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    f = float(value)
+    return f if f == f and f not in (float("inf"), float("-inf")) else None
+
+
+def resolve_board_champion_sha(workspace: Path, title: str, repo_dir: Path) -> str:
+    """Best verified passing board SHA for ``title`` that exists locally in ``repo_dir``, else ``""``.
+
+    Checks ``results/score-snapshot.json`` (direct SHA or matched ``submission_id``) and
+    ``results/submit-queue-outcome.jsonl`` (highest-scoring Pass receipt whose commit object lives in
+    ``repo_dir``'s shared git object store, e.g. from another worktree branch). Falls back cleanly to
+    ``""`` so callers can default to ``HEAD``.
+    """
+    ws = workspace.expanduser().resolve()
+    title_low = str(title or "").strip().lower()
+    if not title_low or not (repo_dir / ".git").exists():
+        return ""
+
+    snap_sid = ""
+    snap_score: float | None = None
+    snap_direct_sha = ""
+    snapshot = _cfg.read_json(ws / "results" / "score-snapshot.json", {})
+    if isinstance(snapshot, dict):
+        snap_row = snapshot.get(title)
+        if not isinstance(snap_row, dict):
+            snap_row = next(
+                (v for k, v in snapshot.items() if isinstance(v, dict) and str(k).lower() == title_low),
+                None,
+            )
+        if isinstance(snap_row, dict):
+            status = str(snap_row.get("status") or "").strip()
+            if status in ("", "Pass", "Accepted"):
+                snap_sid = str(snap_row.get("submission_id") or "").strip()
+                snap_score = _finite_score(snap_row.get("score"))
+                for key in ("sha", "board_sha", "best_sha", "commit_sha"):
+                    found = _local_commit_sha(repo_dir, snap_row.get(key))
+                    if found:
+                        snap_direct_sha = found
+                        break
+
+    raw_rows = _cfg.read_jsonl(ws / "results" / "submit-queue-outcome.jsonl")
+    rows: list[dict[str, Any]]
+    try:
+        from ..services.judge_score_fetch import receipts_module
+        rows = [r for r in receipts_module().canonical(raw_rows) if isinstance(r, dict)]
+    except Exception:
+        rows = [r for r in raw_rows if isinstance(r, dict)]
+
+    snap_matched_sha = ""
+    candidates: list[tuple[float, int, str, str]] = []
+    for row in rows:
+        if str(row.get("title") or "").strip().lower() != title_low:
+            continue
+        if str(row.get("status") or "").strip() not in ("Pass", "Accepted"):
+            continue
+        commit = _local_commit_sha(repo_dir, row.get("canonical_sha") or row.get("sha"))
+        if not commit:
+            continue
+        if snap_sid and str(row.get("submission_id") or "").strip() == snap_sid:
+            snap_matched_sha = commit
+        timing_score = row.get("timing_score") if isinstance(row.get("timing_score"), dict) else {}
+        score = None
+        for val in (row.get("official_score"), row.get("score"), timing_score.get("score")):
+            score = _finite_score(val)
+            if score is not None:
+                break
+        beat = 1 if (row.get("beat_board") is True or _finite_score(row.get("score")) is not None) else 0
+        stamp = str(row.get("submitted_at") or row.get("finished_at") or "")
+        candidates.append((score if score is not None else -1.0, beat, stamp, commit))
+
+    snap_sha = snap_matched_sha or snap_direct_sha
+    best_receipt = max(candidates, key=lambda item: (item[0], item[1], item[2])) if candidates else None
+    if snap_sha and best_receipt is not None:
+        if best_receipt[0] >= 0 and (snap_score is None or best_receipt[0] > snap_score):
+            return best_receipt[3]
+        return snap_sha
+    if snap_sha:
+        return snap_sha
+    if best_receipt is not None:
+        return best_receipt[3]
+    return ""
+
+
 def prepare_session_worktree(
     workspace: Path,
     problem: str,
@@ -108,11 +212,11 @@ def prepare_session_worktree(
                 ["git", "-C", str(repo_dir), "rev-parse", "--verify", f"refs/heads/{safe_track}"],
                 stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=5.0,
             )
-            cmd = (
-                ["git", "-C", str(repo_dir), "worktree", "add", str(wt_dir), safe_track]
-                if not base_sha and branch_chk.returncode == 0
-                else ["git", "-C", str(repo_dir), "worktree", "add", "-b", safe_track, str(wt_dir), base_sha or "HEAD"]
-            )
+            if not base_sha and branch_chk.returncode == 0:
+                cmd = ["git", "-C", str(repo_dir), "worktree", "add", str(wt_dir), safe_track]
+            else:
+                seed_ref = base_sha or resolve_board_champion_sha(ws, title, repo_dir) or "HEAD"
+                cmd = ["git", "-C", str(repo_dir), "worktree", "add", "-b", safe_track, str(wt_dir), seed_ref]
             proc = subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=15.0)
             if proc.returncode != 0:
                 raise RuntimeError(f"Failed to prepare worktree for {title} at {wt_dir}: {(proc.stderr or proc.stdout).strip()}")

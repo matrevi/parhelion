@@ -279,7 +279,7 @@ def evaluate_elf_guard(
 
     o_count = _first_num(rj.get("kernel_o_count"), kbs.get("count"))
     o_max_bytes = _first_num(rj.get("kernel_o_max_bytes"), kbs.get("max_bytes"))
-    o_sum_bytes = _first_num(rj.get("kernel_o_sum_bytes"), kbs.get("sum_bytes"))
+    o_sum_bytes = _first_num(rj.get("kernel_o_sum_bytes"), rj.get("kernel_o_total_bytes"), kbs.get("sum_bytes"))
     o_max_text = _first_num(rj.get("kernel_o_max_text_bytes"), kbs.get("max_text_bytes"))
     build_sec = _first_num(rj.get("phase_a_cpu_sec"), kbs.get("phase_a_cpu_sec"))
     if build_sec is None and log_text:
@@ -350,7 +350,10 @@ def evaluate_elf_guard(
         "template_instantiation_count": int(tmpl_count) if tmpl_count is not None else None,
         "template_source": tmpl_source,
         "static_scan": static_scan_detail,
-        "largest_objects": kbs.get("files") if isinstance(kbs.get("files"), dict) else {},
+        "largest_objects": (
+            kbs.get("files") if isinstance(kbs.get("files"), dict) and kbs.get("files")
+            else (rj.get("kernel_o_files") if isinstance(rj.get("kernel_o_files"), dict) else {})
+        ),
         "has_telemetry": has_telemetry,
     }
     return {

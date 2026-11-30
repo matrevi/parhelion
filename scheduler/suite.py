@@ -35,6 +35,8 @@ VARIANT_ORIGIN_FIELDS = {"origin", "receipt", "judge_testcase_id", "mapped", "hi
 VARIANT_FIELDS = {"id", "base", "params", "seed", "name", "perf", "tier", "transform"} | VARIANT_ORIGIN_FIELDS
 PROFILE_FIELDS = ("version", "variants", "buckets", "timing", "repeats", "case_timeout", "strict_fp32", "reuse_session")
 DEFAULTS = {"warmup": 1, "repeats": 3, "case_timeout": 15, "reuse_session": True}
+FAST_CASE_US = 100.0
+FAST_CASE_REPEATS = 7
 RANGES = {"warmup": (0, 10), "repeats": (1, 50), "case_timeout": (1, 600)}
 CORRECTNESS_ONLY_ORIGINS = frozenset({"wa-repro", "hidden-final", "hidden_final"})
 CORRECTNESS_ONLY_PREFIXES = ("local/wa-", "local/hf-")
@@ -304,6 +306,14 @@ def protocol(suite, level) -> dict:
         raise ValueError(f"Unknown level: {level}")
     repeats = max(suite["repeats"], 3) if level == "final" else suite["repeats"]
     return {"warmup": suite["warmup"], "repeats": repeats, "timeout": suite["case_timeout"], "tier": TIERS[level]}
+
+
+def fast_case_policy(repeats: int) -> dict:
+    """Adaptive repeat boost ONLY for ultra-fast (<FAST_CASE_US) timed cases."""
+    return {
+        "fast_case_us": FAST_CASE_US,
+        "fast_case_repeats": max(int(repeats), FAST_CASE_REPEATS),
+    }
 
 
 def write_suite(ws, title, suite) -> dict:

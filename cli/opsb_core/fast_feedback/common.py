@@ -188,6 +188,97 @@ def _repo_git_head(repo_dir: Path) -> str | None:
     return None
 
 
+def _extract_bench_build_metrics(rdir: Path) -> tuple[dict[str, Any], Path | None, dict[str, Any], float]:
+    """Read `build_metrics` from `latest-bench.json` -> `bench-runs/<run_id>/report.json` (newest fallback)."""
+    candidates: list[Path] = []
+    seen: set[Path] = set()
+
+    def _add(p: Path | None) -> None:
+        if p is None:
+            return
+        try:
+            rp = p.resolve()
+        except OSError:
+            rp = p
+        if rp not in seen and p.is_file():
+            seen.add(rp)
+            candidates.append(p)
+
+    latest_path = rdir / "latest-bench.json"
+    if latest_path.is_file():
+        lb = read_json(latest_path, {})
+        if isinstance(lb, dict):
+            run_id = str(lb.get("run_id") or "").strip()
+            if run_id:
+                _add(rdir / "bench-runs" / run_id / "report.json")
+            raw_rep = str(lb.get("report") or "").strip()
+            if raw_rep:
+                _add(Path(raw_rep))
+
+    bench_runs = rdir / "bench-runs"
+    if bench_runs.is_dir():
+        scored_paths: list[tuple[float, Path]] = []
+        for rp in bench_runs.glob("*/report.json"):
+            try:
+                scored_paths.append((rp.stat().st_mtime, rp))
+            except OSError:
+                continue
+        for _, rp in sorted(scored_paths, key=lambda item: item[0], reverse=True):
+            _add(rp)
+
+    fallback: tuple[dict[str, Any], Path | None, dict[str, Any], float] = ({}, None, {}, 0.0)
+    for report_path in candidates:
+        rep = read_json(report_path, {})
+        if not isinstance(rep, dict):
+            continue
+        try:
+            rep_mtime = report_path.stat().st_mtime
+        except OSError:
+            rep_mtime = 0.0
+        bm_raw = rep.get("build_metrics")
+        entry: dict[str, Any] = {}
+        if isinstance(bm_raw, list):
+            dicts = [item for item in bm_raw if isinstance(item, dict)]
+            entry = next((item for item in dicts if item.get("candidate")), dicts[0] if dicts else {})
+        elif isinstance(bm_raw, dict):
+            entry = bm_raw
+
+        mapped: dict[str, Any] = {}
+        if entry:
+            for key in (
+                "kernel_o_count",
+                "kernel_o_max_bytes",
+                "kernel_o_max_text_bytes",
+                "max_hot_symbol_bytes",
+            ):
+                val = entry.get(key)
+                if isinstance(val, (int, float)) and not isinstance(val, bool):
+                    mapped[key] = val
+            sum_bytes = _first_num(entry.get("kernel_o_sum_bytes"), entry.get("kernel_o_total_bytes"))
+            if sum_bytes is not None:
+                mapped["kernel_o_sum_bytes"] = sum_bytes
+            build_sec = _first_num(entry.get("phase_a_cpu_sec"), entry.get("compile_sec"))
+            if build_sec is not None:
+                mapped["phase_a_cpu_sec"] = build_sec
+            tmpl = _first_num(entry.get("template_instantiations"), entry.get("template_instantiation_count"))
+            if tmpl is not None:
+                mapped["template_instantiations"] = tmpl
+            if isinstance(entry.get("kernel_o_files"), dict) and entry["kernel_o_files"]:
+                mapped["kernel_o_files"] = dict(entry["kernel_o_files"])
+            if isinstance(entry.get("top_symbols"), list) and entry["top_symbols"]:
+                mapped["top_symbols"] = list(entry["top_symbols"])
+
+        has_binary = any(
+            isinstance(mapped.get(k), (int, float)) and not isinstance(mapped.get(k), bool) and mapped[k] > 0
+            for k in ("kernel_o_max_bytes", "kernel_o_sum_bytes", "kernel_o_max_text_bytes", "kernel_o_count")
+        )
+        if has_binary:
+            return mapped, report_path, rep, rep_mtime
+        if fallback[1] is None:
+            fallback = (mapped, report_path, rep, rep_mtime)
+    return fallback
+
+
 def _load_run_artifacts(
     workspace: Path,
     title: str,
@@ -223,7 +314,7 @@ def _load_run_artifacts(
             if jp.is_file():
                 data = read_json(jp, {})
                 if isinstance(data, dict):
-                    rj, rj_mtime = data, jp.stat().st_mtime
+                    rj, rj_mtime = dict(data), jp.stat().st_mtime
                     break
         log_text, log_path, log_mtime = "", None, 0.0
         for ln in log_names:
@@ -233,6 +324,39 @@ def _load_run_artifacts(
                 log_text = lp.read_text(encoding="utf-8", errors="replace")
                 log_mtime = lp.stat().st_mtime
                 break
+
+        has_top_binary = (
+            _first_num(
+                rj.get("kernel_o_max_bytes"),
+                rj.get("kernel_o_sum_bytes"),
+                rj.get("kernel_o_total_bytes"),
+                rj.get("kernel_o_max_text_bytes"),
+            )
+            or 0
+        ) > 0
+        if (not has_top_binary) and (rj or log_path is not None or allow_build_logs):
+            bm_fields, rep_path, rep_doc, rep_mtime = _extract_bench_build_metrics(rdir)
+            if rep_path is not None:
+                had_rj = bool(rj)
+                for k, v in bm_fields.items():
+                    existing = rj.get(k)
+                    missing = existing is None or existing == {} or existing == [] or (
+                        isinstance(existing, (int, float)) and not isinstance(existing, bool) and existing <= 0
+                    )
+                    if missing and v is not None:
+                        rj[k] = v
+                if not had_rj:
+                    for meta_key in ("exit_code", "finished_at", "run_id", "level", "formal"):
+                        if rep_doc.get(meta_key) is not None and meta_key not in rj:
+                            rj[meta_key] = rep_doc[meta_key]
+                    rj_mtime = max(rj_mtime, rep_mtime)
+                if log_path is None:
+                    bench_log = rep_path.parent / "validation.log"
+                    if bench_log.is_file():
+                        log_path = bench_log
+                        log_text = bench_log.read_text(encoding="utf-8", errors="replace")
+                        log_mtime = bench_log.stat().st_mtime
+
         if not rj and log_path is None:
             return None
         exit_code = rj.get("exit_code")

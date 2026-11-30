@@ -22,6 +22,30 @@ def _timed(cfg, item):
     return timing == "all" or (timing == "perf" and bool(item.get("perf")))
 
 
+def _run_slots(cfg, timed):
+    """Number of run workdirs to prepare per part: boost only non-compare timed cases when configured."""
+    if not timed:
+        return 1
+    base = max(1, int(cfg["repeats"]))
+    if cfg.get("compare"):
+        return base
+    fast_us = float(cfg.get("fast_case_us") or 0.0)
+    fast_repeats = int(cfg.get("fast_case_repeats") or 0)
+    return max(base, fast_repeats) if fast_us > 0 and fast_repeats > base else base
+
+
+def _adaptive_fast_params(cfg, timed):
+    """Return ``(base_repeats, fast_case_us, fast_case_repeats)`` when adaptive boost is active."""
+    base = max(1, int(cfg.get("repeats") or 1))
+    if not timed or cfg.get("compare"):
+        return base, 0.0, 0
+    fast_us = float(cfg.get("fast_case_us") or 0.0)
+    fast_repeats = int(cfg.get("fast_case_repeats") or 0)
+    if fast_us > 0 and fast_repeats > base:
+        return base, fast_us, fast_repeats
+    return base, 0.0, 0
+
+
 def _workdir(base, name):
     path = base / name
     path.mkdir()
@@ -98,7 +122,7 @@ def prepare(repo, cfg, root, update):
         plan.pop("case", None)
         if "error" in plan:
             continue
-        count = cfg["repeats"] if plan["timed"] else 1
+        count = _run_slots(cfg, plan["timed"])
         warmup = max(0, int(cfg.get("warmup") or 0)) if plan["timed"] else 0
         for part in plan["parts"]:
             base = Path(part["path"])
@@ -115,13 +139,21 @@ def prepare(repo, cfg, root, update):
 def execute_case(sample, cfg, plan, update):
     """Fallback lane execution: warm paths run first and only feed ``cold``."""
     progress = dict(plan["progress"], phase="execute", started_epoch=time.time(), timeout_sec=cfg["timeout"])
+    base_repeats, fast_us, fast_repeats = _adaptive_fast_params(cfg, plan["timed"])
+    case_fast = None
     try:
         for index, part in enumerate(plan["parts"], 1):
             for stage, paths, sink in (("warm", part.get("warm") or [], plan.setdefault("cold", [])),
                                        ("run", part["runs"], plan["samples"])):
+                if stage == "run" and fast_us > 0 and fast_repeats > base_repeats:
+                    target = min(len(paths), fast_repeats if case_fast else base_repeats)
+                else:
+                    target = len(paths)
                 samples = []
                 for repeat, path in enumerate(paths, 1):
-                    update(dict(progress, part=index, parts=len(plan["parts"]), repeat=repeat, repeats=len(paths),
+                    if stage == "run" and repeat > target:
+                        break
+                    update(dict(progress, part=index, parts=len(plan["parts"]), repeat=repeat, repeats=target,
                                 stage=stage))
                     # The budget limits each execution, as the judge does, not the sum of the repeats.
                     result = sample.execute(path, plan["timed"], time.monotonic() + cfg["timeout"])
@@ -131,10 +163,16 @@ def execute_case(sample, cfg, plan, update):
                         plan["error"] = result
                         return
                     samples.append(result["us"])
+                    if stage == "run" and repeat == 1 and case_fast is None and fast_us > 0 and fast_repeats > base_repeats:
+                        case_fast = (result["us"] > 0) and (result["us"] < fast_us)
+                        if case_fast:
+                            target = min(len(paths), fast_repeats)
                 sink.append(samples)
     finally:
         if not cfg.get("reuse_session", True):
             sample.close()
+    if plan["samples"]:
+        keep_executed(plan, _sum_parts(plan["samples"]))
 
 
 def _execute_lane(repo, cfg, ready):
@@ -167,6 +205,21 @@ def _execute_lane(repo, cfg, ready):
 def broker_job(repo, cfg, ready):
     """The broker submission for every ready plan (protocol in device_broker)."""
     tier = cfg.get("tier")
+    base_repeats = max(1, int(cfg.get("repeats") or 1))
+    cases = []
+    for plan in ready:
+        base_r, fast_us, fast_repeats = _adaptive_fast_params(cfg, plan["timed"])
+        entry = {
+            "index": plan["progress"]["index"], "id": plan["progress"]["id"], "timed": bool(plan["timed"]),
+            "warmup": len(plan["parts"][0].get("warm") or []) if plan["parts"] else 0,
+            "parts": [{"warm": [str(p) for p in part.get("warm") or []],
+                       "runs": [str(p) for p in part["runs"]]} for part in plan["parts"]],
+        }
+        if fast_us > 0 and fast_repeats > base_r:
+            entry["base_repeats"] = base_r
+            entry["fast_case_us"] = fast_us
+            entry["fast_case_repeats"] = fast_repeats
+        cases.append(entry)
     return {
         "run_id": cfg.get("run_id"), "title": cfg.get("title"), "sha": cfg.get("sha"),
         "client_pid": os.getpid(), "tier": int(tier if tier is not None else 2 if cfg.get("fast") else 1),
@@ -179,12 +232,9 @@ def broker_job(repo, cfg, ready):
         # Run back to back with other problems' ready jobs under one lock hold (device.merge_batches).
         "merge": cfg.get("merge_batches", True) is not False,
         "job_timeout": cfg.get("job_timeout") or min(1800, cfg["timeout"] * sum(
-            max(1, sum(len(part.get("warm") or []) + len(part["runs"]) for part in plan["parts"])) for plan in ready)),
-        "cases": [{"index": plan["progress"]["index"], "id": plan["progress"]["id"], "timed": bool(plan["timed"]),
-                   "warmup": len(plan["parts"][0].get("warm") or []) if plan["parts"] else 0,
-                   "parts": [{"warm": [str(p) for p in part.get("warm") or []],
-                              "runs": [str(p) for p in part["runs"]]} for part in plan["parts"]]}
-                  for plan in ready],
+            max(1, sum(len(part.get("warm") or []) + min(len(part["runs"]), base_repeats if plan["timed"] else 1)
+                       for part in plan["parts"])) for plan in ready)),
+        "cases": cases,
     }
 
 

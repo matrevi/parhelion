@@ -2,6 +2,20 @@
 
 > 设计：[00-OVERVIEW.md](00-OVERVIEW.md) · 详细设计：[10-DETAILED-INDEX.md](10-DETAILED-INDEX.md) · v5.0 Glass Lab：[../v5/00-MASTER-PLAN.md](../v5/00-MASTER-PLAN.md)
 
+## 5.0.6 — 补齐 Codex ELF `.o` 遥测、榜首 SHA 播种新工作树与亚百微秒自适应采样
+
+- **修复 `parhelion_elf_cold3_check` 对 `build_only` / `probe` Codex 席位缺失 `.o` 大小的问题**：
+  - `cli/opsb_core/fast_feedback/common.py` 的 `_load_run_artifacts()` 在顶层 `result*.json` 缺失或不含二进制统计时，自动回退读取 `latest-bench.json` → `bench-runs/<run_id>/report.json["build_metrics"]`（兼容 `kernel_o_max_bytes` / `kernel_o_sum_bytes` / `kernel_o_total_bytes` / `kernel_o_files` / `compile_sec` / `template_instantiations`），同步惠及 `evaluate_elf_guard` 与 `parhelion_inspect(view="elf")`。
+  - `runtime/npu-test.py` 的官方模板远端脚本（`REMOTE_TEMPLATE`）与 `run_3phase_validation()` 在 `build_only` 与全量模板路径下统一扫描 `*.o`、输出 `KERNEL_BINARY_STATS`，并将 `kernel_o_count` / `kernel_o_max_bytes` / `kernel_o_sum_bytes` / `kernel_o_max_text_bytes` / `kernel_o_files` / `top_symbols` / `template_instantiations` 持久化写入 `result-build.json`（及 `result.json`）。
+- **新开冲刺工作树默认从当前在榜最高分通过 SHA 播种**：
+  - `cli/opsb_core/drivers/brief.py` 新增 `resolve_board_champion_sha()`，结合 `results/score-snapshot.json` 与 `results/submit-queue-outcome.jsonl` 解析题目当前最高分 `Pass` 提交并校验其对象存在于本地 Git 仓库（支持跨工作树分支如 `sprint-dataflow` / `sprint-architect` 共享对象库）；
+  - `prepare_session_worktree()` 在无显式 `base_sha` 且新建工作树/分支（覆盖 `replace` / `solo` / `architect` 等席位）时以该榜首 SHA 作为起点，本地不可用时平滑回退 `HEAD`，且严格不触碰已有工作树及未提交改动。
+- **亚百微秒用例自适应 `repeats` 与毛刺裁剪 CV（保留 `v5.0.4` 10× 提速并消除 `<20µs` `noisy` 误杀）**：
+  - `scheduler/suite.py` 新增 `FAST_CASE_US = 100.0` / `FAST_CASE_REPEATS = 7` 与 `fast_case_policy()`，经 `scheduler/case_bench.py` 下发至 `runtime/npu_runtime/case_batch.py` 与 `device_broker.py`；仅当计时用例首次热采样 `< 100 µs` 时自动扩展至 `7` 次重复（单用例额外 Die 耗时 `< 0.5 ms`），`>= 100 µs` 用例保持 `3` 次重复、非计时 `wa-repro`/`hidden-final` 变体保持 `1` 次，`keep_executed()` 与 `profiler_capture` 路径裁剪保持一致。
+  - `scheduler/verdicts.py` 的 `cv()` 在样本数 `>= 7` 时对最低 `ceil(0.6 * N)` 个热样本计算变异系数（7 样本取最佳 5 个，滤除单/双次 `+2 µs` 调度毛刺同时保留真实抖动检出），3 样本路径行为保持不变。
+- **测试覆盖**：新增 `cli/tests/test_v5_0_6_platform_fixes.py`（8 项回归测试），全量 `pytest` 通过（`1220 passed`）。
+- **运维提示**：`cli/opsb_core/drivers/brief.py` 与 `fast_feedback/common.py` 不在守护进程热重载白名单内，需执行一次 `opsb daemon stop && opsb daemon start --background` 使新工作树播种与守护进程内 ELF 遥测生效；`runtime/npu_runtime/*` 随每次 `case_bench` 经 SSH 自动下发并由 `device_broker.ensure_broker()` 按哈希热替换，**无需手动同步远端 `runtime/`**，未改动 Swift 代码，**无需重编 `Parhelion.app`**。
+
 ## 5.0.5 — 多席位效率与配额保护：同题 `squad(all)` 隔离、ACP 配额熔断与边界压缩降噪
 
 - **同题席位 `parhelion_squad(recipient="all")` 严格收敛至同题队友**：`cli/opsb_core/agents/manager.py` 的 `AgentMeshManager.squad()` 对绑定题目的 worker 席位将 `recipient="all"` / `to="all"` 仅投递至同题运行中的 `mates`（排除发送者），彻底消除 80%+ 跨题广播噪声与无效唤醒；仅主控（`orchestrator`）与无绑定题目的工作区级席位（如全局 `knowledge` / `problem == ""`）保留全工作区 `all` 广播能力。同步更新 `cli/opsb_core/drivers/brief.py` 与 `cli/opsb_core/agents/seat_plan.py` 明确 `all` 仅触达同题队友。

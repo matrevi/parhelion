@@ -508,6 +508,7 @@ def run(
         "timing": "perf",
         "warmup": proto["warmup"],
         "repeats": proto["repeats"],
+        **suites.fast_case_policy(proto["repeats"]),
         "timeout": proto["timeout"],
         "tier": proto["tier"],
         "job_timeout": min(proto["timeout"] * len(selected), 1800),

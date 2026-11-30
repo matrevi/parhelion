@@ -437,27 +437,39 @@ class Broker:
         """
         parts = case["parts"]
         timed = bool(case.get("timed"))
+        base_repeats = int(case.get("base_repeats") or 0)
+        fast_us = float(case.get("fast_case_us") or 0.0)
+        fast_repeats = int(case.get("fast_case_repeats") or 0)
+        adaptive_fast = timed and base_repeats > 0 and fast_us > 0 and fast_repeats > base_repeats
         base = dict(index=case["index"], total=job.total, id=case["id"], phase="execute",
                     started_epoch=time.time(), timeout_sec=job.case_timeout)
         groups = {"warm": [], "run": []}
         executed = {"warm": [], "run": []}
         long_case = False
+        case_fast = None
         try:
             for number, part in enumerate(parts, 1):
                 for phase in ("warm", "run"):
                     paths = part.get("warm" if phase == "warm" else "runs") or []
+                    if phase == "run" and adaptive_fast:
+                        target = min(len(paths), fast_repeats if case_fast else base_repeats)
+                    else:
+                        target = len(paths)
                     values, done = [], []
                     for repeat, path in enumerate(paths, 1):
                         # Seconds-long executions gain no timing precision from more repeats, and every
                         # repeat holds the only device: one warmup and two timed runs are enough.
                         if long_case and repeat > (1 if phase == "warm" else LONG_RUN_REPEATS):
                             break
+                        if phase == "run" and repeat > target:
+                            break
                         if job.cancelled:
                             return None
+                        planned = (min(target, LONG_RUN_REPEATS) if long_case else target) if phase == "run" else len(paths)
                         step = dict(index=case["index"], id=case["id"], part=number, parts=len(parts),
-                                    repeat=repeat, repeats=len(paths), phase=phase)
+                                    repeat=repeat, repeats=planned, phase=phase)
                         record["case_progress"] = dict(base, part=number, parts=len(parts), repeat=repeat,
-                                                       repeats=len(paths), stage=phase)
+                                                       repeats=planned, stage=phase)
                         self._write_session(record)
                         job.send("progress", **step)
                         began = time.monotonic()
@@ -467,6 +479,10 @@ class Broker:
                         long_case = long_case or time.monotonic() - began >= LONG_RUN_SEC
                         values.append(result["us"])
                         done.append(path)
+                        if phase == "run" and repeat == 1 and case_fast is None and adaptive_fast:
+                            case_fast = (not long_case) and (result["us"] > 0) and (result["us"] < fast_us)
+                            if case_fast:
+                                target = min(len(paths), fast_repeats)
                     groups[phase].append(values)
                     executed[phase].append(done)
         finally:
@@ -475,9 +491,13 @@ class Broker:
             # ACL on every single repeat.
             if not job.reuse_session:
                 sample.close()
-        return {"status": "PASS", "samples": [sum(g) for g in zip(*groups["run"])],
-                "cold": [sum(g) for g in zip(*groups["warm"])], "detail": "",
-                "paths": list(zip(executed["warm"], executed["run"]))}
+        samples = [sum(g) for g in zip(*groups["run"])]
+        cold = [sum(g) for g in zip(*groups["warm"])]
+        warm_paths = [w[:len(cold)] if cold else w for w in executed["warm"]]
+        run_paths = [r[:len(samples)] if samples else r for r in executed["run"]]
+        return {"status": "PASS", "samples": samples,
+                "cold": cold, "detail": "",
+                "paths": list(zip(warm_paths, run_paths))}
 
     def _close_rest(self, job, status, detail):
         while job.pending:

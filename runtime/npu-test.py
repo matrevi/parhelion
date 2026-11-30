@@ -681,6 +681,7 @@ fi
             'kernel_o_max_bytes': kernel_o_max_bytes,
             'kernel_o_sum_bytes': kernel_o_sum_bytes,
             'kernel_o_max_text_bytes': kernel_o_max_text_bytes,
+            'kernel_o_files': dict(sorted(kernel_o_files.items(), key=lambda kv: kv[1], reverse=True)[:8]),
             'max_hot_symbol_bytes': max_hot_symbol_bytes,
             'top_symbols': top_symbols,
             'template_instantiations': template_instantiations,
@@ -1265,6 +1266,7 @@ res_payload = {
     'kernel_o_max_bytes': kernel_o_max_bytes,
     'kernel_o_sum_bytes': kernel_o_sum_bytes,
     'kernel_o_max_text_bytes': kernel_o_max_text_bytes,
+    'kernel_o_files': dict(sorted(kernel_o_files.items(), key=lambda kv: kv[1], reverse=True)[:8]),
     'max_hot_symbol_bytes': max_hot_symbol_bytes,
     'top_symbols': top_symbols,
     'template_instantiations': template_instantiations,
@@ -1497,7 +1499,141 @@ with tempfile.TemporaryDirectory(prefix='git-auth-') as auth, (root / (title + '
         bash(f'python3 sample.py generate --directory {build_dir.name}', cwd=repo)
     phase_a = round(time.monotonic() - t_a, 3)
 
-    metrics = {'layout': 'template', 'phase_a_cpu_sec': phase_a, 'soc': soc}
+    kernel_o_count = 0
+    kernel_o_max_bytes = 0
+    kernel_o_sum_bytes = 0
+    kernel_o_max_text_bytes = 0
+    kernel_o_files = {}
+    max_hot_symbol_bytes = 0
+    top_symbols = []
+    template_instantiations = 0
+    template_instantiation_source = 'none'
+    try:
+        import re as _re
+        sym_size_map = {}
+        obj_template_syms = set()
+        for op_path in sorted(build_dir.rglob('*.o')):
+            if not op_path.is_file():
+                continue
+            op = str(op_path)
+            op_base = op_path.name
+            try:
+                sz = op_path.stat().st_size
+            except OSError:
+                continue
+            kernel_o_count += 1
+            kernel_o_sum_bytes += sz
+            if sz > kernel_o_max_bytes:
+                kernel_o_max_bytes = sz
+            kernel_o_files[op_base] = max(kernel_o_files.get(op_base, 0), sz)
+            try:
+                sp = subprocess.run(['size', '-A', op], capture_output=True, text=True, timeout=2.0)
+                if sp.returncode == 0:
+                    for sl in sp.stdout.splitlines():
+                        parts = sl.split()
+                        if len(parts) >= 2 and parts[0] == '.text' and parts[1].isdigit():
+                            tb = int(parts[1])
+                            if tb > kernel_o_max_text_bytes:
+                                kernel_o_max_text_bytes = tb
+            except Exception:
+                pass
+            got_sym_sizes = False
+            try:
+                nms_p = subprocess.run(['nm', '-C', '--defined-only', '--size-sort', op], capture_output=True, text=True, timeout=2.0)
+                if nms_p.returncode == 0 and nms_p.stdout:
+                    for nml in nms_p.stdout.splitlines():
+                        cols = nml.strip().split(None, 2)
+                        if len(cols) == 3 and cols[1] in ('T', 'W', 't', 'w'):
+                            try:
+                                sbytes = int(cols[0], 16)
+                            except ValueError:
+                                continue
+                            sname = cols[2]
+                            if sbytes > 0:
+                                key = (op_base, sname)
+                                sym_size_map[key] = max(sym_size_map.get(key, 0), sbytes)
+                                got_sym_sizes = True
+                            if '<' in sname or 'tiling' in sname.lower() or 'kernel' in sname.lower() or '_Z' in sname:
+                                obj_template_syms.add(sname)
+                                template_instantiation_source = 'nm'
+            except Exception:
+                pass
+            if not got_sym_sizes:
+                try:
+                    re_p = subprocess.run(['readelf', '-sW', op], capture_output=True, text=True, timeout=2.0)
+                    if re_p.returncode == 0 and re_p.stdout:
+                        for rel_l in re_p.stdout.splitlines():
+                            cols = rel_l.split()
+                            if len(cols) >= 8 and cols[3] == 'FUNC' and cols[6] != 'UND':
+                                try:
+                                    sbytes = int(cols[2], 0)
+                                except ValueError:
+                                    continue
+                                sname = cols[-1]
+                                if sbytes > 0 and sname:
+                                    key = (op_base, sname)
+                                    sym_size_map[key] = max(sym_size_map.get(key, 0), sbytes)
+                except Exception:
+                    pass
+        if sym_size_map:
+            top_symbols = [
+                {'symbol': s[:180], 'bytes': b, 'file': f}
+                for (f, s), b in sorted(sym_size_map.items(), key=lambda kv: kv[1], reverse=True)[:8]
+            ]
+            max_hot_symbol_bytes = top_symbols[0]['bytes']
+        if obj_template_syms:
+            template_instantiations = len(obj_template_syms)
+        else:
+            tk_set, macro_cnt, explicit_cnt, tmpl_cnt = set(), 0, 0, 0
+            for kp in sorted(repo.rglob('*')):
+                if not kp.is_file() or kp.suffix.lower() not in ('.asc', '.h', '.hpp', '.cpp', '.cc', '.cxx', '.c'):
+                    continue
+                if any(part.startswith('build') for part in kp.parts):
+                    continue
+                try:
+                    ktxt = kp.read_text(encoding='utf-8', errors='replace')
+                except OSError:
+                    continue
+                ktxt = _re.sub(r'/\*.*?\*/', '', ktxt, flags=_re.S)
+                ktxt = _re.sub(r'//.*?$', '', ktxt, flags=_re.M)
+                for km in _re.finditer(r'\b(?:TILING_KEY_IS|REGISTER_TILING_KEY)\s*\(\s*([^)]+)\)', ktxt):
+                    tk_set.add(_re.sub(r'\s+', '', km.group(1)))
+                    macro_cnt += 1
+                macro_cnt += len(_re.findall(r'\b(?:IMPL_OP|EXEC_KERNEL|DISPATCH_KERNEL|INSTANTIATE_KERNEL|GET_TPL_TILING_KEY)\s*\(', ktxt))
+                explicit_cnt += len(_re.findall(r'(?m)^\s*template\s+(?:class|struct|void|__global__|__aicore__)\b', ktxt))
+                tmpl_cnt += len(_re.findall(r'\btemplate\s*<', ktxt))
+            template_instantiations = (max(len(tk_set), macro_cnt) + explicit_cnt) if (tk_set or macro_cnt or explicit_cnt) else tmpl_cnt
+            if template_instantiations > 0:
+                template_instantiation_source = 'source_scan'
+        top_o_files = dict(sorted(kernel_o_files.items(), key=lambda kv: kv[1], reverse=True)[:8])
+        if kernel_o_count > 0 or template_instantiations > 0:
+            print('KERNEL_BINARY_STATS ' + json.dumps({
+                'count': kernel_o_count,
+                'max_bytes': kernel_o_max_bytes,
+                'sum_bytes': kernel_o_sum_bytes,
+                'max_text_bytes': kernel_o_max_text_bytes,
+                'max_hot_symbol_bytes': max_hot_symbol_bytes,
+                'top_symbols': top_symbols,
+                'template_instantiations': template_instantiations,
+                'template_source': template_instantiation_source,
+                'files': top_o_files,
+            }, sort_keys=True), flush=True)
+    except Exception:
+        top_o_files = {}
+
+    metrics = {
+        'layout': 'template',
+        'phase_a_cpu_sec': phase_a,
+        'soc': soc,
+        'kernel_o_count': kernel_o_count,
+        'kernel_o_max_bytes': kernel_o_max_bytes,
+        'kernel_o_sum_bytes': kernel_o_sum_bytes,
+        'kernel_o_max_text_bytes': kernel_o_max_text_bytes,
+        'kernel_o_files': top_o_files,
+        'max_hot_symbol_bytes': max_hot_symbol_bytes,
+        'top_symbols': top_symbols,
+        'template_instantiations': template_instantiations,
+    }
     if cfg.get('build_only'):
         metrics['build_only'] = True
         print('OPSB_PHASE_METRICS ' + json.dumps(metrics), flush=True)
@@ -1705,7 +1841,11 @@ def run_3phase_validation(
             wall_sec=round((finished_at - t_start).total_seconds(), 2),
             finished_at=finished_at.isoformat(),
         )
-        for k in ("phase_a_cpu_sec", "npu_exec_sec", "timing_source", "verified", "soc", "build_only"):
+        for k in (
+            "phase_a_cpu_sec", "npu_exec_sec", "timing_source", "verified", "soc", "build_only",
+            "kernel_o_count", "kernel_o_max_bytes", "kernel_o_sum_bytes", "kernel_o_max_text_bytes",
+            "kernel_o_files", "max_hot_symbol_bytes", "top_symbols", "template_instantiations",
+        ):
             if template_metrics.get(k) is not None:
                 result[k] = template_metrics[k]
         (destination / res_basename).write_text(json.dumps(result, indent=2) + "\n")
@@ -1754,7 +1894,7 @@ def run_3phase_validation(
         "phase_a_cpu_sec", "phase_b_die_sec", "phase_c_cpu_sec", "hold_sec",
         "npu_exec_sec", "acl_host_sec", "arena_cases_inproc",
         "kernel_o_count", "kernel_o_max_bytes", "kernel_o_sum_bytes", "kernel_o_max_text_bytes",
-        "max_hot_symbol_bytes", "top_symbols",
+        "kernel_o_files", "max_hot_symbol_bytes", "top_symbols",
         "template_instantiations",
         "first_iter_us", "cold_3run_mean_us", "cold_spread_median_us", "cold3", "cold3_stats",
     ):

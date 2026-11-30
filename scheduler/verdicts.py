@@ -22,6 +22,8 @@ from typing import Any
 
 MARGIN = 0.01
 NOISY_CV = 0.03
+TRIM_MIN_SAMPLES = 7
+TRIM_KEEP_FRACTION = 0.6
 EVENT_TIMER = "event_warm"
 
 
@@ -33,6 +35,11 @@ def cv(samples: Any) -> float | None:
     values = [float(v) for v in samples or [] if _positive(v)]
     if len(values) < 2:
         return None
+    if len(values) >= TRIM_MIN_SAMPLES:
+        # When adaptive repeats collected >=7 warm samples, trim upper dispatch/cache spikes
+        # (keep lowest ceil(0.6 * N) samples, e.g. best 5 of 7) while still flagging lower-tail jitter.
+        keep = max(2, math.ceil(len(values) * TRIM_KEEP_FRACTION))
+        values = sorted(values)[:keep]
     return statistics.pstdev(values) / statistics.fmean(values)
 
 
