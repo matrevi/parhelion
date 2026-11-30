@@ -507,6 +507,8 @@ def public_view(record: dict[str, Any], *, full: bool = False) -> dict[str, Any]
     if size() > VIEW_LIMIT:
         digest = view["digest"] if isinstance(view["digest"], dict) else {}
         view["digest"] = {"summary": digest.get("summary"), "truncated": True}
+        if "formal" in digest:
+            view["digest"]["formal"] = digest["formal"]
     if size() > VIEW_LIMIT and view["error"]:
         view["error"] = view["error"][-200:]
     if size() > VIEW_LIMIT and isinstance(view["reason"], str):

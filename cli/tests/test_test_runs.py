@@ -287,12 +287,51 @@ def test_gc_removes_old_records_hourly(env):
     assert test_runs.gc(ws) == 0  # throttled to once per hour
 
 
+def test_gate_preview_recommends_standalone_final_only_for_missing_evidence(env):
+    ws, repo = env["ws"], env["repo"]
+    (repo / "reference.py").write_text("CASES = []\n")
+    _git(repo, "add", "reference.py")
+    _git(repo, "commit", "-qm", "reference suite")
+    sha = _git(repo, "rev-parse", "HEAD")
+    folder = ws / "results" / "Demo" / sha
+    rid = "e" * 32
+    run = folder / "bench-runs" / rid
+    run.mkdir(parents=True)
+    report = {"title": "Demo", "sha": sha, "run_id": rid, "scheme": "reference", "formal": False,
+              "compare": {"base_sha": env["sha"]}, "exit_code": 0, "summary": {"verified": True}}
+    call = f'parhelion_test(problem="Demo", sha="{sha}", level="final")'
+
+    def preview():
+        reply = call_tool("parhelion_submit_gate", {"problem": "Demo", "sha": sha[:9]}, ws)
+        assert reply["dry_run"] and not reply["enqueued"]
+        return reply
+
+    assert call in preview()["next_step"]  # first run of a reference candidate
+    (folder / "latest-bench.json").write_text(json.dumps({"run_id": rid, "formal": False}))
+    (run / "report.json").write_text(json.dumps(report))
+    reply = preview()
+    assert call in reply["next_step"] and "digest.formal=true" in reply["next_step"]
+    assert reply["stages"][0]["code"] == "NO_VALIDATION_RECORD" and not reply["gates"]["safety_ok"]
+    for change in ({"exit_code": 2, "summary": {"verified": False}}, {"harness": {"protected_changed": ["main.asc"]}},
+                   {"sha": env["sha"]}):
+        (run / "report.json").write_text(json.dumps({**report, **change}))
+        assert call not in preview()["next_step"]
+    (run / "report.json").write_text(json.dumps(report))
+    (folder / "validation.log").touch()
+    assert call not in preview()["next_step"]  # validation in progress
+    (folder / "result.json").write_text(json.dumps({"sha": sha, "exit_code": 2}))
+    assert call not in preview()["next_step"]  # failed formal result
+    assert not _invocations(env["ctl"])
+    assert not (ws / "results" / "submit-queue.jsonl").exists()
+
+
 def test_public_view_and_compact_line_are_bounded():
     big = {**DIGEST, "timing": {**DIGEST["timing"], "cases": {f"{i:02d}": {"min_us": float(i), "median_us": 1.0,
            "cold_us": 2.0, "note": "x" * 80} for i in range(20)}}}
     view = test_runs.public_view({"request_id": "f" * 32, "problem": "Demo", "sha": "1" * 40, "status": "finished",
                                   "digest": big, "error": "e" * 5000, "reason": "r" * 3000})
     assert len(json.dumps(view, ensure_ascii=False, separators=(",", ":")).encode()) <= test_runs.VIEW_LIMIT
+    assert view["digest"]["truncated"] and view["digest"]["formal"] is True
     line = test_runs.compact_line({"problem": "P" * 700, "sha": "1" * 40, "status": "failed", "error": "boom"})
     assert len(line) <= 600
     failed = test_runs.compact_line({"problem": "Demo", "sha": "1" * 40, "level": "smoke", "status": "failed",

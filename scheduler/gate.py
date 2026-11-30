@@ -151,6 +151,36 @@ def with_next_step(stage: StageResult) -> StageResult:
     return stage
 
 
+def _missing_validation_guidance(folder: pathlib.Path, repo: pathlib.Path) -> dict[str, str]:
+    """Suggest a standalone final only when the current reference candidate can use it."""
+    from .case_bench import has_reference, read_doc
+
+    title, sha = folder.parent.name, folder.name
+    pointer = folder / "latest-bench.json"
+    if pointer.exists():
+        latest = read_doc(pointer)
+        run_id = latest.get("run_id")
+        if latest.get("formal") is not False or not re.fullmatch(r"[0-9a-f]{32}", str(run_id or "")):
+            return {}
+        report = read_doc(folder / "bench-runs" / str(run_id) / "report.json")
+        summary, harness = report.get("summary"), report.get("harness", {})
+        if (report.get("sha") != sha or report.get("title") != title or report.get("run_id") != run_id
+                or report.get("scheme") != "reference" or report.get("formal") is not False
+                or report.get("exit_code") != 0 or not isinstance(summary, dict) or summary.get("verified") is not True
+                or not isinstance(harness, dict) or harness.get("protected_changed")):
+            return {}
+    else:
+        try:
+            if not has_reference(repo, sha):
+                return {}
+        except OSError:
+            return {}
+    return {"next_step": (
+        f"Call parhelion_test(problem={json.dumps(title, ensure_ascii=False)}, sha=\"{sha}\", level=\"final\") "
+        "without compare. When it passes with digest.formal=true, preview parhelion_submit_gate again for the same SHA."
+    )}
+
+
 @dataclasses.dataclass
 class GateConfig:
     noise_floor_pts: float = 2.5
@@ -715,6 +745,7 @@ class SubmissionGate:
         val_dir = self.workspace / "results" / title / sha
         res_file = val_dir / "result.json"
         log_file = val_dir / "validation.log"
+        repo = self.workspace / (self.estimator.problems_meta.get(title, {}).get("path") or f"{_dev('work_prefix')}/{title}")
 
         if not res_file.is_file():
             in_flight = log_file.is_file()
@@ -727,6 +758,7 @@ class SubmissionGate:
                     if in_flight
                     else f"No server validation record in results/{title}/{sha[:7]}/result.json"
                 ),
+                metrics=_missing_validation_guidance(val_dir, repo) if not in_flight and as_of is None else {},
             )
 
         try:
@@ -786,7 +818,6 @@ class SubmissionGate:
             )
 
         from .case_bench import formal_evidence, has_reference
-        repo = self.workspace / (self.estimator.problems_meta.get(title, {}).get("path") or f"{_dev('work_prefix')}/{title}")
         if res_data.get("scheme") == "reference" or has_reference(repo,sha):
             report = formal_evidence(val_dir, repo, res_data)
             if not report:
