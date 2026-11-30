@@ -1,6 +1,7 @@
 import io
 import json
 import subprocess
+import tomllib
 from pathlib import Path
 from unittest.mock import patch
 
@@ -9,7 +10,7 @@ import pytest
 from opsb_core.agents import seat_environment
 from opsb_core.agents.seat_checkout import public_file, snapshot
 from opsb_core.agents.seat_environment import SeatEnvironment, mapped_worktree
-from opsb_core.drivers.codex_appserver import CodexAppServerClient
+from opsb_core.drivers.codex_appserver import CodexAppServerClient, render_codex_config_toml
 
 
 def git(path, *args):
@@ -91,3 +92,27 @@ def test_unregistered_isolated_path_fails_closed(tmp_path):
     tree = tmp_path / "unregistered" / ".worktrees" / "x"
     with pytest.raises(ValueError, match="registered"):
         mapped_worktree(tmp_path, tree)
+
+def test_worker_stdio_has_host_cwd_and_excludes_account_apps(tmp_path):
+    config = tomllib.loads(render_codex_config_toml(tmp_path, role="worker", agent_id="fixture", worktree=tmp_path))
+    server = config["mcp_servers"]["parhelion"]
+    assert server["cwd"] == "/" and Path(server["command"]).is_absolute()
+    assert "--workspace" in server["args"] and str(tmp_path) in server["args"]
+    assert config["features"]["apps"] is False
+
+
+@pytest.mark.parametrize("status, tools, passes", [
+    ("connected", ["parhelion_report", "parhelion_test"], True),
+    ("failed", [], False),
+    ("connected", ["parhelion_report"], False),
+    ("connected", ["parhelion_report", "parhelion_test", "parhelion_sprint_start"], False),
+])
+def test_worker_mcp_inventory_fails_closed(status, tools, passes):
+    row = {"name": "parhelion", "runtimeStatus": status, "tools": dict.fromkeys(tools, {})}
+    client = CodexAppServerClient(io.StringIO(), io.StringIO(json.dumps({"id": 1, "result": {"data": [row]}}) + "\n"))
+    expected = {"parhelion_report", "parhelion_test"}
+    if passes:
+        client.require_worker_tools("thread", expected)
+    else:
+        with pytest.raises(RuntimeError, match="Parhelion"):
+            client.require_worker_tools("thread", expected)

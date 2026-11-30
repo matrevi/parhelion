@@ -117,6 +117,11 @@ def render_codex_config_toml(
         head = [f"{k} = {_toml_value(v)}" for k, v in _provider_settings(host_config).items()]
     tables: list[str] = []
     if role == "worker":
+        if not mcp_url:
+            # The stdio adapter runs on the host. A remote thread's /workspace
+            # is not a valid host spawn cwd. The CLI receives an absolute workspace.
+            lines.insert(2, 'cwd = "/"')
+        head.append("features.apps = false")
         perm_top, perm_tables = render_worker_permissions(worktree)
         head += perm_top
         tables += perm_tables
@@ -273,6 +278,15 @@ class CodexAppServerClient:
             raise RuntimeError("Codex could not initialize the isolated seat workspace")
         self._require_ready(seat_id)
         self._seat_id = seat_id
+
+    def require_worker_tools(self, thread_id: str, expected: set[str]) -> None:
+        response = self.request("mcpServerStatus/list", {"threadId": thread_id, "serverName": "parhelion",
+                                                        "detail": "toolsAndAuthOnly"})
+        rows = (response.get("result") or {}).get("data") or []
+        if len(rows) != 1 or rows[0].get("name") != "parhelion" or rows[0].get("runtimeStatus") != "connected":
+            raise RuntimeError("The authenticated Parhelion worker MCP did not connect")
+        if rows[0].get("toolsError") or set(rows[0].get("tools") or {}) != expected:
+            raise RuntimeError("The Parhelion MCP tools do not match the assigned worker role")
 
     def _require_ready(self, seat_id: str) -> None:
         status = self.request("environment/status", {"environmentId": seat_id})
