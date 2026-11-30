@@ -135,13 +135,27 @@ def _status_payload(args: dict[str, Any], workspace: Path) -> dict[str, Any]:
 
     npu_state: dict[str, Any] = {"online": False, "skipped": True}
     if include_npu:
+        from ..device_hosts import device_hosts, host_for
+
+        primary = cfg.get("npu_ssh_host") or snap["contest"].get("npu_ssh_host") or "npu"
+        pool_cfg = {**cfg, "npu_ssh_host": primary}
+        target = problems[0]["title"] if prob_filter and len(problems) == 1 else None
+        ssh_host = host_for(pool_cfg, workspace, target) if target else primary
         try:
             from ..services.npu_service import poll_npu_telemetry
 
-            ssh_host = cfg.get("npu_ssh_host") or snap["contest"].get("npu_ssh_host") or "npu"
             npu_state = poll_npu_telemetry(ssh_host, {p["title"]: p for p in (snap.get("problems") or [])})
         except Exception as exc:
-            npu_state = {"online": False, "error": str(exc)}
+            npu_state = {"online": False, "ssh_host": ssh_host, "error": str(exc)}
+        npu_state["scope"] = "problem" if target else "primary"
+        hosts = device_hosts(pool_cfg)
+        if not prob_filter and len(hosts) > 1:
+            # Reuse the daemon's existing SSH streams; one status call probes only its selected host.
+            from ..daemon.server import probe_daemon_health
+
+            health = probe_daemon_health() or {}
+            connected = {h["host"]: h.get("stream_connected") for h in health.get("hosts") or [] if h.get("host")}
+            npu_state["pool"] = [{"ssh_host": h, "stream_connected": connected.get(h)} for h in hosts]
 
     sched = snap.get("scheduler") or {}
     out: dict[str, Any] = {

@@ -20,6 +20,17 @@ def _ws(tmp_path):
     return tmp_path
 
 
+def test_npu_subcommands_preserve_explicit_device_and_option_order():
+    from opsb_core.cli_app import build_parser
+
+    parser = build_parser()
+    for cmd in (["status"], ["test-ssh"], ["agent-install"], ["boost", "42"], ["cancel", "42"]):
+        leading = parser.parse_args(["npu", "--host", "npu2", "--workspace", "/fixture", "--json", *cmd])
+        assert (leading.host, leading.workspace, leading.json) == ("npu2", "/fixture", True)
+        trailing = parser.parse_args(["npu", "--host", "npu1", *cmd, "--host", "npu2"])
+        assert trailing.host == "npu2"
+
+
 def test_one_host_runs_everything(tmp_path):
     ws = _ws(tmp_path)
     assert device_hosts.device_hosts({}) == ["npu"]

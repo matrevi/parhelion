@@ -416,6 +416,30 @@ def test_status_default_is_compact(tmp_path, monkeypatch):
     assert [r[0] for r in one["problems"]["rows"]] == ["RevINNorm"]
 
 
+def test_status_probes_the_problem_host_and_separates_whole_pool_stream_health(tmp_path, monkeypatch):
+    cfg = {"npu_ssh_host": "npu", "npu_ssh_hosts": ["npu", "npu2"],
+           "npu_host_by_problem": {"RevINNorm": "npu2"}}
+    monkeypatch.setattr(handlers_bench, "load_parhelion_config", lambda: cfg)
+    monkeypatch.setattr(handlers_bench, "compute_workspace_snapshot", lambda *a: _snapshot(2))
+    monkeypatch.setattr(handlers_bench, "invoke_bridge", lambda *a, **k: None)
+    seen = []
+
+    def poll(host, problems):
+        seen.append(host)
+        return {"online": host == "npu2", "ssh_host": host}
+
+    monkeypatch.setattr("opsb_core.services.npu_service.poll_npu_telemetry", poll)
+    monkeypatch.setattr("opsb_core.daemon.server.probe_daemon_health", lambda: {"hosts": [
+        {"host": "npu", "stream_connected": False}, {"host": "npu2", "stream_connected": True}]})
+    one = handlers_bench.tool_parhelion_status({"problem": "revinnorm", "include_npu": True}, tmp_path)
+    assert one["npu"] == {"scope": "problem", "ssh_host": "npu2", "online": True}
+    all_hosts = handlers_bench.tool_parhelion_status({"include_npu": True}, tmp_path)["npu"]
+    assert all_hosts["scope"] == "primary" and not all_hosts["online"]
+    assert all_hosts["pool"] == [{"ssh_host": "npu", "stream_connected": False},
+                                 {"ssh_host": "npu2", "stream_connected": True}]
+    assert seen == ["npu2", "npu"]  # no extra device probes to assemble the pool
+
+
 def test_diagnose_trims_residuals_and_grid(tmp_path, monkeypatch):
     snap = _snapshot(1)
     snap["problems"][0]["calibration"]["high_residual_events"] = [{"i": i} for i in range(8)]
