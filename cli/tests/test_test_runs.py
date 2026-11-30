@@ -195,7 +195,7 @@ def test_refresh_finalizes_when_reaper_thread_is_lost(env):
     pending = test_runs.list_undelivered(ws)
     assert [r["request_id"] for r in pending] == [rid]
     line = test_runs.compact_line(pending[0])
-    assert line == f"Demo {sha[:7]} smoke finished 15/15 · 慢例 01 9.2µs · 相对基线 ×1.07"
+    assert line == f"Demo {sha[:7]} smoke finished 15/15 · 历史摘要 ×1.07 (abc1234) · 慢例 01 9.2µs"
     test_runs.mark_delivered(ws, rid)
     assert test_runs.list_undelivered(ws) == []
 
@@ -409,3 +409,13 @@ def test_kb_query_compact_by_default(tmp_path, monkeypatch):
     assert len(entry["summary"]) <= 600 and entry["tags"] == ["cold-launch-tax", "S_SMALL"]
     full = handlers_kb.tool_parhelion_kb_query({"full": True}, tmp_path)
     assert len(full["results"]) == 8 and "evidence" in full["results"][0]
+
+def test_paired_and_historical_results_remain_distinct_in_notification():
+    record = {"problem": "Demo", "sha": "263d830", "level": "final", "status": "finished",
+              "digest": {"summary": {"passed": 19, "total": 19},
+                         "paired": {"base": "53e9c3e", "geomean_ratio": 0.9493},
+                         "baseline": {"sha": "abc1234", "geomean_speedup": 1.0382}}}
+    line = test_runs.compact_line(record)
+    assert line == "Demo 263d830 final finished 19/19 · 同机配对 ×0.9493 (53e9c3e) · 历史摘要 ×1.038 (abc1234)"
+    del record["digest"]["baseline"]
+    assert test_runs.compact_line(record).endswith("同机配对 ×0.9493 (53e9c3e)")

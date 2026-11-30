@@ -137,6 +137,20 @@ def test_diff_prefers_the_stored_paired_report(contest) -> None:
     assert len(_text(out).encode("utf-8")) <= handlers_report.BIG
 
 
+def test_paired_diff_keeps_missing_evidence_unknown(contest) -> None:
+    ws, shas = contest
+    _, cand = shas["Op"]
+    path = ws / "results" / "Op" / cand / "bench-runs" / "run-pair" / "report.json"
+    doc = json.loads(path.read_text())
+    doc["cases"].extend([{"id": "no-samples"}, {"id": "one-sample",
+                         "pair": {"ratio": 1.7, "n": 1, "source": "event", "method": "log_t"}}])
+    path.write_text(json.dumps(doc))
+    report = _report(ws, view="diff", problem="Op")
+    cases = {row[0]: dict(zip(report["columns"], row)) for row in report["cases"]}
+    assert cases["no-samples"]["verdict"] == "unknown" and cases["no-samples"]["timer"] is None
+    assert cases["one-sample"]["verdict"] == "unknown" and cases["one-sample"]["ratio"] == 1.7
+
+
 def test_diff_separate_runs_use_welch_interval_and_legacy_minima(contest) -> None:
     ws, shas = contest
     base, cand = shas["Op2"]
