@@ -593,6 +593,15 @@ def test_agy_acp_model_binding_falls_back_to_available_models(tmp_path):
         client.open_session(tmp_path, [], model="High")
 
 
+def test_clean_tool_label_strips_duplicate_mcp_server_prefix():
+    from opsb_core.agents.adapters import _clean_tool_label
+
+    assert _clean_tool_label("Run mcp_parhelion_parhelion_report") == "parhelion_report"
+    assert _clean_tool_label("mcp__parhelion__parhelion_inspect") == "parhelion_inspect"
+    assert _clean_tool_label("mcp_parhelion_parhelion_kb_query") == "parhelion_kb_query"
+    assert _clean_tool_label("read_file kernel.asc") == "read_file kernel.asc"
+
+
 def test_codex_headless_orchestrator_uses_selected_model(tmp_path):
     driver = CodexDriver()
     driver.session_model = "selected-model"

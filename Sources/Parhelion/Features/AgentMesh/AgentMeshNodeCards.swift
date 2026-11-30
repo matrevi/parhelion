@@ -257,7 +257,7 @@ struct AgentExternalWorkerCard: View {
                     if let cache = worker.cache {
                         AgentCacheHitBadge(cache: cache, lang: lang)
                     }
-                    Text(worker.lastTool.isEmpty ? "t\(worker.turnCount) · \(worker.elapsedSec)s" : worker.lastTool)
+                    Text(worker.lastTool.isEmpty ? "t\(worker.turnCount) · \(worker.elapsedSec)s" : cleanToolLabel(worker.lastTool))
                         .font(.system(size: 9.5, design: .monospaced))
                         .foregroundStyle(worker.lastTool.isEmpty ? Color.secondary.opacity(0.75) : style.accent)
                         .lineLimit(1)
@@ -283,6 +283,14 @@ struct AgentExternalWorkerCard: View {
         .contentShape(Rectangle())
         .onTapGesture(perform: onTap)
         .onHover(perform: onHoverChange)
+    }
+
+    private func cleanToolLabel(_ raw: String) -> String {
+        raw.replacingOccurrences(
+            of: #"^(?:Run\s+)?mcp_+([A-Za-z0-9-]+)_+(?=\1_)"#,
+            with: "",
+            options: [.regularExpression, .caseInsensitive]
+        )
     }
 }
 

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import signal
 import subprocess
 import threading
@@ -24,6 +25,17 @@ from .ownership import owned_groups, reap_groups
 from .seat_environment import SeatEnvironment, mapped_worktree
 
 EventCallback = Callable[[str, str], None]
+
+
+_MCP_DUP_PREFIX_RE = re.compile(r"^(?:Run\s+)?mcp_+(?P<srv>[A-Za-z0-9-]+)_+(?=(?P=srv)_)", re.IGNORECASE)
+
+
+def _clean_tool_label(raw: Any) -> str:
+    """Strip redundant ACP/MCP wrapper prefixes like `Run mcp_parhelion_parhelion_report` -> `parhelion_report`."""
+    text = str(raw or "").strip()
+    if not text:
+        return ""
+    return _MCP_DUP_PREFIX_RE.sub("", text)
 
 
 def emit_context(used: Any, size: Any, callback: EventCallback) -> None:
@@ -257,7 +269,7 @@ class AcpWorkerAdapter(BaseWorkerAdapter):
         if u_type == "usage_update":
             emit_context(update.get("used"), update.get("size"), on_event)
         if u_type in ("tool_call", "tool_call_update"):
-            tool = str(update.get("title") or update.get("name") or update.get("toolName") or u_type)
+            tool = _clean_tool_label(update.get("title") or update.get("name") or update.get("toolName") or u_type)
             on_event("tool", tool[:48])
 
     def send_turn(self, prompt: str, on_event: EventCallback | None = None) -> str:
@@ -410,7 +422,7 @@ class CodexWorkerAdapter(BaseWorkerAdapter):
         if method in ("item/started", "item/completed"):
             item = (msg.get("params") or {}).get("item") if isinstance(msg.get("params"), dict) else {}
             if isinstance(item, dict):
-                t = str(item.get("name") or item.get("type") or "")
+                t = _clean_tool_label(item.get("name") or item.get("type") or "")
                 if t:
                     on_event("tool", t[:48])
 
