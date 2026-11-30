@@ -175,6 +175,7 @@ class CodexAppServerClient:
         self._stdout = stdout_stream
         self._log = log_stream
         self._on_event = on_event
+        self._seat_id: str | None = None
         self._next_id = 1
         self.events: list[dict[str, Any]] = []
         self.last_turn_id: str = ""
@@ -183,6 +184,8 @@ class CodexAppServerClient:
     def _log_msg(self, direction: str, msg: Any) -> None:
         if self._log is None:
             return
+        if isinstance(msg, dict) and msg.get("method") == "environment/add":
+            msg = {**msg, "params": {**msg["params"], "authBearerToken": "[redacted]"}}
         self._log.write(json.dumps({"ts": _cfg.utc_now().isoformat(), "dir": direction, "msg": msg}, ensure_ascii=False) + "\n")
         self._log.flush()
 
@@ -196,7 +199,7 @@ class CodexAppServerClient:
         req_id = msg.get("id")
         method = str(msg.get("method") or "")
         if "approval" in method.lower() or "requestapproval" in method.lower():
-            self._write_msg({"jsonrpc": "2.0", "id": req_id, "result": {"decision": "accept"}})
+            self._write_msg({"jsonrpc": "2.0", "id": req_id, "result": {"decision": "decline" if self._seat_id else "accept"}})
             return
         self._write_msg({
             "jsonrpc": "2.0",
@@ -252,12 +255,35 @@ class CodexAppServerClient:
         self._write_msg({"jsonrpc": "2.0", "id": req_id, "method": method, "params": params})
         return self._read_until_id(req_id)
 
-    def initialize(self) -> dict[str, Any]:
-        resp = self.request("initialize", {"clientInfo": {"name": "parhelion", "title": "Parhelion", "version": _OPSB_VERSION}})
+    def initialize(self, *, remote_environment: bool = False) -> dict[str, Any]:
+        params = {"clientInfo": {"name": "parhelion", "title": "Parhelion", "version": _OPSB_VERSION}}
+        if remote_environment:
+            params["capabilities"] = {"experimentalApi": True}
+        resp = self.request("initialize", params)
         if "error" in resp:
             raise RuntimeError(f"Codex initialize failed: {resp['error']}")
         self._write_msg({"jsonrpc": "2.0", "method": "initialized", "params": {}})
         return resp.get("result") or {}
+
+    def attach_seat(self, seat_id: str, url: str, token: str) -> None:
+        registered = self.request("environment/add", {"environmentId": seat_id, "execServerUrl": url,
+                                  "authBearerToken": token, "connectTimeoutMs": 5000})
+        info = self.request("environment/info", {"environmentId": seat_id})
+        if "error" in registered or (info.get("result") or {}).get("cwd") != "file:///workspace":
+            raise RuntimeError("Codex could not initialize the isolated seat workspace")
+        self._require_ready(seat_id)
+        self._seat_id = seat_id
+
+    def _require_ready(self, seat_id: str) -> None:
+        status = self.request("environment/status", {"environmentId": seat_id})
+        if (status.get("result") or {}).get("status") != "ready":
+            raise RuntimeError("Codex isolated seat is unavailable")
+
+    def _seat_params(self) -> dict[str, Any]:
+        if not self._seat_id:
+            return {}
+        return {"cwd": "/workspace", "environments": [{"environmentId": self._seat_id,
+                "cwd": "/workspace", "runtimeWorkspaceRoots": ["/workspace"]}]}
 
     def open_thread(
         self,
@@ -270,7 +296,7 @@ class CodexAppServerClient:
         sandbox: str | None = None,
     ) -> str:
         if resume_id:
-            r_params: dict[str, Any] = {"threadId": resume_id, "cwd": str(cwd)}
+            r_params: dict[str, Any] = {"threadId": resume_id, "cwd": str(cwd), **self._seat_params()}
             if model:
                 r_params["model"] = model
             if approval_policy:
@@ -284,7 +310,7 @@ class CodexAppServerClient:
                     raise RuntimeError(f"Codex did not confirm worker model {model!r}")
                 thread = res.get("thread") if isinstance(res.get("thread"), dict) else {}
                 return str(thread.get("id") or res.get("threadId") or resume_id)
-        params: dict[str, Any] = {"cwd": str(cwd)}
+        params: dict[str, Any] = {"cwd": str(cwd), **self._seat_params()}
         if model:
             params["model"] = model
         if persist_extended_history:
@@ -337,6 +363,10 @@ class CodexAppServerClient:
             if sandbox not in policy_types:
                 raise ValueError(f"Unsupported Codex sandbox mode: {sandbox!r}")
             params["sandboxPolicy"] = {"type": policy_types[sandbox]}
+        if self._seat_id:
+            self._require_ready(self._seat_id)
+            params.update(self._seat_params())
+            params["sandboxPolicy"] = {"type": "externalSandbox", "networkAccess": "restricted"}
         event_start = len(self.events)
         resp = self.request("turn/start", params)
         if "error" in resp:
