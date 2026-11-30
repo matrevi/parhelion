@@ -4,7 +4,9 @@ from __future__ import annotations
 import hashlib
 import importlib
 import json
+import re
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Any
 
 from .. import config as _cfg
@@ -328,6 +330,50 @@ def _retest_reply(workspace: Path, title: str, sha: str, level: str, args: dict[
     return None
 
 
+def _test_commit(workspace: Path, problem: str, revision: str, agent_id: str | None) -> tuple[str, str]:
+    """A registered Codex seat hands off its exact private commit when it asks to test it."""
+    if not agent_id or not re.fullmatch(r"[0-9a-f]{40}", revision):
+        return _problem_commit(workspace, problem, revision)
+    from ..agents.candidate_publish import publication_pending, publish_candidate
+    from ..drivers.brief import _template_layout, resolve_problem_repo
+    from .peek import agent_row
+
+    title, repo, registered = resolve_problem_repo(workspace, problem)
+    if not registered or not repo.is_relative_to(workspace):
+        raise ValueError("Unknown problem repository")
+    row = agent_row(workspace, agent_id, isolation=True)
+    if not row or row.get("driver") != "codex" or row.get("worktree_mode") != "isolated":
+        return _problem_commit(workspace, title, revision)
+    tree = Path(row["worktree"])
+    if (row["status"] not in {"working", "idle"} or row["problem"] != title or
+            Path(row["workspace"]) != workspace or tree.parent != repo / ".worktrees" or tree.resolve() != tree):
+        raise PermissionError("Candidate delivery requires the active seat assigned to this problem")
+    try:
+        existing = _problem_commit(workspace, title, revision)
+    except ValueError:
+        existing = None
+    if existing and not publication_pending(repo, revision):
+        return existing
+    if not _template_layout(repo):
+        raise ValueError("No publication file policy for this problem template")
+
+    from ..agents.seat_environment import export_candidate
+    from ..agents.seat_checkout import public_file
+    branch, base_sha, data = export_candidate(workspace, tree, agent_id, revision)
+    if branch != row["branch"]:
+        raise ValueError("Exported candidate branch does not match the seat assignment")
+
+    def editable(path: str) -> bool:
+        return (path == "kernel.asc" or
+                (public_file(path) and Path(path).suffix in {".asc", ".h"} and path != "main.asc"))
+
+    with TemporaryDirectory(prefix="parhelion-seat-delivery-") as tmp:
+        archive = Path(tmp) / "candidate.bundle"
+        archive.write_bytes(data)
+        publish_candidate(repo, archive, branch=branch, base_sha=base_sha, candidate_sha=revision, editable=editable)
+    return title, revision
+
+
 def tool_parhelion_test(args: dict[str, Any], workspace: Path) -> dict[str, Any]:
     problem = str(args.get("problem") or "").strip()
     if not problem:
@@ -335,12 +381,15 @@ def tool_parhelion_test(args: dict[str, Any], workspace: Path) -> dict[str, Any]
     role, agent_id = _caller(args)
     level = str(args.get("level") or "standard")
     result_format = _format(args)  # brief (default) or the full delivered result message
-    title, sha = _problem_commit(workspace, problem, str(args.get("sha") or "HEAD"))
+    if level.strip().lower() not in test_runs.LEVELS:
+        raise ValueError("level must be smoke, standard or final")
+    test_runs._normalize_cases(args.get("cases"))
+    title, sha = _test_commit(workspace, problem, str(args.get("sha") or "HEAD"), agent_id)
     reused = _retest_reply(workspace, title, sha, level, args, agent_id)
     if reused is not None:
         return reused
     view = test_runs.submit(
-        workspace, problem=problem, sha=str(args.get("sha") or "HEAD"), level=level,
+        workspace, problem=title, sha=sha, level=level,
         cases=args.get("cases") or [], remeasure=bool(args.get("remeasure", False)),
         build_only=bool(args.get("build_only", False)), agent_id=agent_id, role=role,
         compare=str(args.get("compare") or "").strip() or None,
@@ -401,13 +450,13 @@ def tool_parhelion_test_plan(args: dict[str, Any], workspace: Path) -> dict[str,
     if execute and experiment_args:
         raise ValueError("Experiment parameters are preview-only through MCP; execute=true selects a level only")
 
-    title, sha = _problem_commit(workspace, problem, str(args.get("sha") or "HEAD"))
     level = _plan_level(args, mode)
     build_only = mode == "build-only"
     case_ids = args.get("cases") or []
     if not isinstance(case_ids, list) or not all(isinstance(k, str) and k for k in case_ids):
         raise ValueError("cases must contain nonempty case IDs")
 
+    title, sha = _test_commit(workspace, problem, str(args.get("sha") or "HEAD"), agent_id if execute else None)
     if execute:
         view = test_runs.submit(workspace, problem=title, sha=sha, level=level, cases=case_ids,
                                 remeasure=bool(args.get("remeasure")), build_only=build_only,

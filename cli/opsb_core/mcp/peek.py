@@ -70,7 +70,7 @@ def agent_row(workspace: Path, agent_id: str, *, isolation: bool = False) -> dic
         conn.row_factory = sqlite3.Row
         columns = "agent_id, problem, worktree, branch, status"
         if isolation:
-            columns += ", workspace, worktree_mode"
+            columns += ", workspace, worktree_mode, driver"
         row = conn.execute(f"SELECT {columns} FROM agents WHERE agent_id = ?", (str(agent_id),)).fetchone()
     except sqlite3.Error:
         return {}
