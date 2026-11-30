@@ -612,6 +612,7 @@ def tool_parhelion_submit_gate(args: dict[str, Any], workspace: Path) -> dict[st
     if not problem:
         raise ValueError("'problem' is required for parhelion_submit_gate")
     note, enqueue, force = str(args.get("note") or "").strip(), bool(args.get("enqueue", False)), bool(args.get("force", False))
+    _cfg.ensure_scheduler_path()
     from scheduler.submit_intent import normalize_intent
 
     intent = normalize_intent(args.get("intent"))  # 4.3 P23: exploit (default), probe or restore

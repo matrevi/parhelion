@@ -19,6 +19,8 @@ from .device_env import device_text
 
 CLI_DIR = Path(__file__).resolve().parents[1]
 SUPERVISOR_ROOT = CLI_DIR.parent
+if (SUPERVISOR_ROOT / "scheduler").is_dir() and str(SUPERVISOR_ROOT) not in sys.path:
+    sys.path.insert(0, str(SUPERVISOR_ROOT))
 
 
 def _resolve_parhelion_home() -> Path:

@@ -45,7 +45,10 @@ def _ensure_venv_python() -> None:
 
 
 _ensure_venv_python()
-sys.path.insert(0, str(CLI_DIR))
+if (CLI_DIR.parent / "scheduler").is_dir() and str(CLI_DIR.parent) not in sys.path:
+    sys.path.insert(0, str(CLI_DIR.parent))
+if str(CLI_DIR) not in sys.path:
+    sys.path.insert(0, str(CLI_DIR))
 from opsb_core.cli_app import main  # noqa: E402
 
 if __name__ == "__main__":

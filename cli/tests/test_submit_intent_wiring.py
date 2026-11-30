@@ -118,3 +118,107 @@ def test_opsb_submit_writes_the_intent_into_the_queue_row(tmp_path: Path, monkey
     row = json.loads((ws / "results" / "submit-queue.jsonl").read_text().splitlines()[-1])
     assert row["intent"] == "probe"
     assert row["sha"] == sha
+
+
+def test_invoke_bridge_default_timeout_and_env_override(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import subprocess
+    from opsb_core import ipc_bridge
+
+    seen_timeouts: list[float] = []
+
+    def fake_run(cmd, **kwargs):
+        seen_timeouts.append(kwargs["timeout"])
+        return subprocess.CompletedProcess(cmd, 0, stdout='{"ok": true}\n', stderr="")
+
+    monkeypatch.setattr(ipc_bridge.subprocess, "run", fake_run)
+    monkeypatch.delenv("PARHELION_BRIDGE_TIMEOUT_SEC", raising=False)
+    assert ipc_bridge.invoke_bridge(tmp_path, "status") == {"ok": True}
+    assert seen_timeouts[-1] == 30.0
+
+    monkeypatch.setenv("PARHELION_BRIDGE_TIMEOUT_SEC", "45.5")
+    assert ipc_bridge.invoke_bridge(tmp_path, "status") == {"ok": True}
+    assert seen_timeouts[-1] == 45.5
+
+    monkeypatch.setenv("PARHELION_BRIDGE_TIMEOUT_SEC", "not-a-number")
+    assert ipc_bridge.invoke_bridge(tmp_path, "status") == {"ok": True}
+    assert seen_timeouts[-1] == 30.0
+
+
+def test_invoke_bridge_logs_timeout_and_nonzero_exit_to_stderr(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    import subprocess
+    from opsb_core import ipc_bridge
+
+    monkeypatch.delenv("PARHELION_BRIDGE_TIMEOUT_SEC", raising=False)
+
+    def raise_timeout(cmd, **kwargs):
+        raise subprocess.TimeoutExpired(cmd, kwargs["timeout"])
+
+    monkeypatch.setattr(ipc_bridge.subprocess, "run", raise_timeout)
+    assert ipc_bridge.invoke_bridge(tmp_path, "status") is None
+    err = capsys.readouterr().err
+    assert "[ipc_bridge] status timed out after 30s" in err
+
+    def return_error(cmd, **kwargs):
+        return subprocess.CompletedProcess(cmd, 2, stdout="", stderr="first line\nfatal bridge error\n")
+
+    monkeypatch.setattr(ipc_bridge.subprocess, "run", return_error)
+    assert ipc_bridge.invoke_bridge(tmp_path, "drain") is None
+    err = capsys.readouterr().err
+    assert "[ipc_bridge] drain exited 2: fatal bridge error" in err
+
+
+def test_opsb_cli_and_config_expose_scheduler_without_pythonpath(tmp_path: Path) -> None:
+    import os
+    import subprocess
+
+    repo_root = CLI_DIR.parent
+    clean_env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
+    clean_env["PARHELION_HOME"] = str(tmp_path / "home")
+    clean_env["OPSB_VENV_BOOTSTRAPPED"] = "1"
+
+    # 1. `cli/opsb mcp call parhelion_submit_gate` reaches `scheduler.submit_intent` cleanly.
+    proc = subprocess.run(
+        [
+            sys.executable,
+            str(CLI_DIR / "opsb"),
+            "mcp",
+            "call",
+            "parhelion_submit_gate",
+            "--workspace",
+            str(tmp_path),
+            "--args-json",
+            json.dumps({"problem": "Op", "intent": "yolo"}),
+        ],
+        cwd=str(tmp_path),
+        env=clean_env,
+        capture_output=True,
+        text=True,
+        timeout=15.0,
+    )
+    combined = proc.stdout + "\n" + proc.stderr
+    assert "No module named 'scheduler'" not in combined
+    assert "intent must be one of" in combined
+
+    # 2. Direct import of `opsb_core.config` with only `cli/` on sys.path also exposes `scheduler`.
+    probe = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            (
+                f"import sys; sys.path.insert(0, {str(CLI_DIR)!r}); "
+                "import opsb_core.config; "
+                "from scheduler.submit_intent import normalize_intent; "
+                "print(normalize_intent('probe'))"
+            ),
+        ],
+        cwd=str(tmp_path),
+        env=clean_env,
+        capture_output=True,
+        text=True,
+        timeout=15.0,
+    )
+    assert probe.returncode == 0, probe.stderr
+    assert probe.stdout.strip() == "probe"
+    assert (repo_root / "scheduler").is_dir()

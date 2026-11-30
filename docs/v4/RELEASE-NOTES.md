@@ -2,6 +2,16 @@
 
 > 设计：[00-OVERVIEW.md](00-OVERVIEW.md) · 详细设计：[10-DETAILED-INDEX.md](10-DETAILED-INDEX.md) · v5.0 Glass Lab：[../v5/00-MASTER-PLAN.md](../v5/00-MASTER-PLAN.md)
 
+## 5.0.2 — 修复高并发桥接超时卡死自动提交、`opsb mcp call` 缺 `scheduler` 路径与非 `shape` 算子 `wa-repro --like`
+
+- **解除 25 席位冲刺下 `ipc_bridge` 8 秒硬超时导致的自动提交冻结**：`cli/opsb_core/ipc_bridge.py` 将 `invoke_bridge` 默认子进程超时由 `8.0s` 提升至 `30.0s`（支持 `PARHELION_BRIDGE_TIMEOUT_SEC` 环境变量覆盖），不再静默吞掉超时或非零退出，改为向 `stderr` 输出单行诊断日志。14 题 / 百余次基准运行的冲刺中 `scheduler.cli_bridge status` / `drain` 耗时 9–12 秒时不再被误杀，队列卡片与自动提交恢复正常推进。
+- **修复 `opsb mcp call parhelion_submit_gate` 报 `ModuleNotFoundError: No module named 'scheduler'`**：`cli/opsb` 入口与 `cli/opsb_core/config.py` 在存在同级 `scheduler/` 目录时自动将仓库根路径 `SUPERVISOR_ROOT` 加入 `sys.path`，并在 `handlers_bench.tool_parhelion_submit_gate` 中显式调用 `ensure_scheduler_path()`，CLI 直接调用与独立导入 `opsb_core` 均可稳定解析 `scheduler.*`。
+- **修复 `wa-repro --like` 仅识别 `params["shape"]` 导致非 `shape` 算子（如 `SgemmFp16Cube`）长期困于 `ESCAPE_LOCK`**：
+  - `scheduler/wa_repro.py` 的 `select_bases()` 支持在 `--like` 中通过 `"id"` / `"case_id"`（含去零整型如 `6`→`"06"`）直接命中官方用例；
+  - `_elements(params)` 在无 `shape` 时支持按常见正整数维度组（如 GEMM `(B, M, N, K)`、3D 网格 `(batch, Nx, Ny, Nz)`）及通用维度键计算规模代理，忽略 `s_a`/`s_b`/布尔开关等非尺寸参数；
+  - `plan_variants()` 同步支持对非 `shape` 命名维度生成精准的 `params` 覆盖。
+- **运维提示**：`ipc_bridge` 位于守护进程热重载白名单（`HOT_MODULES`），`cli/opsb` 与 `scheduler/wa_repro.py` 经子进程执行；执行一次 `opsb daemon reload` 即可零停机激活全部修复，无需重启守护进程或重编应用。
+
 ## 5.0.1 — 修复双席位实验锁冲突与 `build_only` 失败结算/卡片显示
 
 - **按席位隔离每题实验名额锁**：`test_runs.submit` 透传 `PARHELION_AGENT_ID` 至测试子进程，`npu_scheduler.schedule_test` 传入 `case_bench.run`，`case_bench.active_bench` 将 `.worker-experiment.lock` 按席位隔离为 `.worker-experiment.<agent_id>.lock`（无 `agent_id` 时回退原锁文件）。同题并行运行的混合双席位（如 AGY `architect` + Codex `worker`）各自运行 `probe`/`smoke` 时不再互相以 `exit_code=75` 误伤，而同一席位重复提交并发实验仍按预期延后。

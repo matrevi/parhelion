@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -39,6 +40,28 @@ def _queue_fingerprint(workspace: Path) -> str:
     return "|".join(parts)
 
 
+DEFAULT_BRIDGE_TIMEOUT_SEC = 30.0
+
+
+def _bridge_timeout_sec() -> float:
+    raw = os.environ.get("PARHELION_BRIDGE_TIMEOUT_SEC")
+    if raw:
+        try:
+            val = float(raw)
+            if val > 0:
+                return val
+        except ValueError:
+            pass
+    return DEFAULT_BRIDGE_TIMEOUT_SEC
+
+
+def _log_bridge_error(message: str) -> None:
+    try:
+        print(f"[ipc_bridge] {message}", file=sys.stderr, flush=True)
+    except Exception:
+        pass
+
+
 def invoke_bridge(workspace: Path, subcmd: str = "status", extra: list[str] | None = None, use_cache: bool = False) -> dict[str, Any] | None:
     bridge_py = SUPERVISOR_ROOT / "scheduler" / "cli_bridge.py"
     if not bridge_py.is_file():
@@ -54,8 +77,9 @@ def invoke_bridge(workspace: Path, subcmd: str = "status", extra: list[str] | No
     cmd = [py_exe, "-m", "scheduler.cli_bridge", subcmd, "--workspace", str(workspace)]
     if extra:
         cmd.extend(extra)
+    timeout = _bridge_timeout_sec()
     try:
-        proc = subprocess.run(cmd, cwd=str(SUPERVISOR_ROOT), capture_output=True, text=True, timeout=8.0)
+        proc = subprocess.run(cmd, cwd=str(SUPERVISOR_ROOT), capture_output=True, text=True, timeout=timeout)
         if proc.returncode == 0 and proc.stdout.strip():
             parsed = json.loads(proc.stdout.strip())
             if use_cache and isinstance(parsed, dict):
@@ -63,8 +87,16 @@ def invoke_bridge(workspace: Path, subcmd: str = "status", extra: list[str] | No
             else:
                 invalidate_ttl_cache("scheduler_bridge")
             return parsed
-    except Exception:
-        pass
+        if proc.returncode != 0:
+            lines = (proc.stderr or proc.stdout or "").strip().splitlines()
+            detail = lines[-1][:200] if lines else "no output"
+            _log_bridge_error(f"{subcmd} exited {proc.returncode}: {detail}")
+        else:
+            _log_bridge_error(f"{subcmd} returned empty stdout")
+    except subprocess.TimeoutExpired:
+        _log_bridge_error(f"{subcmd} timed out after {timeout:g}s (workspace={workspace})")
+    except Exception as exc:
+        _log_bridge_error(f"{subcmd} failed: {type(exc).__name__}: {str(exc)[:200]}")
     return None
 
 

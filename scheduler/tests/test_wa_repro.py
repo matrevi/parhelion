@@ -333,3 +333,74 @@ def test_stage_one_releases_an_unreproduced_lock(ws):
     assert "restore a proven Pass SHA" in same.metrics["next_step"]
     assert (held_other.code, held_other.passed) == ("ESCAPE_LOCK_ACTIVE", False)  # the 4.2.1 switch
     assert (held_same.code, held_same.passed) == ("ESCAPE_LOCK_ACTIVE", False)
+
+
+# ---- Non-shape operators (e.g. SgemmFp16Cube B/M/N/K) & explicit --like id -------------------------
+
+SGEMM_OFFICIAL = [
+    {"id": "01", "seed": 0, "min_us": 5.0,
+     "params": {"B": 1, "M": 1, "N": 1, "K": 1, "s_a": 11, "s_b": 11, "transpose_a": False, "transpose_b": False}},
+    {"id": "02", "seed": 1, "min_us": 20.0,
+     "params": {"B": 1, "M": 64, "N": 64, "K": 64, "s_a": 11, "s_b": 11, "transpose_a": False, "transpose_b": False}},
+    {"id": "06", "seed": 5, "min_us": 120.0,
+     "params": {"B": 1, "M": 256, "N": 256, "K": 256, "s_a": 11, "s_b": 11, "transpose_a": False, "transpose_b": False}},
+    {"id": "08", "seed": 7, "min_us": 125.0,
+     "params": {"B": 1, "M": 256, "N": 256, "K": 256, "s_a": 11, "s_b": 11, "transpose_a": False, "transpose_b": False}},
+    {"id": "03", "seed": 2, "min_us": 900.0,
+     "params": {"B": 8, "M": 512, "N": 512, "K": 512, "s_a": 11, "s_b": 11, "transpose_a": False, "transpose_b": False}},
+]
+
+
+def _sgemm_ws(tmp_path, monkeypatch):
+    monkeypatch.setenv("PARHELION_HOME", str(tmp_path / "home"))
+    monkeypatch.delenv("PARHELION_MCP_ROLE", raising=False)
+    root = tmp_path / "ws"
+    path = root / "results" / "SgemmFp16Cube" / OTHER / "bench-runs" / "r0" / "report.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    cases = [{**c, "source": "official", "status": "PASS", "key": f"key-{c['id']}"} for c in SGEMM_OFFICIAL]
+    path.write_text(json.dumps({
+        "formal": True, "verified": True, "exit_code": 0, "sha": OTHER, "run_id": "r0",
+        "suite_version": 1, "finished_at": "2026-11-30T01:00:00+00:00", "level": "final", "cases": cases,
+    }))
+    return root
+
+
+def test_elements_supports_non_shape_dimension_schemas():
+    assert wa_repro._elements({"B": 1, "M": 256, "N": 256, "K": 256, "s_a": 11, "s_b": 11}) == 256 ** 3
+    assert wa_repro._elements({"M": 128, "N": 64, "K": 32}) == 128 * 64 * 32
+    assert wa_repro._elements({"batch": 2, "Nx": 16, "Ny": 16, "Nz": 8, "inverse": True}) == 2 * 16 * 16 * 8
+    assert wa_repro._elements({"N": 8, "E": 16, "dn": 32, "de": 64, "residual": True}) == 8 * 16 * 32 * 64
+    assert wa_repro._elements({"K": 3, "d": 2, "num_nodes": 10, "mode": "basic"}) == 60
+    assert wa_repro._elements({"B": True, "transpose_a": True, "mode": 0}) is None
+
+
+def test_like_explicit_id_and_named_dims_match_sgemm(tmp_path, monkeypatch):
+    root = _sgemm_ws(tmp_path, monkeypatch)
+    receipt = {**_receipt(), "title": "SgemmFp16Cube"}
+
+    # 1. Explicit id / case_id / unpadded int id directly select case 06 without overriding params.
+    for hint in ({"id": "06"}, {"case_id": "06"}, {"id": 6}):
+        plan = wa_repro.plan_variants(root, "SgemmFp16Cube", receipt, like=hint)
+        assert [b["local"] for b in plan["bases"]] == ["06"]
+        assert plan["reason"] == ""
+        assert len(plan["variants"]) == wa_repro.SEEDS
+        assert all(v["base"] == "06" and "params" not in v for v in plan["variants"])
+
+    missing = wa_repro.plan_variants(root, "SgemmFp16Cube", receipt, like={"id": "99"})
+    assert missing["bases"] == [] and "99" in missing["reason"]
+
+    # 2. Named dimensions B/M/N/K match 06 and 08 cleanly.
+    exact = wa_repro.plan_variants(root, "SgemmFp16Cube", receipt, like={"B": 1, "M": 256, "N": 256, "K": 256})
+    assert [b["local"] for b in exact["bases"]] == ["06", "08"]
+    assert len(exact["variants"]) == wa_repro.SEEDS
+    assert {v["base"] for v in exact["variants"]} == {"06", "08"}
+    assert all("params" not in v for v in exact["variants"])
+
+    # 3. Different named dimensions override only the changed dimension keys.
+    scaled = wa_repro.plan_variants(root, "SgemmFp16Cube", receipt, like={"B": 1, "M": 384, "N": 384, "K": 384})
+    assert [b["local"] for b in scaled["bases"]] == ["06", "08"]
+    assert all(v["params"] == {"M": 384, "N": 384, "K": 384} for v in scaled["variants"])
+
+    # 4. End-to-end apply writes the variants to the suite and manifest cleanly.
+    applied = wa_repro.apply(root, "SgemmFp16Cube", receipt, like={"id": "06"})
+    assert applied["applied"] is True and len(applied["added"]) == wa_repro.SEEDS

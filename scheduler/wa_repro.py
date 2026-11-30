@@ -75,11 +75,66 @@ def official_cases(ws, title) -> list[dict[str, Any]]:
     return [c for c in (newest or {}).get("cases") or [] if c.get("source") == "official"]
 
 
+_DIM_GROUPS: tuple[tuple[tuple[str, ...], tuple[tuple[str, ...], ...]], ...] = (
+    # GEMM / batched matmul (e.g. SgemmFp16Cube: B, M, N, K)
+    (("m", "n", "k"), (("b", "batch"),)),
+    # 3D grid / FFT (e.g. FFT3DBatchComplex: batch, Nx, Ny, Nz)
+    (("nx", "ny", "nz"), (("b", "batch"), ("c", "channels"))),
+)
+
+_DIM_KEYS: frozenset[str] = frozenset({
+    "batch", "b", "m", "n", "k", "e", "l", "c", "t", "h", "w", "d",
+    "dn", "de", "lo", "n_b", "nb", "nx", "ny", "nz",
+    "rows", "cols", "num_nodes", "num_edges", "n_atoms",
+    "channels", "dim", "seq_len", "len", "size", "count", "win",
+})
+
+
+def _pos_int(val: Any) -> int | None:
+    return val if isinstance(val, int) and not isinstance(val, bool) and val > 0 else None
+
+
 def _elements(params: dict[str, Any]) -> int | None:
+    if not isinstance(params, dict):
+        return None
     shape = params.get("shape")
-    if isinstance(shape, list) and shape and all(isinstance(n, int) and n > 0 for n in shape):
+    if isinstance(shape, list) and shape and all(_pos_int(n) is not None for n in shape):
         return math.prod(shape)
+    lowered = {str(k).lower(): v for k, v in params.items()}
+    for required, optional_groups in _DIM_GROUPS:
+        req_vals = [_pos_int(lowered.get(k)) for k in required]
+        if all(v is not None for v in req_vals):
+            factors = [v for v in req_vals if v is not None]
+            for aliases in optional_groups:
+                for alias in aliases:
+                    v = _pos_int(lowered.get(alias))
+                    if v is not None:
+                        factors.append(v)
+                        break
+            return math.prod(factors)
+    dim_vals = [v for k, raw in lowered.items() if k in _DIM_KEYS and (v := _pos_int(raw)) is not None]
+    if dim_vals:
+        return math.prod(dim_vals)
     return None
+
+
+def _param_override(params: dict[str, Any], like: dict[str, Any] | None) -> dict[str, Any]:
+    if not isinstance(like, dict) or not isinstance(params, dict):
+        return {}
+    override: dict[str, Any] = {}
+    if like.get("shape") and "shape" in params and params["shape"] != like["shape"]:
+        override["shape"] = list(like["shape"])
+    params_by_lower = {str(k).lower(): k for k in params}
+    for k, raw in like.items():
+        kl = str(k).lower()
+        if kl in ("id", "case_id", "shape") or kl not in _DIM_KEYS:
+            continue
+        v = _pos_int(raw)
+        if v is not None and kl in params_by_lower:
+            pk = params_by_lower[kl]
+            if params.get(pk) != v:
+                override[pk] = v
+    return override
 
 
 def _nearest(scored: list[tuple[float, str]]) -> list[str]:
@@ -116,16 +171,27 @@ def select_bases(ws, title, receipt, official, like=None) -> tuple[list[dict[str
         if not out:
             return [], "failing judge case has no case-map pair and no time to compare"
     elif like:
-        want = _elements(like)
-        mode = like.get("mode")
-        scored = [(abs(math.log(_elements(c["params"]) / want)), c["id"]) for c in official
-                  if want and _elements(c.get("params") or {}) and "values" not in c["params"]
-                  and (mode is None or c["params"].get("mode") == mode)]
-        out = [{"local": cid, "judge": None, "mapped": False,
-                "reason": f"receipt names no failing case; nearest to {json.dumps(like, separators=(',', ':'))}"}
-               for cid in _nearest(scored)]
-        if not out:
-            return [], f"no official case resembles {like}"
+        explicit_id = like.get("id") if like.get("id") is not None else like.get("case_id")
+        if explicit_id is not None:
+            cid = str(explicit_id).strip()
+            if cid not in by_id and cid.isdigit() and f"{int(cid):02d}" in by_id:
+                cid = f"{int(cid):02d}"
+            if cid in by_id:
+                out = [{"local": cid, "judge": None, "mapped": False,
+                        "reason": f"receipt names no failing case; selected official case {cid} from --like"}]
+            else:
+                return [], f"official case {cid!r} from --like not found"
+        else:
+            want = _elements(like)
+            mode = like.get("mode")
+            scored = [(abs(math.log(_elements(c["params"]) / want)), c["id"]) for c in official
+                      if want and _elements(c.get("params") or {}) and "values" not in c["params"]
+                      and (mode is None or c["params"].get("mode") == mode)]
+            out = [{"local": cid, "judge": None, "mapped": False,
+                    "reason": f"receipt names no failing case; nearest to {json.dumps(like, separators=(',', ':'))}"}
+                   for cid in _nearest(scored)]
+            if not out:
+                return [], f"no official case resembles {like}"
     else:
         return [], "the receipt does not name the failing case; give the failure shape with --like"
     seen, unique = set(), []
@@ -148,8 +214,7 @@ def plan_variants(ws, title, receipt, like=None) -> dict[str, Any]:
     for n in range(SEEDS if seedable else 0):
         base = seedable[n % len(seedable)]
         params = by_id[base["local"]].get("params") or {}
-        override = ({"shape": list(like["shape"])} if like and like.get("shape") and "shape" in params
-                    and params["shape"] != like["shape"] else {})
+        override = _param_override(params, like)
         seed = derived_seed(sid, n)
         variants.append({"id": f"local/wa-{sid8(sid)}-{n:02d}", "base": base["local"], "seed": seed,
                          **({"params": override} if override else {}),
