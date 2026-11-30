@@ -404,3 +404,44 @@ def test_like_explicit_id_and_named_dims_match_sgemm(tmp_path, monkeypatch):
     # 4. End-to-end apply writes the variants to the suite and manifest cleanly.
     applied = wa_repro.apply(root, "SgemmFp16Cube", receipt, like={"id": "06"})
     assert applied["applied"] is True and len(applied["added"]) == wa_repro.SEEDS
+
+
+@pytest.mark.parametrize("local_status", ["TLE", "ERROR"])
+def test_tle_and_error_reproduce_escape_and_pass_fixes_gate(ws, local_status):
+    from scheduler.gate import SubmissionGate
+
+    receipt = _receipt(status="Runtime Error")
+    wa_repro.apply(ws, "Op", receipt, like=LIKE)
+    ids = wa_repro.load_manifest(ws, "Op")["receipts"][SID]["variants"]
+
+    # Bad SHA reproduces the online Runtime Error locally via TLE (hung kernel / budget timeout) or ERROR.
+    _report(ws, BAD, "r1", {**{c["id"]: "PASS" for c in OFFICIAL}, **{i: local_status for i in ids}},
+            "2026-11-26T03:00:00+00:00")
+    repro = wa_repro.status(ws, "Op", SID, BAD, cand_sha=FIX)
+    assert repro["state"] == "reproduced"
+    assert repro["reproduced_run"] == "r1"
+    assert repro["failing_variants"] == sorted(ids)
+
+    folder = ws / "results" / "Op" / FIX
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "result.json").write_text(json.dumps({"exit_code": 0, "sha": FIX, "scheme": "reference", "run_id": "9" * 32}))
+    (folder / "validation.log").write_text("ok\n")
+    gate = SubmissionGate(ws)
+    lock = {"escape_lock": True, "escape_submission_id": SID, "escape_sha": BAD, "escape_status": "Runtime Error"}
+    calibrator = types.SimpleNamespace(inspect_escape_state=lambda title, as_of=None: lock)
+
+    with mock.patch.object(gate, "_verify_git_commit_exists", return_value=(True, "")), \
+            mock.patch("scheduler.case_bench.formal_evidence", return_value={"run_id": "9" * 32, "cases": []}), \
+            mock.patch.object(gate.estimator, "get_calibrator", return_value=calibrator):
+        held = gate.evaluate_safety("Op", FIX)
+        assert (held.code, held.passed) == ("ESCAPE_LOCK_ACTIVE", False)
+        assert "reproduced, awaiting a fix" in held.reason
+
+        # Candidate passes all wa-repro variants -> lock transitions to fixed and gate clears.
+        _report(ws, FIX, "r2", {i: "PASS" for i in ids}, "2026-11-26T04:00:00+00:00")
+        fixed = wa_repro.status(ws, "Op", SID, BAD, cand_sha=FIX)
+        assert fixed["state"] == "fixed" and fixed["fixed_sha"] == FIX and fixed["fixed_run"] == "r2"
+
+        cleared = gate.evaluate_safety("Op", FIX)
+        assert (cleared.code, cleared.passed) == ("ESCAPE_REPRO_FIXED", True)
+        assert "fixed: fffffff passes all" in cleared.reason

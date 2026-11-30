@@ -2,6 +2,12 @@
 
 > 设计：[00-OVERVIEW.md](00-OVERVIEW.md) · 详细设计：[10-DETAILED-INDEX.md](10-DETAILED-INDEX.md) · v5.0 Glass Lab：[../v5/00-MASTER-PLAN.md](../v5/00-MASTER-PLAN.md)
 
+## 5.0.3 — 修复本地 `TLE`/`ERROR` 无法解除 `Runtime Error` 逃逸复现死锁
+
+- **将 `"TLE"` 与 `"ERROR"` 纳入 `wa_repro.LOCAL_FAILURES`**：`scheduler/wa_repro.py` 此前仅将 `("WA", "RE")` 视为本地复现失败。当线上 `Runtime Error`（如核函数挂起触发设备 watchdog）在本地 `final` 复现变体上表现为 `TLE` 或 `ERROR` 时，`status()` 既不进入 `reproduced`，又因状态非 `PASS` 永不进入 `unreproduced`，导致逃逸锁永久死锁在 `pending`。现改为 `LOCAL_FAILURES = ("WA", "RE", "TLE", "ERROR")`，本地 `TLE`/`ERROR` 正常转入 `reproduced`，后续候选在同输入上全部 `PASS` 即可转入 `fixed` 并通过 S1 门禁。
+- **测试覆盖**：`scheduler/tests/test_wa_repro.py` 新增参数化单测，覆盖 `bad_sha` 报 `TLE` / `ERROR` 复现转 `reproduced` 及候选全 `PASS` 转 `fixed` 并通过 `SubmissionGate.evaluate_safety()` 的端到端路径。
+- **运维提示**：`parhelion_submit_gate`、`opsb bench wa-repro` 及守护进程 `invoke_bridge` 均经子进程加载 `scheduler/wa_repro.py`，**无需重启守护进程或重编应用**（`state_cache` 15 秒 TTL 到期或执行一次 `opsb daemon reload` 即可刷新缓存）；仅已常驻的 MCP stdio 进程内直调 `parhelion_escape_*` 需待该 MCP 会话重连后刷新内存中的 `wa_repro` 模块。
+
 ## 5.0.2 — 修复高并发桥接超时卡死自动提交、`opsb mcp call` 缺 `scheduler` 路径与非 `shape` 算子 `wa-repro --like`
 
 - **解除 25 席位冲刺下 `ipc_bridge` 8 秒硬超时导致的自动提交冻结**：`cli/opsb_core/ipc_bridge.py` 将 `invoke_bridge` 默认子进程超时由 `8.0s` 提升至 `30.0s`（支持 `PARHELION_BRIDGE_TIMEOUT_SEC` 环境变量覆盖），不再静默吞掉超时或非零退出，改为向 `stderr` 输出单行诊断日志。14 题 / 百余次基准运行的冲刺中 `scheduler.cli_bridge status` / `drain` 耗时 9–12 秒时不再被误杀，队列卡片与自动提交恢复正常推进。

@@ -38,7 +38,7 @@ from . import suite as suites
 from .parhelion_paths import atomic_write_json, workspace_bench_specs_dir
 
 FAILED = ("Wrong Answer", "Runtime Error")
-LOCAL_FAILURES = ("WA", "RE")
+LOCAL_FAILURES = ("WA", "RE", "TLE", "ERROR")
 SEEDS = 12
 MANIFEST = "wa-repro.json"
 #: Formal, final-level runs of the bad SHA that must pass every variant before the lock is released.
