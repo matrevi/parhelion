@@ -13,11 +13,13 @@ from ..drivers.registry import (
     VALID_DRIVERS,
     doctor_drivers,
     get_driver,
+    get_role_models,
     launch_problem_session,
     list_all_sessions,
     list_drivers,
     select_active_driver,
     select_worker_model,
+    set_role_model,
     WORKER_MODELS,
 )
 from ..mcp.server import serve_stdio
@@ -87,6 +89,43 @@ def run_driver(args: argparse.Namespace) -> int:
         if sub == "model":
             res = select_worker_model(args.kind, args.model)
             print(json.dumps(res, ensure_ascii=False) if as_json else res["worker_model"])
+            return 0
+
+        if sub == "role-model":
+            role = getattr(args, "role", None)
+            clear = bool(getattr(args, "clear", False))
+            if not role:
+                rm = get_role_models()
+                res = {"ok": True, "role_models": rm}
+                if as_json:
+                    print(json.dumps(res, ensure_ascii=False, indent=2))
+                elif not rm:
+                    print("No role-specific models configured (falling back to worker_models).")
+                else:
+                    for k, v in sorted(rm.items()):
+                        if isinstance(v, dict):
+                            print(f"  {k:<18} {v.get('driver', '-'):<12} {v.get('model', '-')}")
+                return 0
+            if clear:
+                res = set_role_model(role, clear=True)
+            else:
+                drv = getattr(args, "driver", None) or ""
+                mod = getattr(args, "model", None) or ""
+                if not drv or not mod:
+                    rm = get_role_models()
+                    entry = rm.get(role) or rm.get(role.lower())
+                    res = {"ok": True, "role": role, "entry": entry}
+                else:
+                    res = set_role_model(role, drv, mod)
+            if as_json:
+                print(json.dumps(res, ensure_ascii=False))
+            else:
+                if res.get("cleared"):
+                    print(f"Cleared role model override for {res['role']}")
+                elif res.get("driver") and res.get("model"):
+                    print(f"{res['role']}: {res['driver']} / {res['model']}")
+                else:
+                    print(json.dumps(res.get("entry"), ensure_ascii=False))
             return 0
 
         if sub == "select":
@@ -247,6 +286,14 @@ def register_driver_and_mcp_subcommands(sub: argparse._SubParsersAction) -> None
     d_model.add_argument("--json", action="store_true")
     d_model.set_defaults(func=run_driver)
 
+    d_rm = drv_sub.add_parser("role-model", help="Inspect or set per-role (driver, model) routing in agents.role_models")
+    d_rm.add_argument("role", nargs="?", default=None, help="Role key (e.g. scout, bench_calibrator, knowledge, architect, worker)")
+    d_rm.add_argument("driver", nargs="?", default=None, choices=VALID_DRIVERS)
+    d_rm.add_argument("model", nargs="?", default=None)
+    d_rm.add_argument("--clear", action="store_true", help="Remove the per-role override")
+    d_rm.add_argument("--json", action="store_true")
+    d_rm.set_defaults(func=run_driver)
+
     d_sy = drv_sub.add_parser("sync", help="Project .agents/skills and isolated MCP config into workspace")
     d_sy.add_argument("--driver", choices=VALID_DRIVERS, default=None)
     d_sy.add_argument("--workspace", "-w")
@@ -284,19 +331,19 @@ def register_driver_and_mcp_subcommands(sub: argparse._SubParsersAction) -> None
 
     m_srv = mcp_sub.add_parser("serve", help="Run line-delimited JSON-RPC 2.0 MCP server on stdio")
     m_srv.add_argument("--workspace", "-w")
-    m_srv.add_argument("--role", choices=["orchestrator", "worker", "recon", "knowledge", "scout"], default="orchestrator")
+    m_srv.add_argument("--role", choices=["orchestrator", "worker", "recon", "knowledge", "scout", "architect", "bench_calibrator"], default="orchestrator")
     m_srv.add_argument("--agent-id", default=None)
     m_srv.set_defaults(func=run_mcp)
 
     m_ls = mcp_sub.add_parser("list-tools", help="List all Parhelion MCP tool schemas")
-    m_ls.add_argument("--role", choices=["orchestrator", "worker", "recon", "knowledge", "scout"], default="orchestrator")
+    m_ls.add_argument("--role", choices=["orchestrator", "worker", "recon", "knowledge", "scout", "architect", "bench_calibrator"], default="orchestrator")
     m_ls.add_argument("--json", action="store_true")
     m_ls.set_defaults(func=run_mcp)
 
     m_ca = mcp_sub.add_parser("call", help="Invoke a Parhelion MCP tool directly from CLI")
     m_ca.add_argument("tool_name")
     m_ca.add_argument("--args-json", default="{}")
-    m_ca.add_argument("--role", choices=["orchestrator", "worker", "recon", "knowledge", "scout"], default="orchestrator")
+    m_ca.add_argument("--role", choices=["orchestrator", "worker", "recon", "knowledge", "scout", "architect", "bench_calibrator"], default="orchestrator")
     m_ca.add_argument("--agent-id", default=None)
     m_ca.add_argument("--workspace", "-w")
     m_ca.add_argument("--json", action="store_true")

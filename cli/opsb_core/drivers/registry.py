@@ -40,6 +40,21 @@ DRIVER_CLASSES: dict[str, type[BaseDriver]] = {
 VALID_DRIVERS: tuple[str, ...] = tuple(DRIVER_CLASSES.keys())
 DEFAULT_ACTIVE_DRIVER = "antigravity"
 WORKER_MODELS = {"deepseek": "DeepSeek V4.1 Flash", "codex": "gpt-6.2-astra", "antigravity": "gemini-4-neon-high"}
+ROLE_MODEL_ALIASES: dict[str, str] = {
+    "bench-author": "bench_calibrator",
+    "bench_author": "bench_calibrator",
+    "calibration": "bench_calibrator",
+    "harness": "bench_calibrator",
+    "doc_scout": "scout",
+    "doc-scout": "scout",
+    "kb_harvester": "knowledge",
+    "kb-harvester": "knowledge",
+}
+
+
+def normalize_role_key(role: str) -> str:
+    raw = str(role or "").strip().lower()
+    return ROLE_MODEL_ALIASES.get(raw, raw or "worker")
 
 
 def worker_model(kind: str) -> str | None:
@@ -56,6 +71,132 @@ def select_worker_model(kind: str, model: str) -> dict[str, Any]:
     cfg["worker_models"] = {**(cfg.get("worker_models") or {}), kind: model}
     save_parhelion_config(cfg)
     return {"ok": True, "driver": kind, "worker_model": model}
+
+
+def get_role_models(cfg: dict[str, Any] | None = None) -> dict[str, Any]:
+    loaded = cfg if cfg is not None else load_parhelion_config()
+    agents = loaded.get("agents") if isinstance(loaded.get("agents"), dict) else {}
+    raw = agents.get("role_models")
+    return dict(raw) if isinstance(raw, dict) else {}
+
+
+def set_role_model(
+    role: str,
+    driver: str = "",
+    model: str = "",
+    *,
+    clear: bool = False,
+) -> dict[str, Any]:
+    norm_role = normalize_role_key(role)
+    if not norm_role or len(norm_role) > 40:
+        raise ValueError("Invalid role name")
+    cfg = load_parhelion_config()
+    agents = dict(cfg.get("agents") or {}) if isinstance(cfg.get("agents"), dict) else {}
+    role_models = dict(agents.get("role_models") or {}) if isinstance(agents.get("role_models"), dict) else {}
+    if clear:
+        role_models.pop(norm_role, None)
+        role_models.pop(str(role or "").strip().lower(), None)
+        agents["role_models"] = role_models
+        cfg["agents"] = agents
+        save_parhelion_config(cfg)
+        return {"ok": True, "role": norm_role, "cleared": True, "role_models": role_models}
+    drv = str(driver or "").strip().lower()
+    mod = str(model or "").strip()
+    if drv not in VALID_DRIVERS:
+        raise ValueError(f"Unknown driver '{driver}'. Supported: {', '.join(VALID_DRIVERS)}")
+    if not mod or len(mod) > 200 or not mod.isprintable():
+        raise ValueError("Invalid model name")
+    existing = role_models.get(norm_role) if isinstance(role_models.get(norm_role), dict) else {}
+    entry: dict[str, Any] = {"driver": drv, "model": mod}
+    if isinstance(existing.get("fallback"), list):
+        entry["fallback"] = list(existing["fallback"])
+    role_models[norm_role] = entry
+    agents["role_models"] = role_models
+    cfg["agents"] = agents
+    save_parhelion_config(cfg)
+    return {"ok": True, "role": norm_role, "driver": drv, "model": mod, "entry": entry}
+
+
+def _target_is_suspended(driver: str, model: str | None, suspended: set[str] | None) -> bool:
+    if not suspended:
+        return False
+    drv = str(driver or "").strip().lower()
+    mod = str(model or "").strip()
+    if drv in suspended:
+        return True
+    if mod and f"{drv}:{mod}" in suspended:
+        return True
+    return False
+
+
+def resolve_role_target(
+    role: str,
+    explicit_driver: str = "",
+    explicit_model: str = "",
+    suspended: set[str] | None = None,
+    available_drivers: set[str] | None = None,
+    cfg: dict[str, Any] | None = None,
+) -> tuple[str, str | None]:
+    """Resolve ``(driver, model)`` for ``role`` respecting explicit overrides, ``agents.role_models``
+    primary + fallbacks, ``suspended`` ``driver`` / ``driver:model`` keys, and ``available_drivers``.
+    """
+    norm_role = normalize_role_key(role)
+    exp_drv = str(explicit_driver or "").strip().lower()
+    exp_mod = str(explicit_model or "").strip()
+    if exp_drv and exp_mod:
+        return exp_drv, exp_mod
+
+    loaded = cfg if cfg is not None else load_parhelion_config()
+    wm_map = loaded.get("worker_models") if isinstance(loaded.get("worker_models"), dict) else {}
+
+    def _default_model(drv: str) -> str | None:
+        if drv not in WORKER_MODELS:
+            return wm_map.get(drv) or None
+        return wm_map.get(drv) or WORKER_MODELS[drv]
+
+    role_models = get_role_models(loaded)
+    raw_role = str(role or "").strip().lower()
+    spec = role_models.get(norm_role)
+    if not isinstance(spec, dict) and raw_role and raw_role != norm_role:
+        spec = role_models.get(raw_role)
+
+    candidates: list[tuple[str, str | None]] = []
+    if isinstance(spec, dict):
+        p_drv = str(spec.get("driver") or "").strip().lower()
+        p_mod = str(spec.get("model") or "").strip() or None
+        if p_drv in VALID_DRIVERS:
+            candidates.append((p_drv, p_mod or _default_model(p_drv)))
+        for fb in spec.get("fallback") or []:
+            if not isinstance(fb, dict):
+                continue
+            f_drv = str(fb.get("driver") or "").strip().lower()
+            f_mod = str(fb.get("model") or "").strip() or None
+            if f_drv in VALID_DRIVERS:
+                candidates.append((f_drv, f_mod or _default_model(f_drv)))
+
+    if exp_drv:
+        for c_drv, c_mod in candidates:
+            if c_drv == exp_drv and c_mod and not _target_is_suspended(c_drv, c_mod, suspended):
+                return exp_drv, c_mod
+        return exp_drv, _default_model(exp_drv)
+
+    avail = {str(d).strip().lower() for d in available_drivers} if available_drivers is not None else None
+    for c_drv, c_mod in candidates:
+        if avail is not None and c_drv not in avail:
+            continue
+        if _target_is_suspended(c_drv, c_mod, suspended):
+            continue
+        return c_drv, c_mod
+
+    default_drv = get_active_driver_kind(loaded)
+    if avail is not None and default_drv not in avail:
+        for cand in sorted(avail):
+            if cand in VALID_DRIVERS and not _target_is_suspended(cand, _default_model(cand), suspended):
+                return cand, _default_model(cand)
+        if avail:
+            first = next((d for d in VALID_DRIVERS if d in avail), default_drv)
+            return first, _default_model(first)
+    return default_drv, _default_model(default_drv)
 
 
 def get_active_driver_kind(cfg: dict[str, Any] | None = None) -> str:

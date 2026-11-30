@@ -2,6 +2,26 @@
 
 > 设计：[00-OVERVIEW.md](00-OVERVIEW.md) · 详细设计：[10-DETAILED-INDEX.md](10-DETAILED-INDEX.md) · v5.0 Glass Lab：[../v5/00-MASTER-PLAN.md](../v5/00-MASTER-PLAN.md)
 
+## 5.1.0 — 辅助席位架构（按角色路由与模型级配额隔离、OS 只读沙箱、门控校准与反投毒、两项生产缺陷修复）
+
+- **WP-1 · 按角色模型路由与 `(driver, model)` 配额隔离**：
+  - `cli/opsb_core/config.py` 新增向后兼容配置项：`agents.max_aux_workers`（默认 `4`）、`agents.role_models`（按角色映射主/备 `(driver, model)`）、`guidance.scout`（`max_per_problem_per_day=4`、`idle_ttl_minutes=20`）、`guidance.calibrator`（默认 `auto_spawn=false`）与 `guidance.kb_harvester`（默认 `force_unverified=true`）。
+  - `cli/opsb_core/drivers/registry.py` 新增 `resolve_role_target()`（支持 `bench-author`/`calibration`→`bench_calibrator`、`doc_scout`→`scout`、`kb_harvester`→`knowledge` 别名归一化、显式覆盖优先、跳过熔断 `(driver, model)` 与不可用驱动自动沿 `fallback[]` 降级）及 `opsb driver role-model` CLI。
+  - 全链路透传 `model` 与 `worktree_mode`：`agents/adapters.py`、`agents/bus_store.py`（幂等迁移 `ALTER TABLE agents ADD COLUMN model TEXT NOT NULL DEFAULT ''`）、`agents/manager.py`（`parhelion_agent_spawn` 支持可选 `model`；允许主控同驱动在**不同廉价模型**下派发 `scout`/`bench_calibrator`/`knowledge` 辅助席位同时保留主力席位防同质化门禁；`suspend_target()` 按故障分类拆分——429/配额/容量/`1308` 仅熔断 `driver:model` 而不波及同驱动其他模型，401/402/账单认证故障仍整驱动熔断；`build_hot_mesh()` 输出 `model`）、`agents/sprint.py`（新增 `role="bench_calibrator"`，对 `scout`/`recon`/`bench_calibrator` 统一使用 `worktree_mode="readonly"`）、`Sources/Parhelion/Domain/AgentMeshModels.swift`（`AgentWorkerHot.model: String?` 兼容旧守护进程解码）。
+- **WP-2 · OS 级 Seatbelt 只读沙箱与子角色权限收紧**：
+  - `cli/opsb_core/worker_access.py` 新增 `readonly_seatbelt_rules()`，对 `worktree_mode="readonly"` 及 `scout`/`bench_calibrator`/`knowledge` 发出 macOS `sandbox-exec` `(deny file-write* ...)`（封锁仓库/工作区、`bench-specs/`、`.agents/`，以及 `knowledge` 直写 `hardware`/`snippets`/`bugs`/`community` 目录），仅按角色白名单放行 `docs_mirror/web`、`staging/knowledge` 与 `/tmp`；同步在 `adapters.py` 为 Codex 下发 `sandbox="read-only"`、为 DSH 下发 `DSH_PERMISSION_MODE="read-only"`。
+  - `cli/opsb_core/mcp/tools.py` 将 `bench_calibrator` 纳入 `WORKER_SUBROLES`（并映射旧 `bench-author`/`calibration`）：禁止 `bench_calibrator` 调用 `parhelion_submit_gate` / `escape_rebind` / `escape_reproducer`；禁止 `scout` 调用 `kb_record` / `test` / `submit_gate` / `suite_propose`；禁止 `knowledge` 调用 `submit_gate` / `test` / `suite_propose` 及将条目晋升为 `verified`。
+- **WP-3 · 门控辅助闭环与反投毒治理**：
+  - 新增 `parhelion_suite_propose` MCP 工具（`mcp/schemas.py`、`mcp/handlers_bench.py`、`scheduler/suite.py`）：仅允许 `orchestrator` 与 `bench_calibrator` 追加 `local/*` 变体，拒绝任何套件全局字段修改，限制单次 `<=4` 条、单题 `<=20` 条，标记 `origin="bench-calibrator"` 且默认 `perf=False`（`perf=True` 需在 `rationale` 中给出未解释残差依据），写入前强制经过 `normalize_variant()`、`case_bench.catalog()` 与有界纯 CPU `reference.py` Oracle 有限性/非 OOM 预检。
+  - KB 反投毒门禁（`knowledge/evolution.py`、`mcp/handlers_kb.py`、`knowledge/query.py`）：对 `knowledge`/辅助角色核验 `(problem, sha)` 必须真实存在于 `submit-queue-outcome.jsonl`、`test_runs/`、`results/` 或题目 Git 提交（声称 `online_receipt` 必须命中官方回执账本）；强制隔离为 `status="unverified"` 并记录 `author_role`/`author_model`；禁止 `knowledge` 经 `parhelion_kb_feedback` 自晋升为 `verified`。
+  - `doc_scout` 引文门禁与日配额（`mcp/handlers_ledger.py`、`guidance/scout.py`）：`scout` 提交 `parhelion_note(type="insight")` 必须给出可验证的磁盘文件路径或 `https://` URL 与非空 `actionable_next`；`scout.due()` 强制执行 `max_per_problem_per_day`。
+  - 新增辅助席位并发上限（`agents.max_aux_workers`）、守护进程周期空闲回收器（`reap_idle_aux_workers()`）及 `guidance/calibrator.py` 触发助手（默认 `auto_spawn=false`）。
+- **WP-4 · 两项线上生产缺陷修复**：
+  - **修复 `Expected a dedicated seat branch` 误拒 `parhelion_agent_spawn` 分支**：`cli/opsb_core/agents/candidate_publish.py` 新增 `is_dedicated_seat_branch()`，在严格拒绝默认保护分支（`main`/`master`/`HEAD`/`develop`/`release`）的前提下，放行 `codex-*`/`antigravity-*`/`deepseek-*`/`claude-*`/`pi-*` 及与隔离工作树绑定一致的 `assigned_branch`，解除 `codex-architect-*` 等席位提交发布阻塞。
+  - **修复 `escape_lock` 在 `2/2 formal final runs passed every variant` 后停留在 `pending` 的死锁**：定位根因为 P24 要求已记录 `reuse_session` 时至少需 1 次冷会话（`reuse_session=false`）复验，但 `case_bench.py` 未对挂起中的 `wa-repro` 坏 SHA 自动触发 `cold=True`，且 `retest.intercept` 会缓存拦截第二次复验。现于 `scheduler/wa_repro.py` 新增 `needs_cold_repro()` / `needs_repro_run()` 并在 `next_step()` 明确提示冷复验需求，`scheduler/case_bench.py` 在 `level="final"` 正式运行挂起坏 SHA 时自动启用 `cold=True`（`reuse_session=False`），`cli/opsb_core/ledger/retest.py` 放行挂起逃逸锁的 `final` 复验不再误命中缓存。
+- **测试与构建**：新增 `cli/tests/test_v5_1_aux_workers.py`（13 项回归测试），全量 `pytest` 与 `swift build -c release` 全部通过。
+- **运维提示**：本次改动涉及 `agents/manager.py`、`mcp/*`、`worker_access.py`、`scheduler/wa_repro.py`、`scheduler/case_bench.py` 及 Swift `AgentMeshModels.swift`；建议在零上传窗口重启一次 `opsb daemon` 并重新打包安装 `Parhelion.app`（`scripts/bundle_app.sh --install`）以启用模型徽章解码与守护进程新能力。
+
 ## 5.0.6 — 补齐 Codex ELF `.o` 遥测、榜首 SHA 播种新工作树与亚百微秒自适应采样
 
 - **修复 `parhelion_elf_cold3_check` 对 `build_only` / `probe` Codex 席位缺失 `.o` 大小的问题**：

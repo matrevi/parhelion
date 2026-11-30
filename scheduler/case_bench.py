@@ -475,7 +475,12 @@ def run(
     if not selected:
         raise ValueError("Empty case selection")
     formal = formal and not custom and not base_sha and not protected  # paired evidence stays apart
-    cold = bool(cold) or (formal and plausibility.pending(list(case_map._reports(ws, title, sha))))
+    from . import wa_repro as _wa_repro
+    cold = (
+        bool(cold)
+        or (formal and plausibility.pending(list(case_map._reports(ws, title, sha))))
+        or (formal and base == "final" and _wa_repro.needs_cold_repro(ws, title, sha))
+    )
     probe = selection not in ("explicit", "standard", "final")
     # An explicit case list measures like standard; it keeps the requested level's device tier.
     proto = suites.protocol(spec, "standard" if selection == "explicit" else base)

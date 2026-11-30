@@ -45,8 +45,11 @@ ASK = {
 
 
 def options(s: dict[str, Any]) -> dict[str, Any]:
-    base = {"enabled": True, "after_minutes": 30, "min_interval_minutes": 60, "auto_spawn": False,
-            "docs_dir": "", "driver": ""}
+    base = {
+        "enabled": True, "after_minutes": 30, "min_interval_minutes": 60, "auto_spawn": False,
+        "max_per_problem_per_day": 4, "idle_ttl_minutes": 20,
+        "docs_dir": "", "driver": "",
+    }
     raw = s.get("scout") if isinstance(s.get("scout"), dict) else {}
     return {**base, **raw}
 
@@ -83,6 +86,14 @@ def due(ws: Path | str, problem: str, stuck: dict[str, Any] | None, card: dict[s
     rows = [r for r in log(ws) if r.get("event") == "requested" and r.get("problem") == problem]
     if any(r.get("key") == key for r in rows):
         return ""
+    daily_cap = int(opt.get("max_per_problem_per_day", 4) or 0)
+    if daily_cap > 0:
+        recent_24h = [
+            r for r in rows
+            if (ts := _cfg.parse_iso(r.get("ts"))) is not None and (now - ts).total_seconds() < 86400.0
+        ]
+        if len(recent_24h) >= daily_cap:
+            return ""
     last = max((_cfg.parse_iso(r.get("ts")) for r in rows), default=None, key=lambda t: t or now)
     if last and (now - last).total_seconds() < float(opt["min_interval_minutes"]) * 60:
         return ""

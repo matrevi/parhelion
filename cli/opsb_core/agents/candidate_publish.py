@@ -20,8 +20,22 @@ def _git(repo: Path, *args: str) -> bytes:
     return result.stdout
 
 
+PROTECTED_BRANCHES = frozenset({"main", "master", "head", "develop", "release", "origin"})
+SEAT_BRANCH_PREFIXES = ("sprint-", "exp/", "codex-", "antigravity-", "deepseek-", "claude-", "pi-")
+
+
+def is_dedicated_seat_branch(branch: str, *, assigned_branch: str = "") -> bool:
+    """True for any dedicated non-default worker branch bound to an isolated seat worktree."""
+    name = str(branch or "").strip()
+    if not name or name.lower() in PROTECTED_BRANCHES or name.startswith(("refs/", "-", "/")):
+        return False
+    if assigned_branch and name == str(assigned_branch).strip():
+        return True
+    return name.startswith(SEAT_BRANCH_PREFIXES)
+
+
 def publish_candidate(repo: Path, bundle: Path, *, branch: str, base_sha: str, candidate_sha: str,
-                      editable: Callable[[str], bool]) -> dict:
+                      editable: Callable[[str], bool], assigned_branch: str = "") -> dict:
     """Use a controller-selected repo, experiment branch, base and path policy.
 
     The seat supplies a bundle and candidate identity. Inspect every commit in a temporary bare
@@ -30,7 +44,7 @@ def publish_candidate(repo: Path, bundle: Path, *, branch: str, base_sha: str, c
     """
     if not all(re.fullmatch(r"[0-9a-f]{40}", value) for value in (base_sha, candidate_sha)):
         raise ValueError("Expected full commit IDs")
-    if not branch.startswith(("sprint-", "exp/")):
+    if not is_dedicated_seat_branch(branch, assigned_branch=assigned_branch):
         raise ValueError("Expected a dedicated seat branch")
     ref = "refs/heads/" + branch
     _git(repo, "check-ref-format", ref)

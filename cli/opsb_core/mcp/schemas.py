@@ -27,7 +27,7 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
     {
         "name": "parhelion_inspect",
         "roles": ("orchestrator", "worker"),
-        "description": "Read-only X-ray: elf (.o/.text), sdk (docs/headers), history_diff (git), stage_breakdown (timing).",
+        "description": "Read-only X-ray: elf, sdk, history_diff, stage_breakdown.",
         "annotations": {"readOnlyHint": True},
         "inputSchema": {
             "type": "object",
@@ -46,7 +46,7 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
     },
     {
         "name": "parhelion_status",
-        "description": "Contest scores, quota and problem rows. Pass rev as if_rev for {not_modified:true}; wait via parhelion_wait.",
+        "description": "Scores, quota, problems. Pass rev as if_rev; wait via parhelion_wait.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -62,8 +62,7 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
     },
     {
         "name": "parhelion_report",
-        "description": "Report view: per_case, diff, history, queue, board, bottleneck, rules, close, sweep (metric; orchestrator), "
-                       "env, help. Source of truth; never read ~/.parhelion or ~/.judge.",
+        "description": "Views: per_case, diff, history, queue, board, bottleneck, rules, close, sweep, env, help. Source of truth; never read ~/.parhelion or ~/.judge.",
         "roles": ("orchestrator", "worker"),
         "inputSchema": {
             "type": "object",
@@ -96,7 +95,7 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
     },
     {
         "name": "parhelion_bench_diagnose",
-        "description": "Diagnose +corr headroom strata, residual gaps, calibration trust and ESCAPE_LOCK.",
+        "description": "Diagnose headroom strata, residuals, calibration trust and ESCAPE_LOCK.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -265,8 +264,23 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
         },
     },
     {
+        "name": "parhelion_suite_propose",
+        "roles": ("orchestrator", "bench_calibrator"),
+        "description": "Append local/* calibration variants (<=4/call, <=20/op).",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "problem": {"type": "string"},
+                "variants": {"type": "array", "items": {"type": "object"}},
+                "rationale": {"type": "string"},
+                "receipt_id": {"type": "string"},
+            },
+            "required": ["problem", "variants", "rationale"],
+        },
+    },
+    {
         "name": "parhelion_submit_gate",
-        "description": "4-stage gate: previews by default; enqueue=true queues passing SHA. Pass hypothesis_id/predicted_effect; intent=probe|restore.",
+        "description": "4-stage gate: preview default; enqueue=true queues passing SHA; intent=probe|restore.",
         "roles": ("orchestrator", "worker"),
         "inputSchema": {
             "type": "object",
@@ -285,7 +299,7 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
     },
     {
         "name": "parhelion_escape_status",
-        "description": "Escape locks per WA/RE receipt: reproducer, trial binding and next step (workers: own problem).",
+        "description": "Escape locks per WA/RE receipt: reproducer, trial and next step.",
         "roles": ("orchestrator", "worker"),
         "inputSchema": {
             "type": "object",
@@ -404,14 +418,14 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
     },
     {
         "name": "parhelion_sprint_start",
-        "description": "Start/reuse seats; preview plans branches; stop/replace/adjust; problem specs accept base_sha.",
+        "description": "Start/reuse/stop/replace/adjust seats; preview plans branches; supports base_sha.",
         "roles": ("orchestrator",),
         "inputSchema": {"type": "object", "properties": {
             "driver": {"type": "string"}, "preview": {"type": "boolean"},
             "mode": {"type": "string", "enum": ["solo", "dual", "full", "race", "pipeline", "explore"], "description": "solo|dual|full|race(N)|pipeline|explore(solo+architect)"},
             "problems": {"type": "array", "items": {"anyOf": [{"type": "string"}, {"type": "object"}]}},
             "seats": {"type": "integer"},
-            "role": {"type": "string", "enum": ["worker", "knowledge", "scout", "architect"]},
+            "role": {"type": "string", "enum": ["worker", "knowledge", "scout", "architect", "bench_calibrator"]},
             "adjust": {"type": "boolean"},
             "stop": {"type": "array", "items": {"type": "string"}},
             "force_stop": {"type": "boolean"},
@@ -422,12 +436,13 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
     },
     {
         "name": "parhelion_agent_spawn",
-        "description": "Spawn non-blocking external Harness worker (blocks active_driver self-dispatch).",
+        "description": "Spawn non-blocking external worker (or distinct-model aux worker).",
         "roles": ("orchestrator",),
         "inputSchema": {
             "type": "object",
             "properties": {
                 "driver": {"type": "string", "enum": ["antigravity", "codex", "claude", "deepseek", "pi"]},
+                "model": {"type": "string"},
                 "task": {"type": "string"},
                 "role_label": {"type": "string"},
                 "problem": {"type": "string"},
@@ -455,7 +470,7 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
     },
     {
         "name": "parhelion_agent_wait",
-        "description": "Block (<=45s) for strategic events; parhelion_wait also covers tests, seats, receipts.",
+        "description": "Block (<=45s) for strategic events; parhelion_wait covers all.",
         "roles": ("orchestrator",),
         "inputSchema": {
             "type": "object",
@@ -501,7 +516,7 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
     },
     {
         "name": "parhelion_agent_messages",
-        "description": "Message history (worker or Squad) plus worktree diff --stat and commit.",
+        "description": "Message history (worker or squad) plus diff stat and commit.",
         "roles": ("orchestrator",),
         "inputSchema": {
             "type": "object",
@@ -518,7 +533,7 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
     },
     {
         "name": "parhelion_agent_stop",
-        "description": "Terminate a worker process group, optionally removing its worktree.",
+        "description": "Stop a worker process group; optional worktree cleanup.",
         "roles": ("orchestrator",),
         "inputSchema": {
             "type": "object",

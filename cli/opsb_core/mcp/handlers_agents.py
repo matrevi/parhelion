@@ -140,6 +140,7 @@ def tool_parhelion_sprint_start(args: dict[str, Any], workspace: Path) -> dict[s
 def tool_parhelion_agent_spawn(args: dict[str, Any], workspace: Path) -> dict[str, Any]:
     body = {
         "driver": str(args.get("driver") or ""),
+        "model": str(args.get("model") or ""),
         "task": str(args.get("task") or ""),
         "role_label": str(args.get("role_label") or "worker"),
         "problem": str(args.get("problem") or ""),

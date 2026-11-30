@@ -93,14 +93,30 @@ def _daemon_worker_mcp_url(agent_id: str) -> str | None:
     return None
 
 
+READONLY_ROLES = frozenset({"scout", "bench_calibrator", "bench-author", "knowledge"})
+
+
 class BaseWorkerAdapter:
     """Unified persistent worker runtime interface managed by `AgentMeshManager`."""
 
-    def __init__(self, workspace: Path, worktree: Path, driver_kind: str, agent_id: str, log_path: Path) -> None:
+    def __init__(
+        self,
+        workspace: Path,
+        worktree: Path,
+        driver_kind: str,
+        agent_id: str,
+        log_path: Path,
+        *,
+        model: str | None = None,
+        worktree_mode: str = "isolated",
+        role_label: str = "worker",
+    ) -> None:
         self.workspace = workspace.expanduser().resolve()
         self.worktree = worktree.expanduser().resolve()
         self.driver_kind = driver_kind
-        self.model = worker_model(driver_kind)
+        self.model = (str(model).strip() if model else None) or worker_model(driver_kind)
+        self.worktree_mode = str(worktree_mode or "isolated").strip().lower() or "isolated"
+        self.role_label = str(role_label or "worker").strip().lower() or "worker"
         self.agent_id = agent_id
         self.log_path = log_path
         self.runtime_dir = worker_runtime_dir(self.workspace, self.agent_id)
@@ -137,6 +153,10 @@ class BaseWorkerAdapter:
                 raise RuntimeError("Worker has been stopped")
             return self._launch(cmd, env)
 
+    @property
+    def is_readonly(self) -> bool:
+        return self.worktree_mode == "readonly" or self.role_label in READONLY_ROLES
+
     def _launch(self, cmd: list[str], env: dict[str, str]) -> subprocess.Popen[str]:
         self.log_path.parent.mkdir(parents=True, exist_ok=True)
         child_env = worker_sandbox.worker_env(os.environ, {**env, "PARHELION_AGENT_ID": self.agent_id})
@@ -145,8 +165,17 @@ class BaseWorkerAdapter:
             # Use the worker account's normal Git configuration and credential store.
             child_env = {k: v for k, v in child_env.items() if k != "GIT_CONFIG_COUNT"
                          and not k.startswith(("GIT_CONFIG_KEY_", "GIT_CONFIG_VALUE_"))}
+        try:
+            wrapped_cmd = prepare_worker_command(
+                cmd, child_env, self.workspace, self.agent_id,
+                worktree_mode=self.worktree_mode,
+                role_label=self.role_label,
+                repo_dir=self.worktree,
+            )
+        except TypeError:
+            wrapped_cmd = prepare_worker_command(cmd, child_env, self.workspace, self.agent_id)
         proc = subprocess.Popen(
-            prepare_worker_command(cmd, child_env, self.workspace, self.agent_id),
+            wrapped_cmd,
             cwd=str(self.worktree),
             env=child_env,
             stdin=subprocess.PIPE,
@@ -213,8 +242,14 @@ class BaseWorkerAdapter:
 class AcpWorkerAdapter(BaseWorkerAdapter):
     """Persistent ACP v1 stdio adapter for DeepSeek Harness (`dsh --profile acp`) & Antigravity (`agy acp`)."""
 
-    def __init__(self, workspace: Path, worktree: Path, driver_kind: str, agent_id: str, log_path: Path) -> None:
-        super().__init__(workspace, worktree, driver_kind, agent_id, log_path)
+    def __init__(
+        self, workspace: Path, worktree: Path, driver_kind: str, agent_id: str, log_path: Path,
+        *, model: str | None = None, worktree_mode: str = "isolated", role_label: str = "worker",
+    ) -> None:
+        super().__init__(
+            workspace, worktree, driver_kind, agent_id, log_path,
+            model=model, worktree_mode=worktree_mode, role_label=role_label,
+        )
         self._client: AcpSessionClient | None = None
         self._log_fh: Any = None
 
@@ -230,7 +265,7 @@ class AcpWorkerAdapter(BaseWorkerAdapter):
         env["PARHELION_MCP_ROLE"] = "worker"
         env["PARHELION_AGENT_ID"] = self.agent_id
         if self.driver_kind == "deepseek":
-            env["DSH_PERMISSION_MODE"] = "danger-full-access"
+            env["DSH_PERMISSION_MODE"] = "read-only" if self.is_readonly else "danger-full-access"
         elif self.driver_kind == "antigravity" and "--dangerously-skip-permissions" not in cmd:
             cmd = [*cmd, "--dangerously-skip-permissions"]
         proc = self._spawn_proc(cmd, env)
@@ -329,11 +364,21 @@ class AcpWorkerAdapter(BaseWorkerAdapter):
 class CodexWorkerAdapter(BaseWorkerAdapter):
     """Persistent `codex app-server --listen stdio://` worker with isolated per-worker `CODEX_HOME`."""
 
-    def __init__(self, workspace: Path, worktree: Path, driver_kind: str, agent_id: str, log_path: Path) -> None:
-        super().__init__(workspace, worktree, driver_kind, agent_id, log_path)
+    def __init__(
+        self, workspace: Path, worktree: Path, driver_kind: str, agent_id: str, log_path: Path,
+        *, model: str | None = None, worktree_mode: str = "isolated", role_label: str = "worker",
+    ) -> None:
+        super().__init__(
+            workspace, worktree, driver_kind, agent_id, log_path,
+            model=model, worktree_mode=worktree_mode, role_label=role_label,
+        )
         self._client: CodexAppServerClient | None = None
         self._seat: SeatEnvironment | None = None
         self._log_fh: Any = None
+
+    @property
+    def _codex_sandbox(self) -> str:
+        return "read-only" if self.is_readonly else "workspace-write"
 
     def _prepare_worker_codex_home(self) -> Path:
         c_home = self.runtime_dir / "codex_home"
@@ -389,7 +434,7 @@ class CodexWorkerAdapter(BaseWorkerAdapter):
             client.initialize()
         tid = client.open_thread(
             self.worktree, resume_id=self.native_session_id or None,
-            approval_policy="never", sandbox="workspace-write", model=self.model,
+            approval_policy="never", sandbox=self._codex_sandbox, model=self.model,
         )
         if self._seat:
             from ..mcp.tools import list_tool_schemas, worker_subrole
@@ -436,7 +481,7 @@ class CodexWorkerAdapter(BaseWorkerAdapter):
             prompt = ("Your private checkout is /workspace. Commit there and call parhelion_test with the full "
                       "commit SHA. The platform publishes that SHA to your seat branch before testing it. "
                       "Use worker MCP for evidence, gate previews, queueing and official receipts.\n" + prompt)
-        res = client.start_turn(self.native_session_id, prompt, approval_policy="never", sandbox="workspace-write")
+        res = client.start_turn(self.native_session_id, prompt, approval_policy="never", sandbox=self._codex_sandbox)
         return str(res.get("text") or "Codex turn completed.")
 
     def compact(self, checkpoint: str) -> str:
@@ -452,7 +497,7 @@ class CodexWorkerAdapter(BaseWorkerAdapter):
                     seed = self.handoff.ledger_seed(checkpoint).text
                 except Exception:  # keep the plain checkpoint rather than fail the compaction
                     pass
-            self._client.start_turn(self.native_session_id, seed, approval_policy="never", sandbox="workspace-write")
+            self._client.start_turn(self.native_session_id, seed, approval_policy="never", sandbox=self._codex_sandbox)
         return "Codex compacted the thread after the stage result."
 
     def interrupt(self) -> None:
@@ -478,8 +523,14 @@ class CodexWorkerAdapter(BaseWorkerAdapter):
 class ClaudeWorkerAdapter(BaseWorkerAdapter):
     """Persistent `claude -p --input-format stream-json --output-format stream-json` worker with strict worker MCP."""
 
-    def __init__(self, workspace: Path, worktree: Path, driver_kind: str, agent_id: str, log_path: Path) -> None:
-        super().__init__(workspace, worktree, driver_kind, agent_id, log_path)
+    def __init__(
+        self, workspace: Path, worktree: Path, driver_kind: str, agent_id: str, log_path: Path,
+        *, model: str | None = None, worktree_mode: str = "isolated", role_label: str = "worker",
+    ) -> None:
+        super().__init__(
+            workspace, worktree, driver_kind, agent_id, log_path,
+            model=model, worktree_mode=worktree_mode, role_label=role_label,
+        )
         self.native_session_id = coerce_claude_uuid(agent_id)
         self._has_started_once = False
 
@@ -498,6 +549,8 @@ class ClaudeWorkerAdapter(BaseWorkerAdapter):
             resume_id=self.native_session_id if self._has_started_once else None,
             mcp_config_path=mcp_cfg,
         )
+        if self.model and "--model" not in cmd:
+            cmd = [*cmd, "--model", self.model]
         env["PARHELION_MCP_ROLE"] = "worker"
         env["PARHELION_AGENT_ID"] = self.agent_id
         self._has_started_once = True
@@ -582,13 +635,22 @@ class CliTurnWorkerAdapter(BaseWorkerAdapter):
 
 
 def create_worker_adapter(
-    workspace: Path, worktree: Path, driver_kind: str, agent_id: str, log_path: Path
+    workspace: Path,
+    worktree: Path,
+    driver_kind: str,
+    agent_id: str,
+    log_path: Path,
+    *,
+    model: str | None = None,
+    worktree_mode: str = "isolated",
+    role_label: str = "worker",
 ) -> BaseWorkerAdapter:
     kind = driver_kind.strip().lower()
+    kw = {"model": model, "worktree_mode": worktree_mode, "role_label": role_label}
     if kind in ("deepseek", "antigravity"):
-        return AcpWorkerAdapter(workspace, worktree, kind, agent_id, log_path)
+        return AcpWorkerAdapter(workspace, worktree, kind, agent_id, log_path, **kw)
     if kind == "codex":
-        return CodexWorkerAdapter(workspace, worktree, kind, agent_id, log_path)
+        return CodexWorkerAdapter(workspace, worktree, kind, agent_id, log_path, **kw)
     if kind == "claude":
-        return ClaudeWorkerAdapter(workspace, worktree, kind, agent_id, log_path)
-    return CliTurnWorkerAdapter(workspace, worktree, kind, agent_id, log_path)
+        return ClaudeWorkerAdapter(workspace, worktree, kind, agent_id, log_path, **kw)
+    return CliTurnWorkerAdapter(workspace, worktree, kind, agent_id, log_path, **kw)

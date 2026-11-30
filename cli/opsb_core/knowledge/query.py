@@ -157,7 +157,7 @@ def _normalize_entry(raw: dict[str, Any], pillar: str, pillar_dir: Path) -> dict
         normalized.update(lesson=raw.get("lesson"),fix=raw.get("fix"),workspace=raw.get("workspace"))
     if raw.get("legacy_id"):
         normalized["legacy_id"] = str(raw["legacy_id"]).strip()
-    for key in ("problem", "difficulty", "sha", "baseline_sha", "timestamp", "score_before", "score_after", "delta_raw", "delta_weighted"):
+    for key in ("problem", "difficulty", "sha", "baseline_sha", "timestamp", "score_before", "score_after", "delta_raw", "delta_weighted", "author_role", "author_model"):
         if key in raw:
             normalized[key] = raw[key]
     return normalized

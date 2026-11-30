@@ -374,13 +374,50 @@ def escalation(view: dict[str, Any], sha: str, *, release: bool = True, fix_rele
     return {"action": "hold", "code": "ESCAPE_LOCK_ACTIVE", "reason": reason, "metrics": metrics}
 
 
+def _matching_receipts(ws, title, sha: str) -> list[tuple[str, str]]:
+    """``(sid, bad_sha)`` pairs in the manifest whose bad SHA matches ``sha``."""
+    target = str(sha or "").strip().lower()
+    if not target:
+        return []
+    hits: list[tuple[str, str]] = []
+    for sid, entry in (load_manifest(ws, title).get("receipts") or {}).items():
+        if not isinstance(entry, dict) or not entry.get("variants"):
+            continue
+        bad = str(entry.get("sha") or "").strip()
+        bad_lc = bad.lower()
+        if bad_lc and (bad_lc == target or bad_lc.startswith(target) or target.startswith(bad_lc)):
+            hits.append((str(sid), bad))
+    return hits
+
+
+def needs_cold_repro(ws, title, sha: str) -> bool:
+    """True when ``sha`` has a pending wa-repro lock that still needs a cold (reuse_session=false) final run."""
+    for sid, bad in _matching_receipts(ws, title, sha):
+        view = status(ws, title, sid, bad)
+        if view.get("state") == "pending" and not view.get("session_reuse_off"):
+            return True
+    return False
+
+
+def needs_repro_run(ws, title, sha: str) -> bool:
+    """True when ``sha`` still needs another formal final run to settle a pending wa-repro lock."""
+    for sid, bad in _matching_receipts(ws, title, sha):
+        view = status(ws, title, sid, bad)
+        if view.get("state") == "pending":
+            return True
+    return False
+
+
 def next_step(view: dict[str, Any]) -> str:
     bad = str(view.get("bad_sha") or "")[:7]
     n = len(view.get("variants") or [])
     pending = f"awaiting reproduction: run `opsb test --level final` on {bad} ({n} wa-repro variants)"
     if view.get("required_runs"):
-        pending += (f"; {int(view.get('pass_runs') or 0)}/{int(view.get('required_runs'))} formal final runs "
-                    "passed every variant")
+        passed = int(view.get("pass_runs") or 0)
+        req = int(view.get("required_runs"))
+        pending += f"; {passed}/{req} formal final runs passed every variant"
+        if passed >= req and view.get("session_reuse_recorded") and not view.get("session_reuse_off"):
+            pending += "; cold run (reuse_session=false) required — next formal final run will auto-run cold"
     return {
         "pending": pending,
         "reproduced": (f"reproduced, awaiting a fix: {bad} fails {len(view.get('failing_variants') or [])} of {n} "

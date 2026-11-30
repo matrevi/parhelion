@@ -244,7 +244,7 @@ def test_mcp_stdio_handshake_and_error_handling(isolated_mcp_env: Path, tmp_path
     assert init_resp["result"]["capabilities"] == {"tools": {}}
 
     tools = list_resp["result"]["tools"]
-    assert len(tools) == 31  # +3 ledger (P06), +3 escape (P07), +1 report (P12), +1 spill_read (P13), +1 peek (P08), +squad (P27), +inspect (v5 WP5)
+    assert len(tools) == 32  # +3 ledger (P06), +3 escape (P07), +1 report (P12), +1 spill_read (P13), +1 peek (P08), +squad (P27), +inspect (v5 WP5), +suite_propose (v5.1 WP3)
     assert {t["name"] for t in tools} == {t["name"] for t in list_tool_schemas()}
 
     assert status_resp["result"]["isError"] is False
@@ -283,7 +283,7 @@ def test_tool_table_stays_within_the_context_budget() -> None:
         assert size < sizes["worker"] <= TOOL_TABLE_BUDGET["worker"], role
         sizes[role] = size
     assert sizes["recon"] < sizes["architect"] < sizes["worker"] and sizes["knowledge"] < sizes["recon"]
-    assert len(list_tool_schemas(role="orchestrator")) == 31
+    assert len(list_tool_schemas(role="orchestrator")) == 32
     assert len(list_tool_schemas(role="worker")) == 25
 
 
@@ -492,7 +492,7 @@ def test_mcp_cli_subcommands(isolated_mcp_env: Path, tmp_path: Path, capsys: pyt
     args = parser.parse_args(["mcp", "list-tools", "--json"])
     assert args.func(args) == 0
     tools_out = json.loads(capsys.readouterr().out)
-    assert len(tools_out["tools"]) == 31  # +3 ledger (P06), +3 escape (P07), +1 report (P12), +1 spill_read (P13), +1 peek (P08), +squad (P27), +inspect (v5 WP5)
+    assert len(tools_out["tools"]) == 32  # +3 ledger (P06), +3 escape (P07), +1 report (P12), +1 spill_read (P13), +1 peek (P08), +squad (P27), +inspect (v5 WP5), +suite_propose (v5.1 WP3)
 
     args = parser.parse_args(["mcp", "call", "parhelion_status", "--args-json", '{"include_npu":false}', "--workspace", str(ws)])
     assert args.func(args) == 0

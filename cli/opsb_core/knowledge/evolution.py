@@ -2,10 +2,11 @@
 from __future__ import annotations
 
 import re
+import subprocess
 from pathlib import Path
 from typing import Any
 
-from ..config import read_json, utc_now
+from ..config import read_json, read_jsonl, utc_now, workspace_state_dir
 from .query import (
     DEFAULT_EVIDENCE_CLASS, DERIVED_ENTRY_KEYS, EVIDENCE_CLASSES, MECHANISM_CONFIRMED_VALUES,
     VALID_CATEGORIES, _normalize_entry, has_strong_evidence,
@@ -19,6 +20,78 @@ from .store import (
     _new_event_id, _normalize_dtype, _normalize_tag_list, _resolve_doc_path,
     _snapshot_for_audit, _with_index_lock, triad_kb_dirs,
 )
+
+
+def verify_workspace_evidence(
+    workspace: Path | str,
+    problem: str,
+    sha: str,
+    *,
+    evidence_class: str = "",
+) -> tuple[bool, str]:
+    """Cross-check ``(problem, sha)`` against real workspace receipts, test runs, results, or git commits.
+
+    Rejects fabricated SHAs and unbacked ``online_receipt`` claims from auxiliary workers.
+    """
+    ws = Path(workspace).expanduser().resolve()
+    prob_lc = str(problem or "").strip().lower()
+    sha_lc = str(sha or "").strip().lower()
+    ev_cls = str(evidence_class or "").strip().lower()
+    if not prob_lc or not _SHA_RE.match(sha_lc):
+        return False, f"invalid problem={problem!r} or sha={sha!r}"
+
+    # 1. Official receipt ledger (submit-queue-outcome.jsonl)
+    receipt_match = False
+    outcome_path = ws / "results" / "submit-queue-outcome.jsonl"
+    for row in read_jsonl(outcome_path):
+        r_title = str(row.get("title") or "").strip().lower()
+        r_sha = str(row.get("sha") or "").strip().lower()
+        if r_title == prob_lc and r_sha and (r_sha.startswith(sha_lc) or sha_lc.startswith(r_sha)):
+            receipt_match = True
+            break
+    if ev_cls == "online_receipt":
+        if receipt_match:
+            return True, "verified via submit-queue-outcome.jsonl"
+        return False, f"claimed online_receipt for ({problem}, {sha[:12]}) not found in results/submit-queue-outcome.jsonl"
+    if receipt_match:
+        return True, "verified via submit-queue-outcome.jsonl"
+
+    # 2. Local test_runs registry (<workspace_state>/test_runs/*.json)
+    tr_dir = workspace_state_dir(ws) / "test_runs"
+    if tr_dir.is_dir():
+        for p in tr_dir.glob("*.json"):
+            rec = read_json(p, {})
+            if not isinstance(rec, dict):
+                continue
+            r_prob = str(rec.get("problem") or "").strip().lower()
+            r_sha = str(rec.get("sha") or "").strip().lower()
+            if r_prob == prob_lc and r_sha and (r_sha.startswith(sha_lc) or sha_lc.startswith(r_sha)):
+                return True, f"verified via test_runs/{p.name}"
+
+    # 3. Local results/<problem>/<sha*> directory
+    res_root = ws / "results" / str(problem).strip()
+    if res_root.is_dir():
+        for child in res_root.iterdir():
+            cname = child.name.lower()
+            if child.is_dir() and (cname.startswith(sha_lc) or sha_lc.startswith(cname)):
+                if (child / "result.json").is_file() or (child / "bench-runs").is_dir():
+                    return True, f"verified via results/{problem}/{child.name}"
+
+    # 4. Problem git repository commit check
+    try:
+        from ..drivers.brief import resolve_problem_repo
+        _, repo, _ = resolve_problem_repo(ws, str(problem).strip())
+        if repo.is_dir() and (repo / ".git").exists():
+            proc = subprocess.run(
+                ["git", "-C", str(repo), "cat-file", "-e", f"{sha_lc}^{{commit}}"],
+                stdin=subprocess.DEVNULL, capture_output=True, timeout=3.0,
+            )
+            if proc.returncode == 0:
+                return True, f"verified via git commit in {repo.name}"
+    except Exception:
+        pass
+
+    return False, f"SHA {sha[:12]} for problem {problem!r} not found in receipts, test_runs, results, or git"
 
 
 def compute_confidence(
@@ -203,11 +276,14 @@ def record_kb_entry(pillar: str, payload: dict[str, Any], parhelion_home: Path |
         raise ValueError(f"Invalid category {category!r}; expected one of {VALID_CATEGORIES}")
 
     is_anti = any(e["verdict"] == "anti-pattern" for e in ev_list) or port_req == "anti-pattern" or req_status == "anti-pattern" or (fails >= DEMOTE_MIN_FAILS and wins == 0)
+    force_unverified = bool(payload.get("force_unverified"))
     if is_anti:
         portability, status = "anti-pattern", "anti-pattern"
     else:
         portability = port_req or ("native-accel" if p_norm in ("snippets", "hardware") else "portable")
-        if req_status:
+        if force_unverified:
+            status = "unverified"
+        elif req_status:
             status = req_status
         elif p_norm == "snippets":
             status = "verified" if wins > 0 else "unverified"
@@ -216,7 +292,9 @@ def record_kb_entry(pillar: str, payload: dict[str, Any], parhelion_home: Path |
 
     # Hardware laws need paired or online-receipt evidence; local-only wins stay candidates (P28 scope 3).
     promotion_blocked: str | None = None
-    if p_norm == "hardware" and status == "verified" and not has_strong_evidence(ev_list):
+    if force_unverified and not is_anti:
+        promotion_blocked = "quarantined as unverified (auxiliary harvester draft)"
+    elif p_norm == "hardware" and status == "verified" and not has_strong_evidence(ev_list):
         status = "unverified"
         promotion_blocked = "hardware promotion requires paired or online_receipt evidence"
 
@@ -248,6 +326,10 @@ def record_kb_entry(pillar: str, payload: dict[str, Any], parhelion_home: Path |
         "doc_path": f"code/{entry_id}.h" if p_norm == "snippets" else f"entries/{entry_id}.md",
     }
     entry_record.update(_entry_model_fields(payload))
+    if str(payload.get("author_role") or "").strip():
+        entry_record["author_role"] = str(payload["author_role"]).strip()
+    if str(payload.get("author_model") or "").strip():
+        entry_record["author_model"] = str(payload["author_model"]).strip()
 
     def _insert(cur: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
         entries = list(cur.get("entries") or [])
@@ -295,6 +377,7 @@ def _refresh_markdown_doc(p_dir: Path, entry: dict[str, Any], pillar: str) -> No
 def record_kb_feedback(
     entry_id: str, verdict: str, evidence: dict[str, Any],
     promote_snippet_code: str | None = None, parhelion_home: Path | None = None,
+    *, allow_promote: bool = True,
 ) -> dict[str, Any]:
     """Record win/fail/anti-pattern feedback on an existing KB entry with auto-promotion/demotion."""
     v_norm = str(verdict or "").strip().lower()
@@ -343,7 +426,10 @@ def record_kb_feedback(
             if old_status != "anti-pattern":
                 action, transition = "demote", f"{old_status}->anti-pattern"
         elif pillar in ("community", "hardware") and old_status == "unverified" and v_norm == "win" and _meets_promote(ev):
-            if pillar == "hardware" and not has_strong_evidence([*list(merged.get("evidence") or []), ev]):
+            if not allow_promote:
+                promotion_blocked = "caller role is not permitted to promote entries to verified"
+                transition = "held-role-quarantine"
+            elif pillar == "hardware" and not has_strong_evidence([*list(merged.get("evidence") or []), ev]):
                 promotion_blocked = "hardware promotion requires paired or online_receipt evidence"
                 transition = "held-local-evidence"
             else:

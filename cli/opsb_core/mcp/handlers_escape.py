@@ -96,7 +96,8 @@ def tool_parhelion_escape_status(args: dict[str, Any], workspace: Path) -> dict[
         if trial and not trial["spent"] and view["state"] != "fixed":
             step += f"; reviewed trial bound to {trial['bound_sha'][:7]} (unused, can be rebound)"
         locks.append({"submission_id": sid, "sha": bad[:7], "status": row.get("status"), "active": sid == active_sid,
-                      "repro": {k: view.get(k) for k in ("state", "reproduced_run", "failing_variants")}
+                      "repro": {k: view.get(k) for k in ("state", "reproduced_run", "failing_variants",
+                                                         "pass_runs", "required_runs", "session_reuse_off")}
                       | {"variants": len(view.get("variants") or [])},
                       "trial": trial, "next_step": step})
     active = next((lock for lock in locks if lock["active"]), None)

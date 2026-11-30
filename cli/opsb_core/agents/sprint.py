@@ -17,7 +17,7 @@ from typing import Any
 from ..config import ConfigRepository
 from ..drivers import availability
 from ..drivers.brief import unused_base_track, validate_base_commit
-from ..drivers.registry import get_active_driver_kind
+from ..drivers.registry import get_active_driver_kind, resolve_role_target
 from ..services.contest_service import resolve_workspace_meta
 from . import seat_plan
 from .seat_plan import DEVICE_HINT, MODES, expand_seats, normalize_specs, orthogonal_direction, replace_handover
@@ -78,6 +78,26 @@ def scout_seat(ws: Path, title: str, occupied: dict[tuple[str, str], dict[str, A
     task = seat_plan.TASKS["scout"] + ("\n\nQuestion from the platform:\n" + question if question else "")
     return {"seat": name, "role": "scout", "task": task, "collab": "solo", "track": track_name(name),
             "mode": "scout"}
+
+
+READONLY_SEAT_ROLES = frozenset({"scout", "recon", "bench_calibrator", "bench-author"})
+
+
+def calibrator_seat(title: str, occupied: dict[tuple[str, str], dict[str, Any]]) -> dict[str, Any]:
+    """Read-only bench calibrator seat of one problem: ``calibrator`` while live, else ``calibrator-N``."""
+    name, n = "calibrator", 1
+    while (title, name) in occupied and occupied[(title, name)]["status"] in ("stopped", "error"):
+        n += 1
+        name = f"calibrator-{n}"
+    return {
+        "seat": name,
+        "role": "bench_calibrator",
+        "task": seat_plan.TASKS["calibration"] + DEVICE_HINT,
+        "collab": "solo",
+        "track": track_name(name),
+        "mode": "bench_calibrator",
+        "testable": True,
+    }
 
 
 def architect_seat(title: str, occupied: dict[tuple[str, str], dict[str, Any]]) -> dict[str, Any]:
@@ -302,15 +322,30 @@ def start_sprint(manager, workspace: Path, *, driver: str = "", preview: bool = 
     if mode not in MODES:
         raise ValueError(f"Unknown sprint mode '{mode}'. Choose one of: {', '.join(MODES)}")
     role = str(role or "").strip().lower()
-    if role not in ("", "worker", "knowledge", "scout", "architect"):
-        raise ValueError("role must be worker, knowledge, scout or architect")
+    if role in ("bench-author", "calibration"):
+        role = "bench_calibrator"
+    if role not in ("", "worker", "knowledge", "scout", "architect", "bench_calibrator"):
+        raise ValueError("role must be worker, knowledge, scout, architect or bench_calibrator")
     if role == "scout" and not problems:
         raise ValueError("role=scout needs the problems to scout (the platform's scout request names them)")
-    # 4.4 P34: seats use only the Harnesses the user ticked; without a choice, the orchestrator's own
-    # driver when it is ticked, else the first ticked one.
-    if driver and availability.refusal(driver):
-        raise ValueError(availability.refusal(driver))
-    driver = driver or availability.choose(get_active_driver_kind())
+    # 4.4 P34 / 5.1: seats use only the Harnesses the user ticked; without an explicit driver,
+    # consult agents.role_models[role] first, then the orchestrator's own driver when ticked.
+    explicit_driver = str(driver or "").strip().lower()
+    if explicit_driver and availability.refusal(explicit_driver):
+        raise ValueError(availability.refusal(explicit_driver))
+    avail_list = availability.available()
+    avail_set = set(avail_list)
+    if explicit_driver:
+        driver = explicit_driver
+    else:
+        if not avail_list:
+            raise ValueError("No Harness is available: tick at least one in Settings > Drivers")
+        resolved_drv, _ = resolve_role_target(
+            role or "worker",
+            suspended=manager.suspended_keys(ws) if hasattr(manager, "suspended_keys") else None,
+            available_drivers=avail_set,
+        )
+        driver = resolved_drv if resolved_drv in avail_set else availability.choose(get_active_driver_kind())
     if not driver:
         raise ValueError("No Harness is available: tick at least one in Settings > Drivers")
     catalogue = resolve_workspace_meta(ws)["problems"]
@@ -369,6 +404,9 @@ def start_sprint(manager, workspace: Path, *, driver: str = "", preview: bool = 
             if spec.get("role") == "scout":  # 4.4 P34: one read-only doc scout per problem and request
                 plans.append((spec, {**scout_seat(ws, problem["title"], occupied), "problem": problem}))
                 continue
+            if spec.get("role") in ("bench_calibrator", "bench-author", "calibration"):
+                plans.append((spec, {**calibrator_seat(problem["title"], occupied), "problem": problem}))
+                continue
             if spec.get("role") == "architect":  # 5.0 WP4: first-principles architect seat per problem
                 plans.append((spec, {**architect_seat(problem["title"], occupied), "problem": problem}))
                 continue
@@ -413,8 +451,21 @@ def start_sprint(manager, workspace: Path, *, driver: str = "", preview: bool = 
                 slot.update(state="planned")
             else:
                 try:
-                    result = manager.spawn_agent(ws, driver=driver, problem=title, axis=seat, seat=seat,
+                    seat_wt_mode = "readonly" if plan["role"] in READONLY_SEAT_ROLES else "isolated"
+                    seat_drv = driver
+                    seat_model = ""
+                    if not explicit_driver:
+                        cand_drv, cand_mod = resolve_role_target(
+                            plan["role"],
+                            suspended=manager.suspended_keys(ws) if hasattr(manager, "suspended_keys") else None,
+                            available_drivers=avail_set,
+                        )
+                        if cand_drv in avail_set and _ready(manager, cand_drv):
+                            seat_drv = cand_drv
+                            seat_model = cand_mod or ""
+                    result = manager.spawn_agent(ws, driver=seat_drv, model=seat_model, problem=title, axis=seat, seat=seat,
                         role_label=plan["role"], task=plan["task"], track=plan["track"],
+                        worktree_mode=seat_wt_mode,
                         collab_mode=plan["collab"], _sprint=True, **({"base_sha": base} if base else {}))
                     if result.get("blocked"):
                         slot.update(state="blocked", reason=result.get("reason") or "driver suspended")
@@ -446,6 +497,7 @@ def start_sprint(manager, workspace: Path, *, driver: str = "", preview: bool = 
                 try:
                     result = manager.spawn_agent(ws, driver=driver, problem="", axis=seat, seat=seat,
                                                  role_label="knowledge", task=seat_plan.TASKS["knowledge"],
+                                                 worktree_mode="readonly",
                                                  track=track_name(seat), collab_mode="solo", _sprint=True)
                     if result.get("blocked"):
                         slot.update(state="blocked", reason=result.get("reason") or "driver suspended")
@@ -470,8 +522,8 @@ def start_sprint(manager, workspace: Path, *, driver: str = "", preview: bool = 
             "assignments": assignments, "stopped": stopped, "replaced": replaced}
 
 
-__all__ = ["DEVICE_HINT", "HANDOFF_DIRECTIVE", "MODES", "architect_seat", "expand_seats", "scout_seat",
-           "seat_plan", "seat_role", "sprint_seats", "start_sprint", "track_name"]
+__all__ = ["DEVICE_HINT", "HANDOFF_DIRECTIVE", "MODES", "architect_seat", "calibrator_seat", "expand_seats",
+           "scout_seat", "seat_plan", "seat_role", "sprint_seats", "start_sprint", "track_name"]
 
 
 def seat_role(seat: str) -> str:

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import importlib
+import inspect
 import json
 import os
 import queue
@@ -27,7 +28,15 @@ from ..drivers.brief import (
     resolve_problem_repo,
 )
 from ..drivers import availability
-from ..drivers.registry import VALID_DRIVERS, doctor_drivers, get_active_driver_kind, get_driver
+from ..drivers.registry import (
+    VALID_DRIVERS,
+    doctor_drivers,
+    get_active_driver_kind,
+    get_driver,
+    normalize_role_key,
+    resolve_role_target,
+    worker_model,
+)
 from ..guidance import monitor as guidance_monitor
 from ..ledger import auto as ledger_auto
 from ..ledger.checkpoint import CHECKPOINT_TAIL, STAGE_FALLBACK_CHARS, build as build_checkpoint, seed_budget  # noqa: F401
@@ -46,10 +55,18 @@ MAX_WAIT_SEC = 45.0
 DEFAULT_WAIT_SEC = 25.0
 STAGNATION_STREAK_THRESHOLD = 6
 STRATEGIC_KINDS = frozenset({"breakthrough", "stagnation", "escape_zero", "directive", "question", "error"})
+AUX_ROLES = frozenset({"scout", "bench_calibrator", "bench-author", "knowledge"})
+BENCH_CALIBRATOR_ROLES = frozenset({"bench_calibrator", "bench-author"})
+AUTH_BILLING_FAULT = re.compile(
+    r"insufficient balance|billing|payment required|\b402\b|\b401\b"
+    r"|unauthori[sz]ed|invalid api key", re.I)
+QUOTA_CAPACITY_FAULT = re.compile(
+    r"insufficient_quota|quota exceeded|individual quota reached|model capacity"
+    r"|rate limit|\b429\b|\b1308\b|5\s*小时的使用上限", re.I)
 PROVIDER_FAULT = re.compile(
     r"insufficient balance|insufficient_quota|quota exceeded|individual quota reached|model capacity"
     r"|billing|payment required|\b402\b|\b401\b"
-    r"|unauthori[sz]ed|invalid api key|rate limit|\b429\b", re.I)
+    r"|unauthori[sz]ed|invalid api key|rate limit|\b429\b|\b1308\b|5\s*小时的使用上限", re.I)
 SUSPENDED_ERROR = "suspended: provider fault"
 DAEMON_STOPPED = "Daemon stopped; send a follow-up to resume this seat."
 DEFAULT_CONTEXT_WINDOW = 200_000
@@ -301,7 +318,7 @@ class _WorkerRunner:
                 break
             prompt, self.squad_turn = item
             rec = self.store.get_agent(self.agent_id) or {}
-            self.squad_turn = self.squad_turn or rec.get("role_label") == "bench-author"
+            self.squad_turn = self.squad_turn or rec.get("role_label") in BENCH_CALIBRATOR_ROLES
             turn_n = int(rec.get("turn_count") or 0) + 1
             self.busy = True
             self.store.update_agent(self.agent_id, status="working", turn_count=turn_n, error="")
@@ -413,30 +430,95 @@ class AgentMeshManager:
         tmp.write_text(json.dumps(doc, ensure_ascii=False, indent=2), encoding="utf-8")
         os.replace(tmp, path)
 
-    def driver_suspended(self, ws: Path, driver: str) -> bool:
-        return str(driver or "").strip().lower() in self._read_suspensions(ws)
+    @staticmethod
+    def suspension_key(driver: str, model: str = "", reason: str = "") -> tuple[str, str]:
+        """Return ``(key, scoped_model)`` for a provider fault.
+
+        Auth/billing faults (401/402/invalid api key/insufficient balance) suspend the whole
+        ``driver``. Quota/capacity/rate-limit faults (429/quota/capacity/1308) suspend only
+        ``f"{driver}:{model}"`` when ``model`` is known so other models on the same driver keep
+        running.
+        """
+        drv = str(driver or "").strip().lower()
+        mod = str(model or "").strip()
+        if AUTH_BILLING_FAULT.search(str(reason or "")):
+            return drv, ""
+        if mod and (QUOTA_CAPACITY_FAULT.search(str(reason or "")) or not str(reason or "").strip()):
+            return f"{drv}:{mod}", mod
+        return drv, ""
+
+    def suspended_keys(self, ws: Path) -> set[str]:
+        return set(self._read_suspensions(ws).keys())
+
+    def is_target_suspended(self, ws: Path, driver: str, model: str = "") -> bool:
+        doc = self._read_suspensions(ws)
+        drv = str(driver or "").strip().lower()
+        mod = str(model or "").strip()
+        return drv in doc or (bool(mod) and f"{drv}:{mod}" in doc)
+
+    def driver_suspended(self, ws: Path, driver: str, model: str = "") -> bool:
+        """True when ``driver`` (or its requested/default model) is suspended."""
+        drv = str(driver or "").strip().lower()
+        mod = str(model or "").strip() or (worker_model(drv) or "")
+        return self.is_target_suspended(ws, drv, mod)
 
     def suspension_rows(self, ws: Path, workers: list[dict[str, Any]]) -> list[dict[str, Any]]:
         """Provider-fault suspensions with the workers they stopped, for the hot mesh."""
         rows = []
-        for drv, entry in sorted(self._read_suspensions(ws).items()):
+        for key, entry in sorted(self._read_suspensions(ws).items()):
             entry = entry if isinstance(entry, dict) else {}
-            rows.append({"driver": drv, "since": entry.get("since") or "", "reason": entry.get("reason") or "",
-                         "workers": [w["agent_id"] for w in workers if str(w.get("driver") or "").lower() == drv
-                                     and w.get("error") == SUSPENDED_ERROR][:12]})
+            drv = str(entry.get("driver") or (key.split(":", 1)[0] if ":" in key else key)).lower()
+            mod = str(entry.get("model") or (key.split(":", 1)[1] if ":" in key else ""))
+            matched = [
+                w["agent_id"] for w in workers
+                if str(w.get("driver") or "").lower() == drv
+                and (not mod or str(w.get("model") or "") == mod)
+                and w.get("error") == SUSPENDED_ERROR
+            ]
+            row: dict[str, Any] = {
+                "driver": drv,
+                "since": entry.get("since") or "",
+                "reason": entry.get("reason") or "",
+                "workers": matched[:12],
+            }
+            if mod:
+                row["model"] = mod
+            rows.append(row)
         return rows
 
-    def clear_driver_suspension(self, ws: Path, driver: str) -> bool:
-        drv = str(driver or "").strip().lower()
+    def clear_driver_suspension(self, ws: Path, driver: str, model: str = "") -> bool:
+        raw = str(driver or "").strip()
+        mod = str(model or "").strip()
+        if ":" in raw and not mod:
+            drv, mod = raw.split(":", 1)
+            drv = drv.strip().lower()
+            mod = mod.strip()
+        else:
+            drv = raw.lower()
         with self._suspend_lock:
             doc = self._read_suspensions(ws)
-            if drv not in doc:
+            removed = False
+            if mod:
+                scoped = f"{drv}:{mod}"
+                if scoped in doc:
+                    doc.pop(scoped, None)
+                    removed = True
+                if drv in doc:
+                    doc.pop(drv, None)
+                    removed = True
+            else:
+                if drv in doc:
+                    doc.pop(drv, None)
+                    removed = True
+                for k in [k for k in list(doc) if k.startswith(f"{drv}:")]:
+                    doc.pop(k, None)
+                    removed = True
+            if not removed:
                 return False
-            doc.pop(drv, None)
             self._write_suspensions(ws, doc)
         self._notify()
         try:
-            self.last_outage_resume = self.resume_after_outage(ws, drv)
+            self.last_outage_resume = self.resume_after_outage(ws, drv, model=mod)
         except Exception as exc:  # recovery must never turn a lifted suspension into an error
             self.last_outage_resume = {"resumed_seats": [], "orchestrator": "", "error": str(exc)[:200]}
         return True
@@ -447,7 +529,7 @@ class AgentMeshManager:
                    "not write a wrap-up. Read the pending worker questions first and answer each under the "
                    "platform rules.")
 
-    def resume_after_outage(self, ws: Path, driver: str) -> dict[str, Any]:
+    def resume_after_outage(self, ws: Path, driver: str, *, model: str = "") -> dict[str, Any]:
         """4.4.8: wake what a provider fault stopped once its suspension is lifted.
 
         Seats in ``error`` from the outage get a follow-up (stopped seats were stopped on purpose). The
@@ -455,12 +537,15 @@ class AgentMeshManager:
         """
         ws = Path(ws).expanduser().resolve()
         drv = str(driver or "").strip().lower()
+        mod = str(model or "").strip()
         store = self._store(ws)
         resumed = []
         for row in store.list_agents(limit=-1):
             err = str(row.get("error") or "")
             if (str(row.get("driver") or "").lower() != drv or row.get("status") != "error"
                     or not (err == SUSPENDED_ERROR or PROVIDER_FAULT.search(err))):
+                continue
+            if mod and str(row.get("model") or "") and str(row.get("model") or "") != mod:
                 continue
             try:
                 self.send_message(ws, row["agent_id"], self.OUTAGE_FOLLOWUP)
@@ -484,34 +569,86 @@ class AgentMeshManager:
 
     def _make_runner(self, ws: Path, agent_id: str, store: AgentBusStore, adapter: BaseWorkerAdapter,
                      *, resume: bool = False) -> _WorkerRunner:
-        runner = _WorkerRunner(agent_id, store, adapter, self._notify, resume=resume,
-                               on_fault=lambda drv, err: self.suspend_driver(ws, drv, err))
+        runner = _WorkerRunner(
+            agent_id, store, adapter, self._notify, resume=resume,
+            on_fault=lambda drv, err: self.suspend_target(ws, drv, str(getattr(adapter, "model", "") or ""), err),
+        )
         runner.on_turn_end = lambda: self._flush_peer(ws, agent_id)
         return runner
 
-    def suspend_driver(self, ws: Path, driver: str, reason: str) -> dict[str, Any]:
-        """Pause every dispatch to `driver` after a provider (balance/quota/auth) fault."""
+    def _build_adapter(
+        self,
+        ws: Path,
+        wt: Path,
+        driver: str,
+        agent_id: str,
+        log_path: Path,
+        *,
+        model: str | None = None,
+        worktree_mode: str = "isolated",
+        role_label: str = "worker",
+    ) -> BaseWorkerAdapter:
+        """Call ``self._adapter_factory`` with v5.1 kwargs when supported, else positional fallback."""
+        extra = {"model": model, "worktree_mode": worktree_mode, "role_label": role_label}
+        try:
+            sig = inspect.signature(self._adapter_factory)
+            params = sig.parameters
+            accepts_var_kw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
+            call_kw = extra if accepts_var_kw else {k: v for k, v in extra.items() if k in params}
+        except (TypeError, ValueError):
+            call_kw = {}
+        adapter = self._adapter_factory(ws, wt, driver, agent_id, log_path, **call_kw)
+        if model and not getattr(adapter, "model", None):
+            try:
+                adapter.model = model
+            except Exception:
+                pass
+        if not hasattr(adapter, "worktree_mode"):
+            try:
+                adapter.worktree_mode = worktree_mode
+            except Exception:
+                pass
+        if not hasattr(adapter, "role_label"):
+            try:
+                adapter.role_label = role_label
+            except Exception:
+                pass
+        return adapter
+
+    def suspend_target(self, ws: Path, driver: str, model: str = "", reason: str = "") -> dict[str, Any]:
+        """Pause dispatch to ``driver`` (auth/billing) or ``driver:model`` (quota/capacity) after a fault."""
         ws = Path(ws).expanduser().resolve()
         drv = str(driver or "").strip().lower()
+        key, scoped_model = self.suspension_key(drv, model, reason)
         text = " ".join(str(reason or "").split())[:300]
         with self._suspend_lock:
             doc = self._read_suspensions(ws)
-            entry = doc.get(drv)
+            entry = doc.get(key)
             fresh = not isinstance(entry, dict)
             if fresh:
-                entry = {"since": _cfg.utc_now().strftime("%Y-%m-%dT%H:%M:%SZ"), "reason": text}
-                doc[drv] = entry
+                entry = {
+                    "since": _cfg.utc_now().strftime("%Y-%m-%dT%H:%M:%SZ"),
+                    "reason": text,
+                    "driver": drv,
+                    "model": scoped_model,
+                }
+                doc[key] = entry
                 self._write_suspensions(ws, doc)
         store = self._store(ws)
+        target_label = f"{drv}:{scoped_model}" if scoped_model else drv
         if fresh:
             store.append_message(
                 "platform", "worker_to_orch", "error",
-                f"驱动 {drv} 因供应商故障暂停：{entry['reason']}。恢复后用 parhelion_sprint_start 或 parhelion_agent_spawn 重新派发。",
-                priority="strategic", event_key=f"suspend:{drv}:{str(entry['since'])[:13]}")
+                f"驱动 {target_label} 因供应商故障暂停：{entry['reason']}。恢复后用 parhelion_sprint_start 或 parhelion_agent_spawn 重新派发。",
+                priority="strategic", event_key=f"suspend:{key}:{str(entry['since'])[:13]}")
         with self._lock:
-            runners = [r for r in self._runners.values()
-                       if r.store is store and str(r.adapter.driver_kind).lower() == drv
-                       and r._thread is not threading.current_thread()]
+            runners = [
+                r for r in self._runners.values()
+                if r.store is store
+                and str(r.adapter.driver_kind).lower() == drv
+                and (not scoped_model or str(getattr(r.adapter, "model", "") or "") == scoped_model)
+                and r._thread is not threading.current_thread()
+            ]
         stopped = []
         for runner in runners:
             rec = store.get_agent(runner.agent_id) or {}
@@ -524,7 +661,12 @@ class AgentMeshManager:
             store.update_agent(runner.agent_id, status="error", error=SUSPENDED_ERROR, last_tool="")
             stopped.append(runner.agent_id)
         self._notify()
-        return {"ok": True, "driver": drv, "since": entry["since"], "stopped": stopped, "new": fresh}
+        return {"ok": True, "key": key, "driver": drv, "model": scoped_model,
+                "since": entry["since"], "stopped": stopped, "new": fresh}
+
+    def suspend_driver(self, ws: Path, driver: str, reason: str, *, model: str = "") -> dict[str, Any]:
+        """Pause dispatch to ``driver`` (or ``driver:model`` for quota faults) after a provider fault."""
+        return self.suspend_target(ws, driver, model=model, reason=reason)
 
     def _note_boundary(self, agent_id: Any, kind: str) -> None:
         """Tell a running worker's runner that a compaction boundary just happened (4.2 C #7)."""
@@ -576,7 +718,7 @@ class AgentMeshManager:
             return
         store = self._store(ws)
         authors = {a["problem"]: a["agent_id"] for a in reversed(store.list_agents(include_stopped=False, limit=-1))
-                   if a["role_label"] == "bench-author"}
+                   if a["role_label"] in BENCH_CALIBRATOR_ROLES}
         version = ledger.stat().st_mtime_ns, ledger.stat().st_size, tuple(sorted(authors.items()))
         if self._feedback_versions.get(ws) == version:
             return
@@ -642,13 +784,60 @@ class AgentMeshManager:
                 self._notify()
         self._feedback_versions[ws] = version
 
+    def _aux_idle_ttl_minutes(self, role_label: str, cfg: dict[str, Any] | None = None) -> float:
+        doc = cfg if cfg is not None else _cfg.ConfigRepository.load()
+        guidance = doc.get("guidance") if isinstance(doc.get("guidance"), dict) else {}
+        norm = normalize_role_key(role_label)
+        if norm == "scout":
+            section = guidance.get("scout") if isinstance(guidance.get("scout"), dict) else {}
+            return float(section.get("idle_ttl_minutes", 20))
+        if norm == "bench_calibrator":
+            section = guidance.get("calibrator") if isinstance(guidance.get("calibrator"), dict) else {}
+            return float(section.get("idle_ttl_minutes", 30))
+        if norm == "knowledge":
+            section = guidance.get("kb_harvester") if isinstance(guidance.get("kb_harvester"), dict) else {}
+            return float(section.get("idle_ttl_minutes", 25))
+        return 0.0
+
+    def reap_idle_aux_workers(self, ws: Path, *, now_epoch: float | None = None,
+                              cfg: dict[str, Any] | None = None) -> list[str]:
+        """Gracefully stop auxiliary seats (scout/bench_calibrator/knowledge) idle past their TTL."""
+        ws = Path(ws).expanduser().resolve()
+        now = float(now_epoch) if now_epoch is not None else time.time()
+        loaded = cfg if cfg is not None else _cfg.ConfigRepository.load()
+        store = self._store(ws)
+        reaped: list[str] = []
+        for rec in store.list_agents(include_stopped=False, limit=-1):
+            role = str(rec.get("role_label") or "").strip().lower()
+            if role not in AUX_ROLES or rec.get("status") != "idle":
+                continue
+            ttl_min = self._aux_idle_ttl_minutes(role, loaded)
+            if ttl_min <= 0:
+                continue
+            last_active = float(rec.get("last_active_epoch") or now)
+            if (now - last_active) >= ttl_min * 60.0:
+                try:
+                    self.stop_agent(ws, rec["agent_id"])
+                    reaped.append(rec["agent_id"])
+                except Exception:
+                    pass
+        return reaped
+
     def guide_stuck_seats(self, ws: Path, *, force: bool = False) -> dict[str, Any]:
         """4.4 P30-P32: classify live seats, refresh their dossiers, issue and deliver guide cards.
 
         Throttled to ``guidance.tick_sec`` inside ``guidance.monitor.tick``; it never raises.
         """
-        result = guidance_monitor.tick(self, Path(ws).expanduser().resolve(), force=force)
-        if result.get("seats"):
+        root = Path(ws).expanduser().resolve()
+        result = guidance_monitor.tick(self, root, force=force)
+        if not result.get("skipped"):
+            try:
+                reaped = self.reap_idle_aux_workers(root)
+                if reaped:
+                    result["reaped_aux"] = reaped
+            except Exception:
+                pass
+        if result.get("seats") or result.get("reaped_aux"):
             self._notify()
         return result
 
@@ -906,7 +1095,8 @@ class AgentMeshManager:
         self,
         workspace: Path,
         *,
-        driver: str,
+        driver: str = "",
+        model: str = "",
         task: str,
         role_label: str = "worker",
         problem: str = "",
@@ -920,14 +1110,36 @@ class AgentMeshManager:
         _sprint: bool = False,
     ) -> dict[str, Any]:
         ws = workspace.expanduser().resolve()
-        drv_kind = str(driver or "").strip().lower()
+        safe_role = re.sub(r"[^A-Za-z0-9._-]+", "-", (role_label or "worker").strip()).strip("-")[:20] or "worker"
+        raw_driver = str(driver or "").strip().lower()
+        raw_model = str(model or "").strip()
+        if raw_driver and raw_driver not in VALID_DRIVERS:
+            raise ValueError(f"Unknown driver '{driver}'. Supported: {', '.join(VALID_DRIVERS)}")
+
+        resolved_drv, resolved_model = resolve_role_target(
+            safe_role,
+            explicit_driver=raw_driver,
+            explicit_model=raw_model,
+            suspended=self.suspended_keys(ws),
+            available_drivers=set(availability.available()),
+        )
+        drv_kind = raw_driver or resolved_drv
         if drv_kind not in VALID_DRIVERS:
             raise ValueError(f"Unknown driver '{driver}'. Supported: {', '.join(VALID_DRIVERS)}")
         active = get_active_driver_kind()
-        if drv_kind == active and not _sprint:
+        orch_model = worker_model(active) or ""
+        is_aux_role = safe_role in AUX_ROLES
+        heterogeneous_aux = (
+            is_aux_role
+            and bool(resolved_model)
+            and bool(orch_model)
+            and resolved_model.strip().lower() != orch_model.strip().lower()
+        )
+        if drv_kind == active and not _sprint and not heterogeneous_aux:
             raise ValueError(
                 f"Self-dispatch blocked: '{drv_kind}' is the primary orchestrator. "
-                "Manage homogeneous subagents natively; use Parhelion MCP only for OTHER Harnesses."
+                "Manage homogeneous subagents natively; use Parhelion MCP only for OTHER Harnesses "
+                "(or a distinct cheap model for scout/bench_calibrator/knowledge)."
             )
         if drv_kind != CLAUDE_DRIVER and availability.refusal(drv_kind):
             raise ValueError(availability.refusal(drv_kind))  # 4.4 P34: only the user-ticked Harnesses
@@ -940,20 +1152,34 @@ class AgentMeshManager:
         if not str(task or "").strip():
             raise ValueError("task prompt must be non-empty")
 
-        if self.driver_suspended(ws, drv_kind):
+        if self.is_target_suspended(ws, drv_kind, resolved_model or ""):
             if _sprint:
                 return {"ok": False, "blocked": True, "reason": "driver suspended"}
             # An explicit admin spawn confirms the provider has recovered.
-            self.clear_driver_suspension(ws, drv_kind)
+            self.clear_driver_suspension(ws, drv_kind, resolved_model or "")
 
         store = self._store(ws)
+        live_agents = store.list_agents(include_stopped=False, limit=-1)
         if self.max_workers is not None:
-            live_count = len(store.list_agents(include_stopped=False, limit=-1))
+            live_count = len(live_agents)
             if live_count >= self.max_workers:
                 raise RuntimeError(f"External worker limit reached ({live_count}/{self.max_workers}); stop an idle worker first.")
+        if is_aux_role:
+            cfg = _cfg.ConfigRepository.load()
+            agents_cfg = cfg.get("agents") if isinstance(cfg.get("agents"), dict) else {}
+            raw_cap = agents_cfg.get("max_aux_workers", 4)
+            try:
+                max_aux = int(raw_cap) if raw_cap is not None else 4
+            except (TypeError, ValueError):
+                max_aux = 4
+            if max_aux > 0:
+                live_aux = sum(1 for a in live_agents if str(a.get("role_label") or "").lower() in AUX_ROLES)
+                if live_aux >= max_aux:
+                    raise RuntimeError(
+                        f"Auxiliary worker limit reached ({live_aux}/{max_aux}); stop an idle aux worker first."
+                    )
 
         agent_id = f"{drv_kind[:3]}-{uuid.uuid4().hex[:6]}"
-        safe_role = re.sub(r"[^A-Za-z0-9._-]+", "-", (role_label or "worker").strip()).strip("-")[:20] or "worker"
         mode = worktree_mode if worktree_mode in ("isolated", "readonly", "shared") else "isolated"
         c_mode = collab_mode if collab_mode in ("orthogonal", "pipeline", "solo") else "solo"
         clean_axis = str(axis or "").strip()[:28]
@@ -981,7 +1207,7 @@ class AgentMeshManager:
             # 1.5 KB cap, instead of the generic worker brief.
             worker_prompt = compose_seat_contract(ws, safe_role, problem=prob_title, worktree=wt, branch=branch,
                                                   goal=task.strip())
-        elif safe_role == "bench-author" and prob_title:
+        elif safe_role in BENCH_CALIBRATOR_ROLES and prob_title:
             worker_prompt = compose_bench_author_brief(ws, prob_title) + "\n\n" + task.strip()
         elif prob_title:
             try:
@@ -996,6 +1222,7 @@ class AgentMeshManager:
         rec = store.create_agent({
             "agent_id": agent_id,
             "driver": drv_kind,
+            "model": resolved_model or "",
             "role_label": safe_role,
             "problem": prob_title or ws.name,
             "collab_mode": c_mode,
@@ -1013,7 +1240,10 @@ class AgentMeshManager:
         log_path = resolve_session_logs_dir() / f"mesh-{agent_id}.jsonl"
         try:
             with self._lock:
-                adapter = self._adapter_factory(ws, wt, drv_kind, agent_id, log_path)
+                adapter = self._build_adapter(
+                    ws, wt, drv_kind, agent_id, log_path,
+                    model=resolved_model, worktree_mode=mode, role_label=safe_role,
+                )
                 runner = self._make_runner(ws, agent_id, store, adapter)
                 self._runners[agent_id] = runner
         except Exception as exc:
@@ -1049,7 +1279,7 @@ class AgentMeshManager:
         """
         store = self._store(ws)
         agent_id = rec["agent_id"]
-        if self.driver_suspended(ws, rec.get("driver") or ""):
+        if self.is_target_suspended(ws, rec.get("driver") or "", rec.get("model") or ""):
             return {"ok": False, "reason": "driver suspended"}
         with self._lock:
             old = self._runners.get(agent_id)
@@ -1066,7 +1296,12 @@ class AgentMeshManager:
                 if not spawn_runner:
                     return {"ok": False, "reason": "worker runtime not attached"}
                 log_path = resolve_session_logs_dir() / f"mesh-{agent_id}.jsonl"
-                adapter = self._adapter_factory(ws, Path(rec["worktree"] or ws), rec["driver"], agent_id, log_path)
+                adapter = self._build_adapter(
+                    ws, Path(rec["worktree"] or ws), rec["driver"], agent_id, log_path,
+                    model=str(rec.get("model") or "") or None,
+                    worktree_mode=str(rec.get("worktree_mode") or "isolated"),
+                    role_label=str(rec.get("role_label") or "worker"),
+                )
                 adapter.native_session_id = str(rec.get("native_session_id") or "")
                 adapter.resume_brief = lambda ws=ws, rec=dict(rec): self._resume_brief(ws, rec)
                 runner = self._make_runner(ws, agent_id, store, adapter, resume=True)
@@ -1088,7 +1323,7 @@ class AgentMeshManager:
         branch = str(rec.get("branch") or "")
         if role in SEAT_CONTRACTS:
             brief = compose_seat_contract(ws, role, problem=problem, worktree=wt, branch=branch, goal=task)
-        elif role == "bench-author":
+        elif role in BENCH_CALIBRATOR_ROLES:
             brief = compose_bench_author_brief(ws, problem) + "\n\n" + task
         else:
             brief = compose_session_brief(ws, problem, goal=task, worktree=wt, branch=branch, role=role,
@@ -1374,7 +1609,7 @@ class AgentMeshManager:
         _, sha7 = _git_branch_and_sha(Path(rec["worktree"])) if rec.get("worktree") else ("", "")
         if norm_kind == "question":
             store.update_agent(agent_id, status="waiting_input")
-        local = rec["role_label"] == "bench-author" or bool(runner and runner.squad_turn)
+        local = rec["role_label"] in BENCH_CALIBRATOR_ROLES or bool(runner and runner.squad_turn)
         problem = str(rec.get("problem") or "")
         body, attachment, ledger_id = summary.strip(), "", ""
         if norm_kind == "result" and body:
@@ -1571,6 +1806,7 @@ class AgentMeshManager:
             row = {
                 "agent_id": w["agent_id"],
                 "driver": drv,
+                "model": str(w.get("model") or ""),
                 "gui_app_path": str(w_diag.get("gui_app_path") or ""),
                 "native_session_id": str(w.get("native_session_id") or ""),
                 "deep_link": w_dl,

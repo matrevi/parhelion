@@ -153,7 +153,13 @@ DEFAULT_CONFIG: dict[str, Any] = {
     # 4.3 P26: replace a stagnant seat automatically after the six-attempt stagnation event. Off by
     # default (00-PLAN D4): the platform prepares the handover and the orchestrator calls
     # `parhelion_sprint_start(replace=[...])`; turning this on lets the platform run that call itself.
-    "agents": {"auto_replace_on_stagnation": False},
+    # 5.1: max_aux_workers caps concurrent auxiliary seats (scout/bench_calibrator/knowledge);
+    # role_models maps role -> {driver, model, fallback:[{driver, model}, ...]}.
+    "agents": {
+        "auto_replace_on_stagnation": False,
+        "max_aux_workers": 4,
+        "role_models": {},
+    },
     # 4.2 G worker start-up pack. ``tokens`` caps the whole pack (~6K tokens by default) and
     # ``repo_map`` stays off until a replay shows the generated map pays for itself (research R11).
     "startup_pack": {"tokens": 6000, "repo_map": False},
@@ -171,8 +177,21 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "card_max_bytes": 800,
         # 4.4 P34 doc scout: requested from the orchestrator, which picks a ticked Harness
         # (agents.available_drivers); docs_dir is the local docs mirror the scout reads first.
-        "scout": {"enabled": True, "after_minutes": 30, "min_interval_minutes": 60, "auto_spawn": False,
-                  "docs_dir": "", "driver": ""},
+        "scout": {
+            "enabled": True, "after_minutes": 30, "min_interval_minutes": 60, "auto_spawn": False,
+            "max_per_problem_per_day": 4, "idle_ttl_minutes": 20, "docs_dir": "", "driver": "",
+        },
+        # 5.1 auxiliary bench calibrator loop (opt-in auto_spawn=False by default).
+        "calibrator": {
+            "enabled": True, "auto_spawn": False, "trigger_on_escape_lock": True,
+            "trigger_residual_pts": 3.0, "trigger_min_unpaired": 1,
+            "min_interval_minutes": 45, "max_variants_per_receipt": 4, "idle_ttl_minutes": 30,
+        },
+        # 5.1 auxiliary KB harvester loop (quarantined unverified drafts by default).
+        "kb_harvester": {
+            "enabled": True, "auto_spawn": False, "min_breakthrough_delta": 5.0,
+            "min_interval_minutes": 60, "force_unverified": True, "idle_ttl_minutes": 25,
+        },
     },
 }
 

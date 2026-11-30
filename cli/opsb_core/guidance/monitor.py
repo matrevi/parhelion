@@ -17,7 +17,7 @@ from typing import Any
 
 from . import cards, dossier, gap as _gap, scout as _scout, settings, stuck
 
-NON_IMPLEMENTER = frozenset({"bench-author", "recon", "knowledge", "scout"})
+NON_IMPLEMENTER = frozenset({"bench-author", "bench_calibrator", "recon", "knowledge", "scout"})
 KB_TTL_SEC = 300.0
 _LAST: dict[str, float] = {}
 _FINGERPRINTS: dict[tuple[str, str], tuple[Any, ...]] = {}

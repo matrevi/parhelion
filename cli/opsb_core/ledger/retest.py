@@ -112,6 +112,14 @@ def intercept(workspace: Path | str, problem: str, sha: str, level: str, *, case
     ws = Path(workspace).expanduser()
     if force_rerun and str(reason or "").strip():
         return None  # a written reason is the documented way to measure again
+    if str(level or "").strip().lower() == "final":
+        try:
+            import importlib
+            _cfg.ensure_scheduler_path()
+            if importlib.import_module("scheduler.wa_repro").needs_repro_run(ws, problem, sha):
+                return None  # pending escape-lock reproduction needs fresh formal final runs (incl. cold run)
+        except Exception:
+            pass
     record = existing_run(ws, problem, sha, level, cases, suite_version(ws, problem))
     if record is None:
         return None

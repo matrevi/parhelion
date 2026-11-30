@@ -24,6 +24,7 @@ CREATE TABLE IF NOT EXISTS agents (
     agent_id TEXT PRIMARY KEY,
     workspace TEXT NOT NULL,
     driver TEXT NOT NULL,
+    model TEXT NOT NULL DEFAULT '',
     role_label TEXT NOT NULL DEFAULT 'worker',
     problem TEXT NOT NULL DEFAULT '',
     collab_mode TEXT NOT NULL DEFAULT 'solo',
@@ -114,6 +115,7 @@ class AgentBusStore:
                 # Idempotent column migration for existing agent_bus.db
                 a_cols = {r[1] for r in conn.execute("PRAGMA table_info(agents)").fetchall()}
                 for col, ddl in (
+                    ("model", "TEXT NOT NULL DEFAULT ''"),
                     ("collab_mode", "TEXT NOT NULL DEFAULT 'solo'"),
                     ("axis", "TEXT NOT NULL DEFAULT ''"),
                     ("seat", "TEXT NOT NULL DEFAULT ''"),
@@ -144,6 +146,7 @@ class AgentBusStore:
             "agent_id": str(record["agent_id"]),
             "workspace": str(self.workspace),
             "driver": str(record["driver"]).lower(),
+            "model": str(record.get("model") or "")[:200],
             "role_label": str(record.get("role_label") or "worker")[:24],
             "problem": str(record.get("problem") or ""),
             "collab_mode": str(record.get("collab_mode") or "solo"),
@@ -193,7 +196,7 @@ class AgentBusStore:
         if not fields:
             return self.get_agent(agent_id)
         allowed = {
-            "role_label", "problem", "collab_mode", "axis", "seat", "worktree", "branch", "native_session_id", "status",
+            "model", "role_label", "problem", "collab_mode", "axis", "seat", "worktree", "branch", "native_session_id", "status",
             "pid", "pgid", "turn_count", "no_gain_streak", "unread_for_orch", "last_tool", "last_summary",
             "last_commit_sha", "error", "last_active_epoch", "last_msg_epoch", "last_msg_dir", "context_percent",
             "boundary_flags",

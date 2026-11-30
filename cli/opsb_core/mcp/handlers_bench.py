@@ -410,8 +410,53 @@ def _test_commit(workspace: Path, problem: str, revision: str, agent_id: str | N
     with TemporaryDirectory(prefix="parhelion-seat-delivery-") as tmp:
         archive = Path(tmp) / "candidate.bundle"
         archive.write_bytes(data)
-        publish_candidate(repo, archive, branch=branch, base_sha=base_sha, candidate_sha=revision, editable=editable)
+        publish_candidate(
+            repo, archive, branch=branch, base_sha=base_sha, candidate_sha=revision,
+            editable=editable, assigned_branch=str(row.get("branch") or ""),
+        )
     return title, revision
+
+
+def tool_parhelion_suite_propose(args: dict[str, Any], workspace: Path) -> dict[str, Any]:
+    """Append-only gated calibration variant proposal (v5.1 ``bench_calibrator`` / ``orchestrator``)."""
+    problem = str(args.get("problem") or "").strip()
+    if not problem:
+        raise ValueError("'problem' is required for parhelion_suite_propose")
+    variants = args.get("variants")
+    rationale = str(args.get("rationale") or "").strip()
+    receipt_id = str(args.get("receipt_id") or "").strip()
+
+    from ..drivers.brief import resolve_problem_repo
+    title, repo, _ = resolve_problem_repo(workspace, problem)
+
+    if args.get("_worker_request"):
+        agent_id = str(args.get("_caller_agent_id") or "").strip()
+        if agent_id:
+            from ..agents.bus_store import AgentBusStore
+            rec = AgentBusStore(workspace).get_agent(agent_id) or {}
+            owned = str(rec.get("problem") or "").strip()
+            if owned and owned.lower() != title.lower():
+                raise PermissionError(
+                    f"bench_calibrator seat {agent_id} is bound to {owned}; cannot propose variants for {title}"
+                )
+
+    cfg = load_parhelion_config()
+    cal_cfg = ((cfg.get("guidance") or {}).get("calibrator") or {}) if isinstance(cfg.get("guidance"), dict) else {}
+    max_per_call = int(cal_cfg.get("max_variants_per_receipt", 4) or 4)
+
+    _cfg.ensure_scheduler_path()
+    from scheduler import suite as suites
+
+    return suites.propose_variants(
+        workspace,
+        title,
+        variants,
+        rationale=rationale,
+        receipt_id=receipt_id,
+        repo=repo if repo.is_dir() else None,
+        max_per_call=max_per_call,
+        origin="bench-calibrator",
+    )
 
 
 def tool_parhelion_test(args: dict[str, Any], workspace: Path) -> dict[str, Any]:

@@ -234,6 +234,7 @@ struct AgentWorkerHot: Codable, Identifiable, Hashable {
     var id: String { agentId }
     let agentId: String
     let driver: String
+    let model: String?
     let guiAppPath: String
     let nativeSessionId: String
     let deepLink: String
@@ -271,7 +272,7 @@ struct AgentWorkerHot: Codable, Identifiable, Hashable {
     var isStagnated: Bool { noGainStreak >= 6 && isActive }
 
     enum CodingKeys: String, CodingKey {
-        case driver, status, problem, axis, worktree, branch, error
+        case driver, model, status, problem, axis, worktree, branch, error
         case agentId = "agent_id"
         case guiAppPath = "gui_app_path"
         case nativeSessionId = "native_session_id"
@@ -299,6 +300,8 @@ struct AgentWorkerHot: Codable, Identifiable, Hashable {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         agentId = try c.decode(String.self, forKey: .agentId)
         driver = try c.decodeIfPresent(String.self, forKey: .driver) ?? ""
+        let rawModel = try c.decodeIfPresent(String.self, forKey: .model)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        model = (rawModel?.isEmpty == false) ? rawModel : nil
         guiAppPath = try c.decodeIfPresent(String.self, forKey: .guiAppPath) ?? ""
         nativeSessionId = try c.decodeIfPresent(String.self, forKey: .nativeSessionId) ?? ""
         deepLink = try c.decodeIfPresent(String.self, forKey: .deepLink) ?? ""

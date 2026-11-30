@@ -14,6 +14,8 @@ import json
 import math
 import os
 import re
+import subprocess
+import sys
 from pathlib import Path
 
 from .parhelion_paths import atomic_write_json, workspace_bench_specs_dir
@@ -40,6 +42,15 @@ FAST_CASE_REPEATS = 7
 RANGES = {"warmup": (0, 10), "repeats": (1, 50), "case_timeout": (1, 600)}
 CORRECTNESS_ONLY_ORIGINS = frozenset({"wa-repro", "hidden-final", "hidden_final"})
 CORRECTNESS_ONLY_PREFIXES = ("local/wa-", "local/hf-")
+MAX_PROPOSE_PER_CALL = 4
+MAX_LOCAL_VARIANTS = 20
+_FORBIDDEN_VARIANT_SUITE_KEYS = frozenset({
+    "weights", "repeats", "warmup", "strict_fp32", "case_timeout",
+    "reuse_session", "timed", "buckets", "timing_scope",
+})
+_RESIDUAL_JUSTIFICATION_RE = re.compile(
+    r"residual|unexplained|eps|gap|calibrat|mae|spearman|[+-]?\d+(?:\.\d+)?\s*(?:pts|pt|%)", re.I,
+)
 
 
 def is_worker() -> bool:
@@ -403,6 +414,215 @@ def add_variants(ws, title, variants, repo=None, rev="HEAD") -> dict:
 
         catalog(repo, committed(repo, rev), to_profile(trial))
     return write_suite(ws, title, trial)
+
+
+_ORACLE_CHECK_SCRIPT = r"""
+import importlib.util, json, math, os, sys
+from pathlib import Path
+
+repo = Path(sys.argv[1])
+variants = json.loads(sys.argv[2])
+ref_path = repo / "reference.py"
+if not ref_path.is_file():
+    print(json.dumps({"checked": False, "reason": "no reference.py"}))
+    sys.exit(0)
+
+sys.path.insert(0, str(repo))
+spec = importlib.util.spec_from_file_location("_parhelion_ref_check", str(ref_path))
+if spec is None or spec.loader is None:
+    print(json.dumps({"checked": False, "reason": "unimportable reference.py"}))
+    sys.exit(0)
+try:
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+except (ImportError, ModuleNotFoundError) as exc:
+    print(json.dumps({"checked": False, "reason": f"skipped import ({exc})"}))
+    sys.exit(0)
+
+cases_raw = getattr(mod, "CASES", None)
+by_id = {}
+if isinstance(cases_raw, (list, tuple)):
+    for idx, c in enumerate(cases_raw):
+        if isinstance(c, dict):
+            cid = str(c.get("id") if c.get("id") is not None else f"{idx + 1:02d}")
+            by_id[cid] = c
+elif isinstance(cases_raw, dict):
+    for k, c in cases_raw.items():
+        if isinstance(c, dict):
+            by_id[str(k)] = c
+
+def _is_finite_obj(obj):
+    if obj is None or isinstance(obj, (bool, str, bytes)):
+        return True
+    if isinstance(obj, (int, float)):
+        return math.isfinite(float(obj))
+    if isinstance(obj, (list, tuple)):
+        return all(_is_finite_obj(x) for x in obj)
+    if isinstance(obj, dict):
+        return all(_is_finite_obj(v) for v in obj.values())
+    # numpy / torch tensor duck typing
+    try:
+        import numpy as np
+        if isinstance(obj, np.ndarray):
+            return bool(np.all(np.isfinite(obj))) if np.issubdtype(obj.dtype, np.floating) else True
+    except Exception:
+        pass
+    try:
+        if hasattr(obj, "isfinite") and callable(obj.isfinite):
+            return bool(obj.isfinite().all().item())
+    except Exception:
+        pass
+    return True
+
+make_fn = getattr(mod, "make_inputs", None) or getattr(mod, "generate_inputs", None)
+ref_fn = getattr(mod, "reference", None) or getattr(mod, "ref_impl", None)
+
+checked = 0
+for v in variants:
+    base_id = str(v.get("base") or "")
+    if by_id and base_id not in by_id:
+        raise ValueError(f"Variant {v['id']} base {base_id!r} not found in reference.py CASES")
+    base_case = by_id.get(base_id) or {}
+    base_params = dict(base_case.get("params") or {}) if isinstance(base_case.get("params"), dict) else {}
+    merged = {**base_params, **(v.get("params") or {})}
+    if base_params:
+        unknown = set(v.get("params") or {}) - set(base_params)
+        if unknown:
+            raise ValueError(f"Variant {v['id']} has unknown param key(s) for base {base_id}: {sorted(unknown)}")
+    if callable(make_fn):
+        seed = v.get("seed", base_case.get("seed", 0))
+        try:
+            inputs = make_fn(merged, seed)
+        except TypeError:
+            inputs = make_fn(merged)
+        if not _is_finite_obj(inputs):
+            raise ValueError(f"Variant {v['id']} produced non-finite inputs")
+        if callable(ref_fn):
+            out = ref_fn(*inputs) if isinstance(inputs, tuple) else ref_fn(inputs)
+            if not _is_finite_obj(out):
+                raise ValueError(f"Variant {v['id']} reference output is non-finite")
+        checked += 1
+
+print(json.dumps({"checked": True, "variants_verified": checked, "cases_known": len(by_id)}))
+"""
+
+
+def _oracle_sanity_check(repo: Path, variants: list[dict], *, timeout_sec: float = 10.0) -> dict:
+    """CPU-only bounded reference.py sanity check before committing proposed local/* variants."""
+    ref = Path(repo) / "reference.py"
+    if not ref.is_file():
+        return {"checked": False, "reason": "no reference.py"}
+    env = {
+        **os.environ,
+        "OMP_NUM_THREADS": "1",
+        "OPENBLAS_NUM_THREADS": "1",
+        "MKL_NUM_THREADS": "1",
+        "CUDA_VISIBLE_DEVICES": "",
+        "ASCEND_RT_VISIBLE_DEVICES": "",
+    }
+    try:
+        proc = subprocess.run(
+            [sys.executable, "-c", _ORACLE_CHECK_SCRIPT, str(Path(repo).resolve()), json.dumps(variants)],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=max(1.0, min(10.0, float(timeout_sec))),
+            env=env,
+        )
+    except subprocess.TimeoutExpired:
+        raise ValueError(f"Oracle sanity check timed out after {timeout_sec:g}s (likely OOM or oversized shape)") from None
+    if proc.returncode != 0:
+        detail = (proc.stderr or proc.stdout or "").strip().splitlines()
+        msg = detail[-1] if detail else f"exit code {proc.returncode}"
+        raise ValueError(f"Oracle sanity check rejected variant: {msg}")
+    try:
+        return json.loads((proc.stdout or "").strip().splitlines()[-1])
+    except Exception:
+        return {"checked": True}
+
+
+def propose_variants(
+    ws,
+    title: str,
+    variants: list[dict],
+    *,
+    rationale: str = "",
+    receipt_id: str = "",
+    repo: Path | None = None,
+    rev: str = "HEAD",
+    max_per_call: int = MAX_PROPOSE_PER_CALL,
+    max_total_local: int = MAX_LOCAL_VARIANTS,
+    origin: str = "bench-calibrator",
+    oracle_timeout_sec: float = 10.0,
+) -> dict:
+    """Append-only gated calibration variant proposal (v5.1 ``parhelion_suite_propose``).
+
+    Enforces ``local/*`` IDs, immutable suite settings, per-call (<=4) and per-problem (<=20) caps,
+    ``origin="bench-calibrator"`` provenance, default ``perf=False``, ``normalize_variant()``
+    validation, catalog check, and CPU-only ``reference.py`` oracle sanity check.
+    """
+    rationale_s = str(rationale or "").strip()
+    if not rationale_s:
+        raise ValueError("rationale must be non-empty")
+    if not isinstance(variants, list) or not variants:
+        raise ValueError("variants must be a non-empty list of local/* variant objects")
+    cap_call = max(1, min(MAX_PROPOSE_PER_CALL, int(max_per_call)))
+    if len(variants) > cap_call:
+        raise ValueError(f"At most {cap_call} variants may be proposed per call (got {len(variants)})")
+
+    current_suite = load_suite(ws, title)
+    existing_local = [v for v in current_suite["variants"] if str(v.get("id") or "").startswith("local/")]
+    cap_total = max(1, int(max_total_local))
+    if len(existing_local) + len(variants) > cap_total:
+        raise ValueError(
+            f"Per-problem local/* variant cap exceeded ({len(existing_local)} existing + {len(variants)} proposed > {cap_total})"
+        )
+
+    prepared: list[dict] = []
+    for idx, raw in enumerate(variants):
+        if not isinstance(raw, dict):
+            raise ValueError(f"variants[{idx}] must be an object")
+        forbidden = set(raw) & _FORBIDDEN_VARIANT_SUITE_KEYS
+        if forbidden:
+            raise ValueError(f"Append-only gate rejected suite mutation field(s): {sorted(forbidden)}")
+        vid = raw.get("id")
+        if not isinstance(vid, str) or not vid.startswith("local/"):
+            raise ValueError(f"variants[{idx}].id must start with 'local/' (got {vid!r})")
+        item = dict(raw)
+        item["origin"] = origin
+        if str(receipt_id or "").strip():
+            item["receipt"] = str(receipt_id).strip()
+        if "perf" not in item:
+            item["perf"] = False
+        elif item["perf"] is True and not _RESIDUAL_JUSTIFICATION_RE.search(rationale_s):
+            raise ValueError(
+                f"variants[{idx}] sets perf=true without unexplained residual justification in rationale"
+            )
+        prepared.append(normalize_variant(item, len(current_suite["variants"]) + idx))
+
+    trial = extend(current_suite, prepared)
+    oracle_info: dict = {"checked": False, "reason": "no repo"}
+    if repo is not None and Path(repo).is_dir():
+        repo_path = Path(repo)
+        if (repo_path / ".git").exists() and (repo_path / "sample.py").is_file() and (repo_path / "main.asc").is_file():
+            from .case_bench import catalog, committed, has_reference
+            if has_reference(repo_path, rev):
+                catalog(repo_path, committed(repo_path, rev), to_profile(trial))
+        oracle_info = _oracle_sanity_check(repo_path, prepared, timeout_sec=oracle_timeout_sec)
+
+    written = write_suite(ws, title, trial)
+    return {
+        "ok": True,
+        "title": title,
+        "added": [v["id"] for v in prepared],
+        "count": len(prepared),
+        "total_local": len(existing_local) + len(prepared),
+        "suite_version": written["suite_version"],
+        "origin": origin,
+        "receipt_id": str(receipt_id or "").strip() or None,
+        "rationale": rationale_s,
+        "oracle_check": oracle_info,
+    }
 
 
 def manage(ws, title, op, variant_json=None, repo=None) -> dict:

@@ -188,8 +188,10 @@ def normalize_specs(raw: Any, *, mode: str, tracks: int | None) -> list[dict[str
             raise ValueError("problems must be titles or objects {title, mode, seats, role}")
         title = str(item.get("title") or "").strip()
         role = str(item.get("role") or "").strip().lower()
-        if role and role not in ("worker", "knowledge", "architect"):
-            raise ValueError("problem role must be worker, knowledge or architect")
+        if role in ("bench-author", "calibration"):
+            role = "bench_calibrator"
+        if role and role not in ("worker", "knowledge", "architect", "bench_calibrator", "scout"):
+            raise ValueError("problem role must be worker, knowledge, architect, scout or bench_calibrator")
         base = item.get("base_sha")
         if base is not None and (not isinstance(base, str) or not re.fullmatch(r"[a-fA-F0-9]{40}", base) or not title):
             raise ValueError("base_sha requires a named problem and a full Git commit SHA")

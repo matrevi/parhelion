@@ -10,10 +10,13 @@ from pathlib import Path
 from typing import Any
 
 from .. import config as _cfg
-from ..drivers.base import resolve_parhelion_home
+from ..drivers.base import load_parhelion_config, resolve_parhelion_home
+from ..knowledge.evolution import verify_workspace_evidence
 from ..knowledge.query import EVIDENCE_CLASSES
 from ..services.breakthrough_service import load_catalog
 from .paging import PAGE_KEYS, page_window, paginate_keys
+
+AUX_KB_ROLES = frozenset({"knowledge", "scout", "bench_calibrator", "bench-author"})
 
 SHA_RE = re.compile(r"^[0-9a-fA-F]{7,40}$")
 KB_DEFAULT_LIMIT = 3
@@ -252,6 +255,34 @@ def _kb_query_full(args: dict[str, Any], workspace: Path) -> dict[str, Any]:
     return out
 
 
+def _caller_kb_identity(args: dict[str, Any], workspace: Path) -> tuple[str, str]:
+    """Return ``(normalized_role, model)`` for the calling agent/session."""
+    role = str(args.get("_caller_role") or "").strip().lower()
+    model = ""
+    agent_id = str(args.get("_caller_agent_id") or "").strip()
+    if agent_id:
+        try:
+            from ..agents.bus_store import AgentBusStore
+            rec = AgentBusStore(workspace).get_agent(agent_id) or {}
+            bus_role = str(rec.get("role_label") or "").strip().lower()
+            if not role or role == "worker":
+                role = bus_role or role
+            model = str(rec.get("model") or "").strip()
+        except Exception:
+            pass
+    return role, model
+
+
+def _kb_force_unverified_enabled() -> bool:
+    try:
+        cfg = load_parhelion_config()
+        guid = cfg.get("guidance") if isinstance(cfg.get("guidance"), dict) else {}
+        harv = guid.get("kb_harvester") if isinstance(guid.get("kb_harvester"), dict) else {}
+        return bool(harv.get("force_unverified", True))
+    except Exception:
+        return True
+
+
 def tool_parhelion_kb_record(args: dict[str, Any], workspace: Path) -> dict[str, Any]:
     pillar = str(args.get("pillar") or "").strip().lower()
     if pillar not in ("snippets", "hardware", "community"):
@@ -266,6 +297,16 @@ def tool_parhelion_kb_record(args: dict[str, Any], workspace: Path) -> dict[str,
         evidence_class=str(args.get("evidence_class") or ""),
     )
     evidence["workspace"] = str(workspace)
+    caller_role, caller_model = _caller_kb_identity(args, workspace)
+    is_aux = caller_role in AUX_KB_ROLES
+    force_unverified = is_aux and _kb_force_unverified_enabled()
+    if is_aux:
+        ok, why = verify_workspace_evidence(
+            workspace, evidence["problem"], evidence["sha"], evidence_class=evidence.get("evidence_class", ""),
+        )
+        if not ok:
+            raise ValueError(f"KB anti-poisoning gate rejected write: {why}")
+
     portability = "anti-pattern" if evidence["verdict"] == "anti-pattern" else str(args.get("portability") or ("native-accel" if pillar in ("snippets", "hardware") else "portable"))
     payload: dict[str, Any] = {
         "title": title, "summary": summary,
@@ -275,6 +316,12 @@ def tool_parhelion_kb_record(args: dict[str, Any], workspace: Path) -> dict[str,
         "portability": portability, "code": args.get("code"),
         "markdown": args.get("doc_markdown"), "doc_markdown": args.get("doc_markdown"), "evidence": evidence,
     }
+    if is_aux:
+        payload["author_role"] = "kb_harvester" if caller_role == "knowledge" else caller_role
+        if caller_model:
+            payload["author_model"] = caller_model
+        if force_unverified:
+            payload["force_unverified"] = True
 
     if (kb_mod := _load_triad_kb_module()) is not None and callable(rec_fn := getattr(kb_mod, "record_kb_entry", None)):
         return rec_fn(pillar, payload)
@@ -287,6 +334,8 @@ def tool_parhelion_kb_record(args: dict[str, Any], workspace: Path) -> dict[str,
     fails = 1 if evidence["verdict"] in ("fail", "anti-pattern") else 0
     if evidence["verdict"] == "anti-pattern" or portability == "anti-pattern":
         status = "anti-pattern"
+    elif force_unverified:
+        status = "unverified"
     elif (pillar == "snippets" and wins > 0) or (wins > 0 and (evidence.get("delta_raw") or 0) >= 1.5):
         status = "verified"
     else:
@@ -304,6 +353,10 @@ def tool_parhelion_kb_record(args: dict[str, Any], workspace: Path) -> dict[str,
         "portability": portability, "status": status, "confidence": _bayesian_confidence(wins, fails),
         "wins": wins, "fails": fails, "evidence": [evidence], "doc_path": doc_rel,
     }
+    if payload.get("author_role"):
+        entry["author_role"] = payload["author_role"]
+    if payload.get("author_model"):
+        entry["author_model"] = payload["author_model"]
     raw_idx["entries"] = [e for e in raw_idx["entries"] if e.get("id") != entry_id] + [entry]
     raw_idx["updated_at"] = _cfg.utc_now().isoformat()
     _fallback_write_index(idx_path, raw_idx)
@@ -322,9 +375,42 @@ def tool_parhelion_kb_feedback(args: dict[str, Any], workspace: Path) -> dict[st
     )
     evidence["workspace"] = str(workspace)
     promote_code = args.get("promote_snippet_code")
+    caller_role, _ = _caller_kb_identity(args, workspace)
+    is_aux = caller_role in AUX_KB_ROLES
+    if is_aux:
+        ok, why = verify_workspace_evidence(
+            workspace, evidence["problem"], evidence["sha"], evidence_class=evidence.get("evidence_class", ""),
+        )
+        if not ok:
+            raise ValueError(f"KB anti-poisoning gate rejected feedback: {why}")
+    allow_promote = caller_role != "knowledge"
+    if not allow_promote:
+        if promote_code and str(promote_code).strip():
+            raise PermissionError(
+                "knowledge role cannot promote snippets or KB entries to verified; "
+                "promotion requires orchestrator/skill_curator or an independent implementer win."
+            )
+        if evidence["verdict"] == "win":
+            # Check if target is currently unverified — block self-promotion explicitly.
+            target_status = ""
+            if (kb_mod := _load_triad_kb_module()) is not None and callable(get_fn := getattr(kb_mod, "get_kb_entry", None)):
+                try:
+                    existing = get_fn(entry_id)
+                    if isinstance(existing, dict):
+                        target_status = str(existing.get("status") or "").lower()
+                except Exception:
+                    pass
+            if target_status == "unverified":
+                raise PermissionError(
+                    "knowledge role cannot promote unverified KB entries to verified; "
+                    "promotion requires orchestrator/skill_curator or an independent implementer win."
+                )
 
     if (kb_mod := _load_triad_kb_module()) is not None and callable(fb_fn := getattr(kb_mod, "record_kb_feedback", None)):
-        return fb_fn(entry_id, evidence["verdict"], evidence, promote_snippet_code=promote_code)
+        try:
+            return fb_fn(entry_id, evidence["verdict"], evidence, promote_snippet_code=promote_code, allow_promote=allow_promote)
+        except TypeError:
+            return fb_fn(entry_id, evidence["verdict"], evidence, promote_snippet_code=promote_code)
 
     for pil in ("hardware", "community", "snippets"):
         idx_path, raw_idx = _fallback_read_index(pil)
@@ -337,7 +423,7 @@ def tool_parhelion_kb_feedback(args: dict[str, Any], workspace: Path) -> dict[st
             ent.setdefault("evidence", []).append(evidence)
             if evidence["verdict"] == "anti-pattern" or (fails >= 3 and wins == 0):
                 ent["status"] = "anti-pattern"
-            elif ent.get("status") == "unverified" and evidence["verdict"] == "win" and (evidence.get("delta_raw") or 0) >= 1.5:
+            elif allow_promote and ent.get("status") == "unverified" and evidence["verdict"] == "win" and (evidence.get("delta_raw") or 0) >= 1.5:
                 ent["status"] = "verified"
             raw_idx["entries"][idx] = ent
             raw_idx["updated_at"] = _cfg.utc_now().isoformat()

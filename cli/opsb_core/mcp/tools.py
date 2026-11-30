@@ -24,6 +24,7 @@ from .handlers_bench import (
     tool_parhelion_pmu_card,
     tool_parhelion_status,
     tool_parhelion_submit_gate,
+    tool_parhelion_suite_propose,
     tool_parhelion_test,
     tool_parhelion_test_cancel,
     tool_parhelion_test_plan,
@@ -52,32 +53,57 @@ from .seat_source import read_seat_source
 
 ToolHandler = Callable[[dict[str, Any], Path], dict[str, Any]]
 VALID_ROLES = ("orchestrator", "worker")
-#: Worker subroles (4.3 P26 item 3, 5.0 WP5). They narrow the worker table and are the only permission boundary:
-#: every ``parhelion_*`` call passes through this registry, whatever the driver.
-WORKER_SUBROLES = ("recon", "knowledge", "scout", "architect")
+#: Worker subroles (4.3 P26 item 3, 5.0 WP5, 5.1 WP2). They narrow the worker table and are the only
+#: permission boundary: every ``parhelion_*`` call passes through this registry, whatever the driver.
+WORKER_SUBROLES = ("recon", "knowledge", "scout", "architect", "bench_calibrator")
+SUBROLE_ALIASES: dict[str, str] = {
+    "bench-author": "bench_calibrator",
+    "bench_author": "bench_calibrator",
+    "calibration": "bench_calibrator",
+    "harness": "bench_calibrator",
+    "doc_scout": "scout",
+    "doc-scout": "scout",
+    "kb_harvester": "knowledge",
+    "kb-harvester": "knowledge",
+}
 WORKER_ROLES = ("worker",) + WORKER_SUBROLES
 #: Tools a subrole does not get at all. ``recon`` and ``architect`` keep ``parhelion_submit_gate`` for previews only.
 SUBROLE_DENIED: dict[str, frozenset[str]] = {
     "recon": frozenset({
         "parhelion_seat_source",
         "parhelion_test", "parhelion_test_wait", "parhelion_test_cancel", "parhelion_test_plan",
-        "parhelion_escape_rebind", "parhelion_escape_reproducer",
+        "parhelion_escape_rebind", "parhelion_escape_reproducer", "parhelion_suite_propose",
     }),
-    # 4.4 P34: a doc scout reads documents and the platform views; it measures and submits nothing.
+    # 4.4 P34 / 5.1 WP2: a doc scout reads docs and platform views; writes insights via parhelion_note only.
     "scout": frozenset({
         "parhelion_seat_source",
         "parhelion_test", "parhelion_test_wait", "parhelion_test_cancel", "parhelion_test_plan",
         "parhelion_escape_rebind", "parhelion_escape_reproducer", "parhelion_submit_gate",
+        "parhelion_kb_record", "parhelion_kb_feedback", "parhelion_suite_propose",
+        "parhelion_bench_diagnose", "parhelion_pmu_card", "parhelion_elf_cold3_check",
     }),
+    # 5.1 WP2: knowledge harvester records quarantined unverified KB drafts; no tests/submit/suite mutations.
     "knowledge": frozenset({
         "parhelion_seat_source",
         "parhelion_test", "parhelion_test_wait", "parhelion_test_cancel", "parhelion_test_plan",
         "parhelion_escape_rebind", "parhelion_escape_reproducer", "parhelion_submit_gate",
         "parhelion_bench_diagnose", "parhelion_pmu_card", "parhelion_elf_cold3_check",
+        "parhelion_suite_propose",
     }),
     # 5.0 WP5: architect inspects freely and runs probe/smoke/build_only tests, but never rebinds escapes or submits.
     "architect": frozenset({
         "parhelion_escape_rebind", "parhelion_escape_reproducer", "parhelion_test_plan",
+        "parhelion_suite_propose",
+    }),
+    # 5.1 WP2: bench_calibrator diagnoses, runs committed-SHA tests, and proposes append-only local/* variants.
+    "bench_calibrator": frozenset({
+        "parhelion_seat_source",
+        "parhelion_submit_gate",
+        "parhelion_escape_rebind",
+        "parhelion_escape_reproducer",
+        "parhelion_kb_record",
+        "parhelion_kb_feedback",
+        "parhelion_test_plan",
     }),
 }
 #: Tools a subrole may call only in their preview form (never to enqueue or change state).
@@ -88,8 +114,11 @@ SUBROLE_PREVIEW_ONLY = {
 ARCHITECT_ALLOWED_TEST_LEVELS = frozenset({"probe", "smoke"})
 WORKER_SCOPED_TEST_TOOLS = ("parhelion_test", "parhelion_test_wait", "parhelion_test_cancel", "parhelion_test_plan")
 # Tools whose handler needs to know whether a worker or the orchestrator is calling.
-ROLE_AWARE_TOOLS = WORKER_SCOPED_TEST_TOOLS + ("parhelion_wait", "parhelion_note", "parhelion_ledger",
-                                               "parhelion_recall", "parhelion_spill_read", "parhelion_squad")
+ROLE_AWARE_TOOLS = WORKER_SCOPED_TEST_TOOLS + (
+    "parhelion_wait", "parhelion_note", "parhelion_ledger", "parhelion_recall",
+    "parhelion_spill_read", "parhelion_squad", "parhelion_suite_propose",
+    "parhelion_kb_record", "parhelion_kb_feedback",
+)
 # Tools that check a worker acts on the problem its bus record names (escape locks, report views, inspect).
 WORKER_SCOPED_PROBLEM_TOOLS = ("parhelion_escape_status", "parhelion_escape_rebind", "parhelion_escape_reproducer",
                                "parhelion_report", "parhelion_inspect")
@@ -110,6 +139,7 @@ TOOL_HANDLERS: dict[str, ToolHandler] = {
     "parhelion_test_wait": tool_parhelion_test_wait,
     "parhelion_test_cancel": tool_parhelion_test_cancel,
     "parhelion_test_plan": tool_parhelion_test_plan,
+    "parhelion_suite_propose": tool_parhelion_suite_propose,
     "parhelion_submit_gate": tool_parhelion_submit_gate,
     "parhelion_note": tool_parhelion_note,
     "parhelion_ledger": tool_parhelion_ledger,
@@ -148,13 +178,13 @@ def normalize_role(role: str | None) -> str:
 
 
 def tool_allowed(name: str, role: str | None = None) -> bool:
-    """Whether a normalized role sees ``name``; a subrole sees the worker table minus its deny list."""
+    """Whether a normalized role sees ``name``; a subrole sees the worker table (+ subrole-specific tools) minus its deny list."""
     roles = _TOOL_ROLES.get(name)
     if roles is None:
         return False
     norm = normalize_role(role)
     if norm in WORKER_SUBROLES:
-        return "worker" in roles and name not in SUBROLE_DENIED[norm]
+        return (norm in roles or "worker" in roles) and name not in SUBROLE_DENIED[norm]
     return norm in roles
 
 
@@ -191,7 +221,8 @@ def worker_subrole(workspace: Path | None, agent_id: str | None) -> str:
 
         record = AgentBusStore(Path(key[0])).get_agent(key[1]) or {}
         label = str(record.get("role_label") or "").strip().lower()
-        role = label if label in WORKER_SUBROLES else ""
+        mapped = SUBROLE_ALIASES.get(label, label)
+        role = mapped if mapped in WORKER_SUBROLES else ""
     except Exception:
         role = ""
     _SUBROLE_CACHE[key] = role
@@ -216,8 +247,10 @@ def call_tool(
         raise ValueError("Tool 'arguments' must be a JSON object")
     call_args = dict(arguments or {})
     call_args.pop("_caller_agent_id", None)
+    call_args.pop("_caller_role", None)
     if name in ROLE_AWARE_TOOLS or name in WORKER_SCOPED_PROBLEM_TOOLS:
         call_args["_worker_request"] = norm_role in WORKER_ROLES
+        call_args["_caller_role"] = norm_role
     if norm_role in WORKER_ROLES and name == "parhelion_submit_gate" and call_args.get("force"):
         raise PermissionError("Worker submissions must pass the platform gate")
     if name in SUBROLE_PREVIEW_ONLY.get(norm_role, ()) and (call_args.get("enqueue") or call_args.get("force")):
@@ -236,6 +269,7 @@ def call_tool(
 
 __all__ = [
     "ARCHITECT_ALLOWED_TEST_LEVELS",
+    "SUBROLE_ALIASES",
     "SUBROLE_DENIED",
     "SUBROLE_PREVIEW_ONLY",
     "TOOL_DEFINITIONS",
@@ -271,6 +305,7 @@ __all__ = [
     "tool_parhelion_spill_read",
     "tool_parhelion_status",
     "tool_parhelion_submit_gate",
+    "tool_parhelion_suite_propose",
     "tool_parhelion_test",
     "tool_parhelion_test_cancel",
     "tool_parhelion_test_plan",

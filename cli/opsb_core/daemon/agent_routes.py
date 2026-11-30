@@ -71,6 +71,7 @@ def handle_agent_post(path: str, body_obj: dict[str, Any], ws: Path, runtime: An
             res = runtime.agent_mesh.spawn_agent(
                 ws,
                 driver=str(body_obj.get("driver") or ""),
+                model=str(body_obj.get("model") or ""),
                 task=str(body_obj.get("task") or ""),
                 role_label=str(body_obj.get("role_label") or "worker"),
                 problem=str(body_obj.get("problem") or ""),

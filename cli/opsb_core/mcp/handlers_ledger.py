@@ -7,11 +7,16 @@ neither read nor write another worker's ledger of another problem.
 """
 from __future__ import annotations
 
+import re
 from pathlib import Path
 from typing import Any
 
+from .. import config as _cfg
 from ..ledger import auto, budget, digest, model, note, recall, store, view
 from .paging import paginate
+
+_HTTPS_URL_RE = re.compile(r"https://[^\s)\]>\"']+")
+_PATH_TOKEN_RE = re.compile(r"(?:~/|/)?(?:[A-Za-z0-9_.+-]+/)+[A-Za-z0-9_.+-]+(?::\d+|#L?\d+)?")
 
 VIEW_HELP = "open|unexploited|failures|case:<id>|since:<ref>"
 ROW_LIMIT = 40
@@ -117,6 +122,76 @@ def tool_parhelion_ledger(args: dict[str, Any], workspace: Path) -> dict[str, An
     return out
 
 
+def _is_scout_caller(args: dict[str, Any], workspace: Path) -> bool:
+    if str(args.get("_caller_role") or "").strip().lower() == "scout":
+        return True
+    agent_id = str(args.get("_caller_agent_id") or "").strip()
+    if not agent_id:
+        return False
+    try:
+        from ..agents.bus_store import AgentBusStore
+        rec = AgentBusStore(workspace).get_agent(agent_id) or {}
+        return str(rec.get("role_label") or "").strip().lower() == "scout"
+    except Exception:
+        return False
+
+
+def _scout_has_verifiable_citation(fields: dict[str, Any], workspace: Path, problem: str) -> bool:
+    """True when ``why`` / ``evidence`` / ``links`` cites an https:// URL or an existing file on disk."""
+    chunks: list[str] = []
+    if fields.get("why"):
+        chunks.append(str(fields["why"]))
+    for key in ("evidence", "links"):
+        val = fields.get(key)
+        if isinstance(val, list):
+            chunks.extend(str(x) for x in val if x)
+        elif isinstance(val, str) and val:
+            chunks.append(val)
+    blob = " ".join(chunks)
+    if _HTTPS_URL_RE.search(blob):
+        return True
+
+    roots: list[Path] = [workspace.expanduser().resolve(), _cfg._resolve_parhelion_home()]
+    try:
+        from ..drivers.brief import resolve_problem_repo
+        _, repo, _ = resolve_problem_repo(workspace, problem)
+        if repo.is_dir():
+            roots.append(repo.resolve())
+    except Exception:
+        pass
+    try:
+        from ..commands.docs_cmd import mirror_dir
+        md = mirror_dir()
+        if md.is_dir():
+            roots.append(md.resolve())
+    except Exception:
+        pass
+    try:
+        cfg = _cfg.ConfigRepository.load()
+        docs_dir = str(((cfg.get("guidance") or {}).get("scout") or {}).get("docs_dir") or "").strip()
+        if docs_dir:
+            dd = Path(docs_dir).expanduser().resolve()
+            if dd.is_dir():
+                roots.append(dd)
+    except Exception:
+        pass
+
+    for match in _PATH_TOKEN_RE.finditer(blob):
+        raw = match.group(0).rstrip(".,;:")
+        raw = re.sub(r"(?::\d+|#L?\d+)$", "", raw)
+        if not raw:
+            continue
+        p = Path(raw).expanduser()
+        if p.is_absolute():
+            if p.exists():
+                return True
+            continue
+        for root in roots:
+            if (root / p).exists():
+                return True
+    return False
+
+
 def tool_parhelion_note(args: dict[str, Any], workspace: Path) -> dict[str, Any]:
     """Write one model-authored entry (or update one through ``supersedes``/``id``) and return its id."""
     led, problem, owner = _ledger(args, Path(workspace), write=True)
@@ -130,6 +205,25 @@ def tool_parhelion_note(args: dict[str, Any], workspace: Path) -> dict[str, Any]
     if not entry_type:
         types = ("hypothesis", "experiment", "insight", "failure", "decision", "constraint")
         return {"ok": False, "error": "type is required: one of " + ", ".join(types), "written": False}
+    if entry_type == "insight" and not target and _is_scout_caller(args, Path(workspace)):
+        if not str(fields.get("actionable_next") or "").strip():
+            return {
+                "ok": False,
+                "written": False,
+                "error": (
+                    "Scout insight rejected: 'actionable_next' is required (name one concrete experiment, "
+                    "expected effect, and how to judge it)."
+                ),
+            }
+        if not _scout_has_verifiable_citation(fields, Path(workspace), problem):
+            return {
+                "ok": False,
+                "written": False,
+                "error": (
+                    "Scout insight rejected: 'why' (or 'evidence'/'links') must cite a verifiable file path "
+                    "on disk (under docs_dir, problem repo, or KB) or an https:// URL."
+                ),
+            }
     try:
         row = note.write(led, {"type": entry_type, **fields}, source="worker")
     except model.LedgerError as exc:
