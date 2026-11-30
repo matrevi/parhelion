@@ -195,7 +195,7 @@ def test_refresh_finalizes_when_reaper_thread_is_lost(env):
     pending = test_runs.list_undelivered(ws)
     assert [r["request_id"] for r in pending] == [rid]
     line = test_runs.compact_line(pending[0])
-    assert line == f"Demo {sha[:7]} smoke finished 15/15 · 慢例 01 9.2µs · 相对基线 ×1.07"
+    assert line == f"Demo {sha[:7]} smoke finished 15/15 · 历史摘要 ×1.07 (abc1234) · 慢例 01 9.2µs"
     test_runs.mark_delivered(ws, rid)
     assert test_runs.list_undelivered(ws) == []
 
@@ -287,12 +287,51 @@ def test_gc_removes_old_records_hourly(env):
     assert test_runs.gc(ws) == 0  # throttled to once per hour
 
 
+def test_gate_preview_recommends_standalone_final_only_for_missing_evidence(env):
+    ws, repo = env["ws"], env["repo"]
+    (repo / "reference.py").write_text("CASES = []\n")
+    _git(repo, "add", "reference.py")
+    _git(repo, "commit", "-qm", "reference suite")
+    sha = _git(repo, "rev-parse", "HEAD")
+    folder = ws / "results" / "Demo" / sha
+    rid = "e" * 32
+    run = folder / "bench-runs" / rid
+    run.mkdir(parents=True)
+    report = {"title": "Demo", "sha": sha, "run_id": rid, "scheme": "reference", "formal": False,
+              "compare": {"base_sha": env["sha"]}, "exit_code": 0, "summary": {"verified": True}}
+    call = f'parhelion_test(problem="Demo", sha="{sha}", level="final")'
+
+    def preview():
+        reply = call_tool("parhelion_submit_gate", {"problem": "Demo", "sha": sha[:9]}, ws)
+        assert reply["dry_run"] and not reply["enqueued"]
+        return reply
+
+    assert call in preview()["next_step"]  # first run of a reference candidate
+    (folder / "latest-bench.json").write_text(json.dumps({"run_id": rid, "formal": False}))
+    (run / "report.json").write_text(json.dumps(report))
+    reply = preview()
+    assert call in reply["next_step"] and "digest.formal=true" in reply["next_step"]
+    assert reply["stages"][0]["code"] == "NO_VALIDATION_RECORD" and not reply["gates"]["safety_ok"]
+    for change in ({"exit_code": 2, "summary": {"verified": False}}, {"harness": {"protected_changed": ["main.asc"]}},
+                   {"sha": env["sha"]}):
+        (run / "report.json").write_text(json.dumps({**report, **change}))
+        assert call not in preview()["next_step"]
+    (run / "report.json").write_text(json.dumps(report))
+    (folder / "validation.log").touch()
+    assert call not in preview()["next_step"]  # validation in progress
+    (folder / "result.json").write_text(json.dumps({"sha": sha, "exit_code": 2}))
+    assert call not in preview()["next_step"]  # failed formal result
+    assert not _invocations(env["ctl"])
+    assert not (ws / "results" / "submit-queue.jsonl").exists()
+
+
 def test_public_view_and_compact_line_are_bounded():
     big = {**DIGEST, "timing": {**DIGEST["timing"], "cases": {f"{i:02d}": {"min_us": float(i), "median_us": 1.0,
            "cold_us": 2.0, "note": "x" * 80} for i in range(20)}}}
     view = test_runs.public_view({"request_id": "f" * 32, "problem": "Demo", "sha": "1" * 40, "status": "finished",
                                   "digest": big, "error": "e" * 5000, "reason": "r" * 3000})
     assert len(json.dumps(view, ensure_ascii=False, separators=(",", ":")).encode()) <= test_runs.VIEW_LIMIT
+    assert view["digest"]["truncated"] and view["digest"]["formal"] is True
     line = test_runs.compact_line({"problem": "P" * 700, "sha": "1" * 40, "status": "failed", "error": "boom"})
     assert len(line) <= 600
     failed = test_runs.compact_line({"problem": "Demo", "sha": "1" * 40, "level": "smoke", "status": "failed",
@@ -409,3 +448,13 @@ def test_kb_query_compact_by_default(tmp_path, monkeypatch):
     assert len(entry["summary"]) <= 600 and entry["tags"] == ["cold-launch-tax", "S_SMALL"]
     full = handlers_kb.tool_parhelion_kb_query({"full": True}, tmp_path)
     assert len(full["results"]) == 8 and "evidence" in full["results"][0]
+
+def test_paired_and_historical_results_remain_distinct_in_notification():
+    record = {"problem": "Demo", "sha": "263d830", "level": "final", "status": "finished",
+              "digest": {"summary": {"passed": 19, "total": 19},
+                         "paired": {"base": "53e9c3e", "geomean_ratio": 0.9493},
+                         "baseline": {"sha": "abc1234", "geomean_speedup": 1.0382}}}
+    line = test_runs.compact_line(record)
+    assert line == "Demo 263d830 final finished 19/19 · 同机配对 ×0.9493 (53e9c3e) · 历史摘要 ×1.038 (abc1234)"
+    del record["digest"]["baseline"]
+    assert test_runs.compact_line(record).endswith("同机配对 ×0.9493 (53e9c3e)")

@@ -21,6 +21,7 @@ from ..drivers.macos_gui import write_mcp_json_file
 from ..drivers.registry import get_driver, worker_model
 from ..ledger.handoff import HANDOFF_PROMPT
 from .ownership import owned_groups, reap_groups
+from .seat_environment import SeatEnvironment, mapped_worktree
 
 EventCallback = Callable[[str, str], None]
 
@@ -317,6 +318,7 @@ class CodexWorkerAdapter(BaseWorkerAdapter):
     def __init__(self, workspace: Path, worktree: Path, driver_kind: str, agent_id: str, log_path: Path) -> None:
         super().__init__(workspace, worktree, driver_kind, agent_id, log_path)
         self._client: CodexAppServerClient | None = None
+        self._seat: SeatEnvironment | None = None
         self._log_fh: Any = None
 
     def _prepare_worker_codex_home(self) -> Path:
@@ -348,6 +350,9 @@ class CodexWorkerAdapter(BaseWorkerAdapter):
         diag = drv.discover()
         if not diag.binary_path:
             raise RuntimeError(f"Codex CLI binary not available ({diag.detail})")
+        if mapped_worktree(self.workspace, self.worktree):
+            self._seat = SeatEnvironment(self.workspace, self.worktree, self.agent_id)
+            self._seat.start(diag.binary_path)
         worker_home = self._prepare_worker_codex_home()
         cmd = [diag.binary_path, "app-server", "--listen", "stdio://"]
         env = {
@@ -363,11 +368,19 @@ class CodexWorkerAdapter(BaseWorkerAdapter):
             proc.stdin, proc.stdout, log_stream=self._log_fh,
             on_event=lambda m: self._on_message(m, on_event),
         )
-        client.initialize()
+        if self._seat:
+            client.initialize(remote_environment=True)
+            client.attach_seat(self._seat.name, self._seat.url, self._seat.token)
+        else:
+            client.initialize()
         tid = client.open_thread(
             self.worktree, resume_id=self.native_session_id or None,
             approval_policy="never", sandbox="workspace-write", model=self.model,
         )
+        if self._seat:
+            from ..mcp.tools import list_tool_schemas, worker_subrole
+            role = worker_subrole(self.workspace, self.agent_id) or "worker"
+            client.require_worker_tools(tid, {tool["name"] for tool in list_tool_schemas(role)})
         self.native_session_id = tid or self.native_session_id or self.agent_id
         if on_event and self.model:
             on_event("model", self.model)
@@ -405,9 +418,11 @@ class CodexWorkerAdapter(BaseWorkerAdapter):
         except Exception:
             self.stop()
             raise
-        res = client.start_turn(
-            self.native_session_id, prompt, approval_policy="never", sandbox="workspace-write"
-        )
+        if self._seat:
+            prompt = ("Your private checkout is /workspace. Commit there and call parhelion_test with the full "
+                      "commit SHA. The platform publishes that SHA to your seat branch before testing it. "
+                      "Use worker MCP for evidence, gate previews, queueing and official receipts.\n" + prompt)
+        res = client.start_turn(self.native_session_id, prompt, approval_policy="never", sandbox="workspace-write")
         return str(res.get("text") or "Codex turn completed.")
 
     def compact(self, checkpoint: str) -> str:
@@ -435,6 +450,9 @@ class CodexWorkerAdapter(BaseWorkerAdapter):
 
     def stop(self) -> None:
         super().stop()
+        if self._seat is not None:
+            self._seat.stop()
+            self._seat = None
         if self._log_fh is not None:
             try:
                 self._log_fh.close()

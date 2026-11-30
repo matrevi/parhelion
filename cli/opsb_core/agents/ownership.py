@@ -47,8 +47,11 @@ def owned_groups(agent_ids):
     if not agent_ids:
         return {}
     # Only retain group ids. Environment values must never enter logs or API responses.
-    snapshot = subprocess.check_output(["ps", "axeww", "-o", "pid=,pgid=,command="],
-                                       text=True, errors="replace", timeout=10)
+    try:
+        snapshot = subprocess.check_output(["ps", "axeww", "-o", "pid=,pgid=,command="],
+                                           text=True, errors="replace", timeout=10)
+    except (PermissionError, FileNotFoundError, subprocess.SubprocessError, OSError):
+        return {}
     groups = {}
     for line in snapshot.splitlines():
         match = re.search(r"\sPARHELION_AGENT_ID=(\S+)(?=\s|$)", line)

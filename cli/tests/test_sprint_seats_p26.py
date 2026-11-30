@@ -280,6 +280,7 @@ def test_replace_hands_over_failures_and_the_last_narrative_once(env):
     # The replaced seat is asked to hand off and stop at a boundary; it is not killed outright.
     directive = " ".join(m["body"] for m in mgr._store(ws).list_messages(agent_id=old_id, direction="orch_to_worker"))
     assert "handoff now" in directive and "orthogonal 'dataflow'" in directive
+    assert "six paid attempts" not in directive and "six paid attempts" not in prompt
     assert mgr._store(ws).get_agent(old_id)["status"] != "stopped"
     # Replaying the same stagnation trigger does not open a second replacement seat.
     replay = start_sprint(mgr, ws, driver="deepseek", replace=[title])
@@ -309,6 +310,26 @@ def test_a_plain_start_reports_the_live_replacement_not_the_stopped_seat(env):
     assert blocked["assignments"][0]["state"] == "blocked"
 
 
+def test_manual_restart_of_a_stopped_problem_leaves_the_experiment_to_the_worker(env):
+    from opsb_core.agents.sprint import start_sprint
+
+    ws, mgr = env
+    title = _make_contest(ws, 1)[0]
+    old = start_sprint(mgr, ws, driver="deepseek")["assignments"][0]
+    mgr.stop_agent(ws, old["agent_id"])
+    arguments = dict(driver="deepseek", replace=[title])
+    preview = start_sprint(mgr, ws, preview=True, **arguments)["replaced"][0]
+    assert preview["direction"] == "open" and preview["state"] == "planned"
+    slot = start_sprint(mgr, ws, **arguments)["replaced"][0]
+    assert slot["state"] == "started" and slot["handoff_to"] == []
+    new_id = slot["agent_id"]
+    assert _wait(lambda: mgr._runners[new_id].adapter.turns)
+    prompt = mgr._runners[new_id].adapter.turns[0]
+    assert "your own analysis" in prompt and "parhelion_submit_gate" in prompt
+    assert "requested a fresh seat" in prompt and "six paid attempts" not in prompt
+    assert mgr._store(ws).get_agent(new_id)["collab_mode"] == "solo"
+
+
 def test_replace_is_keyed_by_the_stagnation_event(env):
     from opsb_core.agents.sprint import start_sprint
 
@@ -321,6 +342,9 @@ def test_replace_is_keyed_by_the_stagnation_event(env):
                          problem=title, priority="strategic", event_key="strategy:s1:stagnation")
     first = start_sprint(mgr, ws, driver="deepseek", replace=[title])
     assert first["replaced"][0]["trigger"] == "strategy:s1:stagnation"
+    new_id = first["replaced"][0]["agent_id"]
+    assert _wait(lambda: mgr._runners[new_id].adapter.turns)
+    assert "six paid attempts" in mgr._runners[new_id].adapter.turns[0]
     # A second stagnation event is a new trigger and may replace the problem again.
     store.update_agent(first["replaced"][0]["agent_id"], status="stopped")
     store.append_message("platform", "worker_to_orch", "stagnation", "six more attempts",
@@ -372,7 +396,7 @@ def test_recon_and_knowledge_tables_are_shorter_and_enforced(env, monkeypatch):
     worker = {t["name"] for t in list_tool_schemas(role="worker")}
     recon = {t["name"] for t in list_tool_schemas(role="recon")}
     knowledge = {t["name"] for t in list_tool_schemas(role="knowledge")}
-    assert len(worker) == 24 and len(recon) == 18 and len(knowledge) == 14
+    assert len(worker) == 25 and len(recon) == 18 and len(knowledge) == 14
     assert recon < worker and knowledge < recon
     assert {"parhelion_test", "parhelion_test_wait", "parhelion_test_cancel", "parhelion_test_plan"} & recon == set()
     assert "parhelion_submit_gate" in recon and "parhelion_submit_gate" not in knowledge
@@ -498,3 +522,55 @@ def test_a_daemon_shutdown_leaves_seats_resumable(env):
     rec = mgr._store(ws).get_agent(aid)
     assert rec["status"] == "error" and "follow-up" in rec["error"]
     assert mgr.send_message(ws, aid, "continue")["woken"]
+
+
+def test_explicit_base_replacement_preserves_old_track_and_reuses_live_seat(env):
+    from opsb_core.agents.sprint import start_sprint
+    ws, mgr = env
+    title, = _make_contest(ws, 1)
+    repo = ws / title
+
+    def git(*args):
+        return subprocess.run(["git", "-C", str(repo), *args], text=True,
+                              capture_output=True, check=True).stdout.strip()
+
+    base = git("rev-parse", "HEAD")
+    (repo / "kernel.asc").write_text("// later\n")
+    git("commit", "-am", "later")
+    current = git("rev-parse", "HEAD")
+    original = repo / ".worktrees" / "sprint-replace-1"
+    git("worktree", "add", "-b", "sprint-replace-1", str(original), "HEAD")
+    (original / "local-only.h").write_text("// keep")
+    args = {"driver": "deepseek", "problems": [{"title": title, "base_sha": base}], "replace": [title]}
+    preview = start_sprint(mgr, ws, preview=True, **args)
+    assert preview["assignments"] == []
+    planned, = preview["replaced"]
+    assert planned["branch"] == "sprint-replace-1-" + base[:12]
+    assert planned["base_sha"] == base and not Path(planned["worktree"]).exists()
+    actual = start_sprint(mgr, ws, **args)
+    assert actual["ok"] and actual["assignments"] == []
+    started, = actual["replaced"]
+    assert started["branch"] == planned["branch"] and started["worktree"] == planned["worktree"]
+    assert git("-C", started["worktree"], "rev-parse", "HEAD") == base
+    assert git("rev-parse", "sprint-replace-1") == current and (original / "local-only.h").is_file()
+    reused, = start_sprint(mgr, ws, **args)["replaced"]
+    assert reused["state"] == "existing" and reused["agent_id"] == started["agent_id"]
+    assert reused["branch"] == started["branch"]
+
+
+def test_explicit_base_solo_and_invalid_object_are_mutation_free_in_preview(env):
+    from opsb_core.agents.sprint import start_sprint
+    ws, mgr = env
+    title, = _make_contest(ws, 1)
+    repo = ws / title
+    base = subprocess.check_output(["git", "-C", repo, "rev-parse", "HEAD"], text=True).strip()
+    args = {"driver": "deepseek", "problems": [{"title": title, "base_sha": base}]}
+    planned, = start_sprint(mgr, ws, preview=True, **args)["assignments"]
+    assert planned["branch"] == "sprint-solo" and planned["base_sha"] == base
+    assert not Path(planned["worktree"]).exists()
+    for value in ("HEAD", "0" * 40):
+        with pytest.raises(ValueError, match="full Git commit SHA|unavailable"):
+            start_sprint(mgr, ws, problems=[{"title": title, "base_sha": value}], driver="deepseek")
+    assert not mgr._store(ws).list_agents(limit=-1)
+    started, = start_sprint(mgr, ws, **args)["assignments"]
+    assert started["state"] == "started" and Path(started["worktree"]).is_dir()

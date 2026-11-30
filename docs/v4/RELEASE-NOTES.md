@@ -2,6 +2,16 @@
 
 > 设计：[00-OVERVIEW.md](00-OVERVIEW.md) · 详细设计：[10-DETAILED-INDEX.md](10-DETAILED-INDEX.md)
 
+## 4.5.0 — 隔离 Codex 席位环境、显式基线与稳定性修复
+
+- **Colima 隔离 Codex 席位与候选审核发布**：为注册的 Codex 席位构建独立 Linux ARM64 容器执行环境（`tools/codex-seat/`、`seat_environment.py`、`seat_checkout.py`），通过回环代理连接宿主校验的 exec-server，并由 `candidate_publish.py` 在临时仓库逐提交核对冻结文件与模式后，将精确 SHA 快进发布至远端席位分支。
+- **隔离席位受控源码读取与版本化补丁预览**：新增 `seat_source.py`，向隔离席位提供分页模板读取与带源码摘要校验的未应用补丁预览；远程 Codex worker MCP 绑定宿主工作目录并核验工具清单。
+- **冲刺席位显式基线与实验自主权**：新开冲刺工作树绑定题目显式基线并正确识别可编辑核函数；允许冲刺 worker 自主选择实验方案、区分手动重启与真实停滞；在回执与反馈中区分同批配对计时与历史摘要；缺失 S1 证据时直接指引精确的独立 `final` 测试。
+- **Bug 修复**：
+  - `ownership.owned_groups()` 捕获 `ps` 的 `PermissionError` / `OSError`，避免在受限环境下启动守护进程恢复 worker 时崩溃。
+  - `ledger.auto.apply_link()` 在预览模式（`write=False`）下携带 `hypothesis_id` 与 `predicted_effect` 时不再写入账本，严格保持预览零写入契约。
+- **仓库整理**：移出非平台核心的 `docs/competition/agentarts-entry.md` 参赛草稿并清理已合入的历史分支与 worktree。
+
 ## 4.4.9 — 设置页的 Worker 模型显示当前值
 
 - 设置页的 Harness 诊断以前只在第一次打开时加载，用 CLI（`opsb driver model`）改了模型后，界面仍显示旧值。现在每次打开设置页都会重新加载。

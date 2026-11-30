@@ -507,6 +507,8 @@ def public_view(record: dict[str, Any], *, full: bool = False) -> dict[str, Any]
     if size() > VIEW_LIMIT:
         digest = view["digest"] if isinstance(view["digest"], dict) else {}
         view["digest"] = {"summary": digest.get("summary"), "truncated": True}
+        if "formal" in digest:
+            view["digest"]["formal"] = digest["formal"]
     if size() > VIEW_LIMIT and view["error"]:
         view["error"] = view["error"][-200:]
     if size() > VIEW_LIMIT and isinstance(view["reason"], str):
@@ -652,13 +654,20 @@ def result_message(record: dict[str, Any], workspace: Path | str) -> str:
 
 
 def compact_line(record: dict[str, Any]) -> str:
-    """One-line (<=600 chars) summary: problem sha7 level status passed/total [· slow case] [· baseline]."""
+    """Summarize the run, identifying same-job paired and historical timing evidence separately."""
     digest = record.get("digest") if isinstance(record.get("digest"), dict) else {}
     summary = digest.get("summary") if isinstance(digest.get("summary"), dict) else {}
     passed = summary.get("passed", "?")
     total = summary.get("total", "?")
     line = (f"{record.get('problem')} {str(record.get('sha') or '')[:7]} {record.get('level')} "
             f"{record.get('status')} {passed}/{total}")
+    for field, metric, ref, label in (("paired", "geomean_ratio", "base", "同机配对"),
+                                      ("baseline", "geomean_speedup", "sha", "历史摘要")):
+        evidence = digest.get(field)
+        if isinstance(evidence, dict) and isinstance(evidence.get(metric), (int, float)):
+            base = str(evidence.get(ref) or "")[:7]
+            suffix = f" ({base})" if base else ""
+            line += f" · {label} ×{_fmt_num(evidence[metric])}{suffix}"
     timing = digest.get("timing") if isinstance(digest.get("timing"), dict) else {}
     cases = timing.get("cases") if isinstance(timing.get("cases"), dict) else {}
     slow = [(cid, c.get("min_us")) for cid, c in cases.items()
@@ -666,9 +675,6 @@ def compact_line(record: dict[str, Any]) -> str:
     if slow:
         cid, min_us = max(slow, key=lambda item: item[1])
         line += f" · 慢例 {cid} {_fmt_num(min_us)}µs"
-    baseline = digest.get("baseline") if isinstance(digest.get("baseline"), dict) else {}
-    if isinstance(baseline.get("geomean_speedup"), (int, float)):
-        line += f" · 相对基线 ×{_fmt_num(baseline['geomean_speedup'])}"
     if record.get("status") != "finished":
         error_tail = str(record.get("error") or "").strip().splitlines()
         why = str(record.get("reason") or (error_tail[-1] if error_tail else "")).strip()

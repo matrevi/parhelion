@@ -98,7 +98,7 @@ def apply_link(led: Any, sha: str, hypothesis_id: str = "", predicted_effect: An
             changes["predicted_effect"] = predicted_effect
         if enqueued and head.get("status") in model.OPEN_STATUSES:
             changes["status"] = "queued"
-        row = _note.gate_hypothesis(led, {**changes, "id": hypothesis_id}, sha=sha) if changes else head
+        row = _note.gate_hypothesis(led, {**changes, "id": hypothesis_id}, sha=sha) if (write and changes) else head
         return {"id": row["id"], "auto": False, "note": ""}
     rows = led.rows()
     existing = view.for_sha(rows, "hypothesis", sha)

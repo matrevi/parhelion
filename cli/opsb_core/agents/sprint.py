@@ -16,6 +16,7 @@ from typing import Any
 
 from ..config import ConfigRepository
 from ..drivers import availability
+from ..drivers.brief import unused_base_track, validate_base_commit
 from ..drivers.registry import get_active_driver_kind
 from ..services.contest_service import resolve_workspace_meta
 from . import seat_plan
@@ -23,17 +24,14 @@ from .seat_plan import DEVICE_HINT, MODES, expand_seats, normalize_specs, orthog
 from .seat_plan import seat_of, sprint_seats, track_name
 
 HANDOFF_DIRECTIVE = (
-    "This problem has six paid attempts without a threshold gain, so the platform is replacing this seat. "
+    "{reason} "
     "Write your handoff now, in at most 1500 characters, under exactly these five headings on their own lines: "
     "## Where I am / ## In the middle of / ## Uncommitted changes and paths / ## Next experiment / "
     "## Not yet in the ledger. Commit and push any work in progress, name real SHAs and paths, then stop at the "
     "next turn boundary. A replacement seat starts in the orthogonal '{direction}' direction and reads your "
     "handoff; do not start a new experiment after writing it."
 )
-REPLACE_TASK = ("Take over {title} from the replaced seat in the orthogonal '{direction}' direction. The two "
-                "previous live seats were asked to hand off and stop; do not repeat the failed directions in "
-                "your start-up handover. Change one variable, measure with parhelion_test, and hand a candidate "
-                "to parhelion_submit_gate only when the digest shows a measured gain.")
+REPLACE_TASK = ("Explore the orthogonal '{direction}' direction for {title}. " + seat_plan.TASKS["solo"])
 
 
 def _ready(manager, driver: str) -> bool:
@@ -123,8 +121,23 @@ def _live_replacement(occupied: dict[tuple[str, str], dict[str, Any]], title: st
     return max(live, key=lambda w: str(w.get("created_at") or ""), default=None)
 
 
+def _bound_slot(repo: Path, track: str, base: str) -> dict:
+    if not base:
+        return {}
+    planned = unused_base_track(repo, track, base)
+    return {"base_sha": base, "branch": planned, "worktree": str(repo / ".worktrees" / planned)}
+
+
+def _live_binding(agent: dict, requested: str) -> dict:
+    # A running seat may already have advanced; report its registered checkout separately.
+    if not requested:
+        return {}
+    return {"requested_base_sha": requested, "branch": agent.get("branch"),
+            "worktree": agent.get("worktree")}
+
+
 def _replace_seats(manager, ws: Path, titles: list[str], *, preview: bool, driver: str,
-                   suspended: bool) -> list[dict[str, Any]]:
+                   suspended: bool, bases: dict[str, str]) -> list[dict[str, Any]]:
     """Ask the live seats of each title to hand off, then start one orthogonal replacement seat.
 
     The replacement is idempotent per stagnation event: the bus message that records it has the event
@@ -142,6 +155,8 @@ def _replace_seats(manager, ws: Path, titles: list[str], *, preview: bool, drive
         if problem is None:
             raise ValueError(f"Unknown problem {title!r}")
         title = problem["title"]
+        base = bases.get(title, "")
+        repo = (ws / (problem.get("path") or title)).resolve()
         live = [w for w in workers if str(w["problem"]).lower() == title.lower()
                 and w["status"] not in ("stopped", "error")]
         # The replacement continues the harness of the seats it replaces; an explicit driver wins when
@@ -165,22 +180,27 @@ def _replace_seats(manager, ws: Path, titles: list[str], *, preview: bool, drive
             key = f"{key_base}:retry-{retry}"
         if prior is not None:
             out.append({"problem": title, "seat": seat_of(prior), "agent_id": prior["agent_id"],
-                        "state": "existing", "handoff_to": [w["agent_id"] for w in live]})
+                        "state": "existing", "handoff_to": [w["agent_id"] for w in live],
+                        **_live_binding(prior, base)})
             continue
-        direction = orthogonal_direction({seat_of(w) or str(w.get("axis") or "") for w in live})
+        resume_solo = not live and trigger == "manual"
+        direction = "open" if resume_solo else orthogonal_direction({seat_of(w) or w.get("axis") for w in live})
+        reason = ("The orchestrator requested a fresh seat." if trigger == "manual" else
+                  "A stagnation event records six paid attempts without a threshold gain.")
         used = {seat_of(w) for w in workers if str(w["problem"]).lower() == title.lower()}
         round_no = 1
         while f"replace-{round_no}" in used:
             round_no += 1
         seat = f"replace-{round_no}"
         slot = {"problem": title, "seat": seat, "state": "planned" if preview else "blocked",
-                "handoff_to": [w["agent_id"] for w in live], "direction": direction, "trigger": trigger}
+                "handoff_to": [w["agent_id"] for w in live], "direction": direction, "trigger": trigger,
+                **_bound_slot(repo, track_name(seat), base)}
         if preview:
             out.append(slot)
             continue
         for worker in live:
             try:
-                manager.send_message(ws, worker["agent_id"], HANDOFF_DIRECTIVE.format(direction=direction))
+                manager.send_message(ws, worker["agent_id"], HANDOFF_DIRECTIVE.format(direction=direction, reason=reason))
             except (KeyError, RuntimeError, OSError) as exc:
                 slot.setdefault("warnings", []).append(f"{worker['agent_id']}: {exc}")
         if suspended or not ready:
@@ -190,8 +210,10 @@ def _replace_seats(manager, ws: Path, titles: list[str], *, preview: bool, drive
         try:
             result = manager.spawn_agent(
                 ws, driver=drv, problem=title, axis=seat, seat=seat, role_label="worker",
-                task=REPLACE_TASK.format(title=title, direction=direction), track=track_name(seat),
-                collab_mode="orthogonal", handover=replace_handover(ws, title, [w["agent_id"] for w in live], direction),
+                task=seat_plan.TASKS["solo"] if resume_solo else REPLACE_TASK.format(title=title, direction=direction),
+                track=track_name(seat), collab_mode="solo" if resume_solo else "orthogonal",
+                **({"base_sha": base} if base else {}),
+                handover=replace_handover(ws, title, [w["agent_id"] for w in live], reason),
                 _sprint=True)
         except (OSError, ValueError, RuntimeError, SubprocessError) as exc:
             slot["reason"] = str(exc)
@@ -202,6 +224,8 @@ def _replace_seats(manager, ws: Path, titles: list[str], *, preview: bool, drive
             out.append(slot)
             continue
         agent = result["agent"]
+        if base:
+            slot.update(branch=agent["branch"], worktree=agent["worktree"])
         store.append_message(agent["agent_id"], "system", "seat_replace",
                              json.dumps({"title": title, "seat": seat, "direction": direction,
                                          "trigger": trigger, "replaced": [w["agent_id"] for w in live]}),
@@ -246,6 +270,19 @@ def start_sprint(manager, workspace: Path, *, driver: str = "", preview: bool = 
         specs = ([{"title": "", "mode": mode, "seats": None, "role": "knowledge"}] if role == "knowledge"
                  else [{"title": p["title"], "mode": mode, "seats": seats, "role": role} for p in catalogue])
     rows, unbound = _select(catalogue, specs, mode, role)
+    problem_count = len(rows)
+    bases = {}
+    for spec, problem in rows:
+        if spec.get("base_sha"):
+            repo = (ws / (problem.get("path") or problem["title"])).resolve()
+            if repo == ws or not repo.is_relative_to(ws) or not (repo / ".git").exists():
+                raise ValueError("An explicit baseline requires a registered problem repository")
+            validate_base_commit(repo, spec["base_sha"])
+            bases[problem["title"]] = spec["base_sha"]
+    replacing = {str(title).strip().lower() for title in replace or []}
+    # A baseline supplied for replace configures that replacement, not an additional solo launch.
+    rows = [(spec, problem) for spec, problem in rows
+            if not (spec.get("base_sha") and problem["title"].lower() in replacing)]
     ready = _ready(manager, driver)
     assignments: list[dict[str, Any]] = []
     stopped: list[dict[str, Any]] = []
@@ -268,7 +305,7 @@ def start_sprint(manager, workspace: Path, *, driver: str = "", preview: bool = 
             occupied = sprint_seats(manager._store(ws).list_agents(limit=-1))
         if replace:
             replaced = _replace_seats(manager, ws, [str(t) for t in replace], preview=preview,
-                                      driver=driver, suspended=suspended)
+                                      driver=driver, suspended=suspended, bases=bases)
             occupied = sprint_seats(manager._store(ws).list_agents(limit=-1))
         plans: list[tuple[dict[str, Any], dict[str, Any]]] = []
         for spec, problem in rows:
@@ -289,6 +326,10 @@ def start_sprint(manager, workspace: Path, *, driver: str = "", preview: bool = 
             assignments.append(slot)
             existing = occupied.get((title, seat))
             successor = _live_replacement(occupied, title, existing)
+            base = bases.get(title, "")
+            if base:
+                live = successor or (existing if existing and existing["status"] not in ("stopped", "error") else None)
+                slot.update(_live_binding(live, base) if live else _bound_slot(repo, plan["track"], base))
             if plan["role"] == "scout" and existing and existing["status"] not in ("stopped", "error"):
                 # A live scout takes the new question as a follow-up instead of a second seat.
                 if not preview:
@@ -314,12 +355,14 @@ def start_sprint(manager, workspace: Path, *, driver: str = "", preview: bool = 
                 try:
                     result = manager.spawn_agent(ws, driver=driver, problem=title, axis=seat, seat=seat,
                         role_label=plan["role"], task=plan["task"], track=plan["track"],
-                        collab_mode=plan["collab"], _sprint=True)
+                        collab_mode=plan["collab"], _sprint=True, **({"base_sha": base} if base else {}))
                     if result.get("blocked"):
                         slot.update(state="blocked", reason=result.get("reason") or "driver suspended")
                         continue
                     agent = result["agent"]
                     occupied[(title, seat)] = agent
+                    if base:
+                        slot.update(branch=agent["branch"], worktree=agent["worktree"])
                     slot.update(state="blocked" if agent["status"] == "error" else
                                 "existing" if result.get("reused") else "started", agent_id=agent["agent_id"])
                 except (OSError, ValueError, RuntimeError, SubprocessError) as exc:
@@ -363,7 +406,7 @@ def start_sprint(manager, workspace: Path, *, driver: str = "", preview: bool = 
     blocked = [s for s in assignments + replaced if s["state"] == "blocked"]
     return {"ok": not blocked, "driver": driver,
             "auto_submit_enabled": selected and bool(config["scheduler"]["auto_consumer_enabled"]),
-            "preview": preview, "mode": mode, "adjust": adjust, "problems": len(rows),
+            "preview": preview, "mode": mode, "adjust": adjust, "problems": problem_count,
             "assignments": assignments, "stopped": stopped, "replaced": replaced}
 
 

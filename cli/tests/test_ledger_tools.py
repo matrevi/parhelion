@@ -242,6 +242,16 @@ def test_gate_link_with_a_non_hypothesis_id_generates_one(contest, entry):
     assert hyp["id"] == link["id"] and hyp["sha"] == sha
 
 
+def test_gate_link_preview_does_not_write_when_hypothesis_is_named(contest):
+    ws, sha = contest["ws"], contest["tile"]
+    hyp = _note({"type": "hypothesis", "claim": "tile helps", "priority": 1}, ws)
+    before = len(store.Ledger(ws, "Op00", WORKER).rows())
+    link = auto.on_gate_link(ws, "Op00", sha, WORKER, hypothesis_id=hyp["id"], enqueued=False, write=False,
+                             predicted_effect={"delta_mu": 1.5, "delta_sigma": 0.5})
+    assert link == {"id": hyp["id"], "auto": False, "note": ""}
+    assert len(store.Ledger(ws, "Op00", WORKER).rows()) == before
+
+
 def test_submit_gate_handler_reports_the_auto_generated_id(contest):
     ws, sha = contest["ws"], contest["tile"]
     verdict = {"approved": True, "priority_score": 1.0, "stages": [

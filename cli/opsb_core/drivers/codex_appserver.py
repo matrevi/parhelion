@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import os
 import subprocess
+import tempfile
 import tomllib
 from pathlib import Path
 from typing import IO, Any
@@ -117,6 +118,11 @@ def render_codex_config_toml(
         head = [f"{k} = {_toml_value(v)}" for k, v in _provider_settings(host_config).items()]
     tables: list[str] = []
     if role == "worker":
+        if not mcp_url:
+            # The stdio adapter runs on the host. A remote thread's /workspace
+            # is not a valid host spawn cwd. The CLI receives an absolute workspace.
+            lines.insert(2, 'cwd = "/"')
+        head.append("features.apps = false")
         perm_top, perm_tables = render_worker_permissions(worktree)
         head += perm_top
         tables += perm_tables
@@ -155,9 +161,15 @@ def ensure_codex_project_trusted(config_toml_path: Path, real_ws: str) -> bool:
     snippet = f'{header}\ntrust_level = "trusted"\n'
     new_text = (cleaned.rstrip() + "\n\n" + snippet) if cleaned.strip() else snippet
     tomllib.loads(new_text)
-    tmp = config_toml_path.with_suffix(".tmp")
-    tmp.write_text(new_text, encoding="utf-8")
-    os.replace(tmp, config_toml_path)
+    mode = config_toml_path.stat().st_mode & 0o777 if config_toml_path.exists() else 0o600
+    fd, tmp = tempfile.mkstemp(dir=config_toml_path.parent, prefix=".config-", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(new_text)
+            os.fchmod(handle.fileno(), mode)
+        os.replace(tmp, config_toml_path)
+    finally:
+        Path(tmp).unlink(missing_ok=True)
     return True
 
 
@@ -175,6 +187,7 @@ class CodexAppServerClient:
         self._stdout = stdout_stream
         self._log = log_stream
         self._on_event = on_event
+        self._seat_id: str | None = None
         self._next_id = 1
         self.events: list[dict[str, Any]] = []
         self.last_turn_id: str = ""
@@ -183,6 +196,8 @@ class CodexAppServerClient:
     def _log_msg(self, direction: str, msg: Any) -> None:
         if self._log is None:
             return
+        if isinstance(msg, dict) and msg.get("method") == "environment/add":
+            msg = {**msg, "params": {**msg["params"], "authBearerToken": "[redacted]"}}
         self._log.write(json.dumps({"ts": _cfg.utc_now().isoformat(), "dir": direction, "msg": msg}, ensure_ascii=False) + "\n")
         self._log.flush()
 
@@ -196,7 +211,7 @@ class CodexAppServerClient:
         req_id = msg.get("id")
         method = str(msg.get("method") or "")
         if "approval" in method.lower() or "requestapproval" in method.lower():
-            self._write_msg({"jsonrpc": "2.0", "id": req_id, "result": {"decision": "accept"}})
+            self._write_msg({"jsonrpc": "2.0", "id": req_id, "result": {"decision": "decline" if self._seat_id else "accept"}})
             return
         self._write_msg({
             "jsonrpc": "2.0",
@@ -252,12 +267,44 @@ class CodexAppServerClient:
         self._write_msg({"jsonrpc": "2.0", "id": req_id, "method": method, "params": params})
         return self._read_until_id(req_id)
 
-    def initialize(self) -> dict[str, Any]:
-        resp = self.request("initialize", {"clientInfo": {"name": "parhelion", "title": "Parhelion", "version": _OPSB_VERSION}})
+    def initialize(self, *, remote_environment: bool = False) -> dict[str, Any]:
+        params = {"clientInfo": {"name": "parhelion", "title": "Parhelion", "version": _OPSB_VERSION}}
+        if remote_environment:
+            params["capabilities"] = {"experimentalApi": True}
+        resp = self.request("initialize", params)
         if "error" in resp:
             raise RuntimeError(f"Codex initialize failed: {resp['error']}")
         self._write_msg({"jsonrpc": "2.0", "method": "initialized", "params": {}})
         return resp.get("result") or {}
+
+    def attach_seat(self, seat_id: str, url: str, token: str) -> None:
+        registered = self.request("environment/add", {"environmentId": seat_id, "execServerUrl": url,
+                                  "authBearerToken": token, "connectTimeoutMs": 5000})
+        info = self.request("environment/info", {"environmentId": seat_id})
+        if "error" in registered or (info.get("result") or {}).get("cwd") != "file:///workspace":
+            raise RuntimeError("Codex could not initialize the isolated seat workspace")
+        self._require_ready(seat_id)
+        self._seat_id = seat_id
+
+    def require_worker_tools(self, thread_id: str, expected: set[str]) -> None:
+        response = self.request("mcpServerStatus/list", {"threadId": thread_id, "serverName": "parhelion",
+                                                        "detail": "toolsAndAuthOnly"})
+        rows = (response.get("result") or {}).get("data") or []
+        if len(rows) != 1 or rows[0].get("name") != "parhelion" or rows[0].get("runtimeStatus") != "connected":
+            raise RuntimeError("The authenticated Parhelion worker MCP did not connect")
+        if rows[0].get("toolsError") or set(rows[0].get("tools") or {}) != expected:
+            raise RuntimeError("The Parhelion MCP tools do not match the assigned worker role")
+
+    def _require_ready(self, seat_id: str) -> None:
+        status = self.request("environment/status", {"environmentId": seat_id})
+        if (status.get("result") or {}).get("status") != "ready":
+            raise RuntimeError("Codex isolated seat is unavailable")
+
+    def _seat_params(self) -> dict[str, Any]:
+        if not self._seat_id:
+            return {}
+        return {"cwd": "/workspace", "environments": [{"environmentId": self._seat_id,
+                "cwd": "/workspace", "runtimeWorkspaceRoots": ["/workspace"]}]}
 
     def open_thread(
         self,
@@ -270,7 +317,7 @@ class CodexAppServerClient:
         sandbox: str | None = None,
     ) -> str:
         if resume_id:
-            r_params: dict[str, Any] = {"threadId": resume_id, "cwd": str(cwd)}
+            r_params: dict[str, Any] = {"threadId": resume_id, "cwd": str(cwd), **self._seat_params()}
             if model:
                 r_params["model"] = model
             if approval_policy:
@@ -284,7 +331,7 @@ class CodexAppServerClient:
                     raise RuntimeError(f"Codex did not confirm worker model {model!r}")
                 thread = res.get("thread") if isinstance(res.get("thread"), dict) else {}
                 return str(thread.get("id") or res.get("threadId") or resume_id)
-        params: dict[str, Any] = {"cwd": str(cwd)}
+        params: dict[str, Any] = {"cwd": str(cwd), **self._seat_params()}
         if model:
             params["model"] = model
         if persist_extended_history:
@@ -337,6 +384,10 @@ class CodexAppServerClient:
             if sandbox not in policy_types:
                 raise ValueError(f"Unsupported Codex sandbox mode: {sandbox!r}")
             params["sandboxPolicy"] = {"type": policy_types[sandbox]}
+        if self._seat_id:
+            self._require_ready(self._seat_id)
+            params.update(self._seat_params())
+            params["sandboxPolicy"] = {"type": "externalSandbox", "networkAccess": "restricted"}
         event_start = len(self.events)
         resp = self.request("turn/start", params)
         if "error" in resp:
@@ -440,6 +491,8 @@ def run_codex_headless_turn(
     cmd: list[str],
     env: dict[str, str],
     log_path: Path,
+    *,
+    model: str | None = None,
 ) -> int:
     from .session_store import update_session
 
@@ -453,7 +506,7 @@ def run_codex_headless_turn(
         client = CodexAppServerClient(proc.stdin, proc.stdout, log_stream=lf)
         try:
             client.initialize()
-            thread_id = client.open_thread(worktree, resume_id=resume_id)
+            thread_id = client.open_thread(worktree, resume_id=resume_id, model=model)
             if thread_id:
                 update_session(workspace, session_id, native_session_id=thread_id)
             client.start_turn(thread_id or native_session_id, brief)

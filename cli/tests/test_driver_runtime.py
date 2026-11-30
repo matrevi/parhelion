@@ -212,6 +212,7 @@ def test_sync_workspace_codex_antigravity_and_claude_symlink(isolated_env: Path,
     user_codex.mkdir(parents=True, exist_ok=True)
     global_toml = user_codex / "config.toml"
     global_toml.write_text('# existing user codex config\nmodel = "gpt-5"\n', encoding="utf-8")
+    global_toml.chmod(0o600)
 
     codex_res = CodexDriver().sync_workspace(ws)
     assert codex_res["ok"] is True
@@ -222,6 +223,7 @@ def test_sync_workspace_codex_antigravity_and_claude_symlink(isolated_env: Path,
     assert "parhelion" in ws_parsed["mcp_servers"]
 
     trusted_parsed = tomllib.loads(global_toml.read_text(encoding="utf-8"))
+    assert global_toml.stat().st_mode & 0o777 == 0o600
     assert trusted_parsed["model"] == "gpt-5"
     assert trusted_parsed["projects"][str(real_ws)]["trust_level"] == "trusted"
 
@@ -567,6 +569,21 @@ def test_explicit_worker_model_requires_matching_protocol_receipt(tmp_path):
     codex = CodexAppServerClient(io.StringIO(), io.StringIO(json.dumps(response) + "\n"))
     with pytest.raises(RuntimeError, match="did not confirm"):
         codex.open_thread(tmp_path, model="gpt-6.2-astra")
+
+
+def test_codex_headless_orchestrator_uses_selected_model(tmp_path):
+    driver = CodexDriver()
+    driver.session_model = "selected-model"
+    with (
+        mock.patch("opsb_core.drivers.codex_appserver.subprocess.Popen") as spawn,
+        mock.patch("opsb_core.drivers.codex_appserver.CodexAppServerClient") as client,
+    ):
+        spawn.return_value.wait.return_value = 0
+        spawn.return_value.stderr = None
+        client.return_value.open_thread.return_value = ""
+        driver._execute_headless_turn(tmp_path, tmp_path, "diagnose", "session", "thread",
+                                      "previous", ["codex"], {}, tmp_path / "run.jsonl")
+    client.return_value.open_thread.assert_called_once_with(tmp_path, resume_id="previous", model="selected-model")
 
 
 def test_dry_run_launch_worktree_brief_and_session_persistence(isolated_env: Path, tmp_path: Path) -> None:

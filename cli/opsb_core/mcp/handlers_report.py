@@ -84,7 +84,7 @@ HELP: dict[str, dict[str, Any]] = {
             "method": "interval method",
             "timer": "event or profiler",
             "bootstrap": "[lo, hi] of a stored paired bootstrap",
-            "verdict": "improved, regressed or indistinguishable",
+            "verdict": "CI vs 1, or unknown without CI",
         },
         "history": {
             "sid": "submission id",
@@ -280,9 +280,12 @@ def _per_case(workspace: Path | str, problem: str, args: dict[str, Any]) -> dict
 
 
 def _verdict_of(ci: dict[str, Any]) -> str:
-    if (_num(ci.get("lo")) or 0.0) > 1.0:
+    lo, hi = _num(ci.get("lo")), _num(ci.get("hi"))
+    if lo is None or hi is None or not 0 < lo <= hi or ci.get("n") == 0:
+        return "unknown"
+    if lo > 1.0:
         return "improved"
-    return "regressed" if (_num(ci.get("hi")) or 2.0) < 1.0 else "indistinguishable"
+    return "regressed" if hi < 1.0 else "indistinguishable"
 
 
 def _diff(workspace: Path | str, problem: str, args: dict[str, Any]) -> dict[str, Any]:
@@ -313,7 +316,7 @@ def _diff(workspace: Path | str, problem: str, args: dict[str, Any]) -> dict[str
             boot = boot if isinstance(boot, dict) else {}
             rows.append([
                 case.get("id"), _round(ci.get("ratio"), 4), _round(ci.get("lo"), 4), _round(ci.get("hi"), 4),
-                ci.get("n"), ci.get("method"), ci.get("source") or "event",
+                ci.get("n"), ci.get("method"), ci.get("source") or ("event" if ci else None),
                 [_round(boot.get("lo"), 4), _round(boot.get("hi"), 4)] if boot.get("lo") is not None else None,
                 _verdict_of(ci),
             ])

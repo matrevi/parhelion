@@ -309,4 +309,5 @@ class CodexDriver(BaseDriver):
         self, workspace: Path, worktree: Path, brief: str, session_id: str, native_session_id: str,
         resume_id: str | None, cmd: list[str], env: dict[str, str], log_path: Path,
     ) -> int:
-        return run_codex_headless_turn(workspace, worktree, brief, session_id, native_session_id, resume_id, cmd, env, log_path)
+        return run_codex_headless_turn(workspace, worktree, brief, session_id, native_session_id,
+                                       resume_id, cmd, env, log_path, model=self.session_model)

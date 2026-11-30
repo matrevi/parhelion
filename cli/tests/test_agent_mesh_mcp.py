@@ -86,6 +86,11 @@ class AgentMeshAndMcpTests(unittest.TestCase):
                 fail.set()
                 runner.stop()
 
+    def test_owned_groups_handles_ps_permission_error(self):
+        from opsb_core.agents.ownership import owned_groups
+        with mock.patch("opsb_core.agents.ownership.subprocess.check_output", side_effect=PermissionError("ps denied")):
+            self.assertEqual(owned_groups({"cod-123456"}), {})
+
     def test_codex_worker_provider_and_private_mcp_config(self):
         from opsb_core.drivers.codex_appserver import render_codex_config_toml
         with tempfile.TemporaryDirectory() as td:
@@ -194,13 +199,15 @@ class AgentMeshAndMcpTests(unittest.TestCase):
         self.assertEqual(events, [("1", "breakthrough"), ("7", "stagnation")])
 
     def test_role_scoped_mcp_visibility_and_enforcement(self) -> None:
-        orch_tools = {t["name"] for t in list_tool_schemas(role="orchestrator")}
+        orch_tools = {t["name"]: t for t in list_tool_schemas(role="orchestrator")}
         worker_tools = {t["name"] for t in list_tool_schemas(role="worker")}
 
         self.assertIn("parhelion_agent_spawn", orch_tools)
         self.assertIn("parhelion_agent_wait", orch_tools)
         self.assertIn("parhelion_submit_gate", orch_tools)
         self.assertNotIn("parhelion_agent_report", orch_tools)
+        self.assertTrue(orch_tools["parhelion_harness_pool"]["annotations"]["readOnlyHint"])
+        self.assertFalse(orch_tools["parhelion_sprint_start"].get("annotations", {}).get("readOnlyHint"))
 
         self.assertIn("parhelion_agent_report", worker_tools)
         self.assertIn("parhelion_agent_inbox", worker_tools)

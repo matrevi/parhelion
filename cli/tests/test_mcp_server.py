@@ -284,7 +284,7 @@ def test_tool_table_stays_within_the_context_budget() -> None:
         sizes[role] = size
     assert sizes["recon"] < sizes["worker"] and sizes["knowledge"] < sizes["recon"]
     assert len(list_tool_schemas(role="orchestrator")) == 30
-    assert len(list_tool_schemas(role="worker")) == 24
+    assert len(list_tool_schemas(role="worker")) == 25
 
 
 def test_mcp_http_handler(isolated_mcp_env: Path, tmp_path: Path) -> None:
