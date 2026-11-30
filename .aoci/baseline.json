@@ -1,7 +1,7 @@
 {
   "version": 1,
   "created_at": "2026-11-26T02:13:09Z",
-  "updated_at": "2026-11-30T17:06:16Z",
+  "updated_at": "2026-11-30T17:20:01Z",
   "files": {
     ".gitattributes": {
       "role": "index",
@@ -221,9 +221,9 @@
     },
     "Sources/Parhelion/Features/AgentMesh/AgentMeshNodeCards.swift": {
       "role": "index",
-      "sha256": "5b6ee88a38a53ef3502c67dd5d8b3f3ebd54b538ad3b7640695c66fbc83b683e",
-      "size": 15962,
-      "normalized_sha256": "5b6ee88a38a53ef3502c67dd5d8b3f3ebd54b538ad3b7640695c66fbc83b683e"
+      "sha256": "9a911f4f0ba99d52e903f41e203fd8030dfec7e0fc333e1f28d33b0a8841137e",
+      "size": 16233,
+      "normalized_sha256": "9a911f4f0ba99d52e903f41e203fd8030dfec7e0fc333e1f28d33b0a8841137e"
     },
     "Sources/Parhelion/Features/AgentMesh/AgentMeshSpawnSheet.swift": {
       "role": "index",
@@ -467,9 +467,9 @@
     },
     "aoci.code.txt": {
       "role": "index",
-      "sha256": "f7fe87f10c5823d04fbb441f2b780369762a0bf7388d775ab8d2e30fde6d0e45",
-      "size": 223176,
-      "normalized_sha256": "f7fe87f10c5823d04fbb441f2b780369762a0bf7388d775ab8d2e30fde6d0e45"
+      "sha256": "bcbbabfa147c3568ac71b332adcb47007c96295f7df63035edcca808d7c1cfb5",
+      "size": 223260,
+      "normalized_sha256": "bcbbabfa147c3568ac71b332adcb47007c96295f7df63035edcca808d7c1cfb5"
     },
     "aoci.meta.txt": {
       "role": "index",
@@ -503,9 +503,9 @@
     },
     "cli/opsb_core/agents/adapters.py": {
       "role": "index",
-      "sha256": "0faeb3d97018ea4cb791ed371529cd580c064faee58ec9bbcb97c413dc44e95b",
-      "size": 26846,
-      "normalized_sha256": "0faeb3d97018ea4cb791ed371529cd580c064faee58ec9bbcb97c413dc44e95b"
+      "sha256": "570f22b9e2c78e87818f34120ecf9293b3c77a640429bac3de1e575ec668778f",
+      "size": 27263,
+      "normalized_sha256": "570f22b9e2c78e87818f34120ecf9293b3c77a640429bac3de1e575ec668778f"
     },
     "cli/opsb_core/agents/bus_store.py": {
       "role": "index",
@@ -1733,9 +1733,9 @@
     },
     "cli/tests/test_driver_runtime.py": {
       "role": "observe",
-      "sha256": "a7dd6d1bc6744debe318ef9a38b3caa50510d9fbe87e46e948a1f44c4a493474",
-      "size": 32965,
-      "normalized_sha256": "a7dd6d1bc6744debe318ef9a38b3caa50510d9fbe87e46e948a1f44c4a493474"
+      "sha256": "8f45b98a23561c600381574f9b75398af023a56988421a56bd46fa6896437cd3",
+      "size": 33438,
+      "normalized_sha256": "8f45b98a23561c600381574f9b75398af023a56988421a56bd46fa6896437cd3"
     },
     "cli/tests/test_dsh_and_subagent_launch.py": {
       "role": "observe",
