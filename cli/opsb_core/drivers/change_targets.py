@@ -89,14 +89,14 @@ def section_files(targets: dict[str, Any]) -> str:
     for row in files:
         ranges = ", ".join(f"{a}-{b}" if a != b else str(a) for a, b in row.get("hunks") or [])
         if row.get("entry"):
-            lines.append(f"- `{row['path']}` (kernel entry file; read-only in the official template)")
+            access = "implementation" if row["path"] == "kernel.asc" else "read-only template"
+            lines.append(f"- `{row['path']}` ({access} entry file)")
         elif ranges:
             lines.append(f"- `{row['path']}` lines {ranges} ({row.get('changed') or 0} changed lines)")
         else:
             lines.append(f"- `{row['path']}` ({row.get('changed') or 0} changed lines)")
-    lines.append("Read these ranges first, then call parhelion_status: it already reports the score, the "
-                 "per-case gap and the queue, so a broad survey before your first platform call is wasted "
-                 "context.")
+    lines.append("These ranges show earlier changes. Explore other source and template files as needed. "
+                 "parhelion_status reports the score, per-case gap and queue.")
     return "\n".join(lines)
 
 
