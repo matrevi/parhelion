@@ -280,6 +280,7 @@ def test_replace_hands_over_failures_and_the_last_narrative_once(env):
     # The replaced seat is asked to hand off and stop at a boundary; it is not killed outright.
     directive = " ".join(m["body"] for m in mgr._store(ws).list_messages(agent_id=old_id, direction="orch_to_worker"))
     assert "handoff now" in directive and "orthogonal 'dataflow'" in directive
+    assert "six paid attempts" not in directive and "six paid attempts" not in prompt
     assert mgr._store(ws).get_agent(old_id)["status"] != "stopped"
     # Replaying the same stagnation trigger does not open a second replacement seat.
     replay = start_sprint(mgr, ws, driver="deepseek", replace=[title])
@@ -309,6 +310,26 @@ def test_a_plain_start_reports_the_live_replacement_not_the_stopped_seat(env):
     assert blocked["assignments"][0]["state"] == "blocked"
 
 
+def test_manual_restart_of_a_stopped_problem_leaves_the_experiment_to_the_worker(env):
+    from opsb_core.agents.sprint import start_sprint
+
+    ws, mgr = env
+    title = _make_contest(ws, 1)[0]
+    old = start_sprint(mgr, ws, driver="deepseek")["assignments"][0]
+    mgr.stop_agent(ws, old["agent_id"])
+    arguments = dict(driver="deepseek", replace=[title])
+    preview = start_sprint(mgr, ws, preview=True, **arguments)["replaced"][0]
+    assert preview["direction"] == "open" and preview["state"] == "planned"
+    slot = start_sprint(mgr, ws, **arguments)["replaced"][0]
+    assert slot["state"] == "started" and slot["handoff_to"] == []
+    new_id = slot["agent_id"]
+    assert _wait(lambda: mgr._runners[new_id].adapter.turns)
+    prompt = mgr._runners[new_id].adapter.turns[0]
+    assert "your own analysis" in prompt and "parhelion_submit_gate" in prompt
+    assert "requested a fresh seat" in prompt and "six paid attempts" not in prompt
+    assert mgr._store(ws).get_agent(new_id)["collab_mode"] == "solo"
+
+
 def test_replace_is_keyed_by_the_stagnation_event(env):
     from opsb_core.agents.sprint import start_sprint
 
@@ -321,6 +342,9 @@ def test_replace_is_keyed_by_the_stagnation_event(env):
                          problem=title, priority="strategic", event_key="strategy:s1:stagnation")
     first = start_sprint(mgr, ws, driver="deepseek", replace=[title])
     assert first["replaced"][0]["trigger"] == "strategy:s1:stagnation"
+    new_id = first["replaced"][0]["agent_id"]
+    assert _wait(lambda: mgr._runners[new_id].adapter.turns)
+    assert "six paid attempts" in mgr._runners[new_id].adapter.turns[0]
     # A second stagnation event is a new trigger and may replace the problem again.
     store.update_agent(first["replaced"][0]["agent_id"], status="stopped")
     store.append_message("platform", "worker_to_orch", "stagnation", "six more attempts",

@@ -25,10 +25,10 @@ DEFAULT_TRACKS = {"race": 2, "pipeline": 2}
 MODES = ("solo", "dual", "full", "race", "pipeline")
 
 TASKS = {
-    "solo": ("Own this problem end to end. Pick one hypothesis from the state card, change one variable, "
-             "run parhelion_test level=standard, compare against the baseline in the digest, and hand a candidate "
-             "to parhelion_submit_gate only when the digest shows a measured gain. Record negative results with "
-             "parhelion_agent_report."),
+    "solo": ("Choose a testable idea from the source, receipts or your own analysis. A redesign may change "
+             "several related parts. Commit the candidate and choose smoke, standard or final for the question. "
+             "Compare against the passing baseline on matched inputs and report regressions. Preview "
+             "parhelion_submit_gate for the exact SHA and enqueue eligible candidates."),
     "algorithm": "Explore algorithmic and numerical changes. Compare against the passing baseline.",
     "dataflow": "Explore tiling, memory traffic and kernel launch costs on measured buckets.",
     "calibration": ("Calibrate on a new candidate or official receipt. Reuse comparable baseline evidence and "
@@ -36,8 +36,9 @@ TASKS = {
                     "then wait for new evidence. The suite is platform-owned: propose case and bucket variants "
                     "to the orchestrator, and do not write measurement scripts outside the platform suite."),
     "race": ("You are one of {tracks} tracks racing on this same goal; a rival seat is working the same objective. "
-             "Pick a mechanism your rivals are not using, change one variable per round, and keep every candidate "
-             "measured on the same baseline. There is no separate winner rule: each track goes through the same "
+             "Choose an independent mechanism and compare your candidate with the shared passing baseline. "
+             "If related changes work together, test the combination and isolate their effects where useful. "
+             "Each track goes through the same "
              "gate, and the platform keeps the best gated candidate in its candidate archive (top-3)."),
     "recon": ("Read-only reconnaissance. Do not run tests and do not enqueue submissions (gate previews only). "
               "Read the problem repository, receipts, per-case and bottleneck views, then deliver one blueprint: "
@@ -202,7 +203,7 @@ def _handoff_narrative(workspace: Path, agent_id: str) -> str:
     return ""
 
 
-def replace_handover(workspace: Path, title: str, old_agents: list[str], direction: str) -> str:
+def replace_handover(workspace: Path, title: str, old_agents: list[str], reason: str) -> str:
     """Start-up handover for a replacement seat: the failures view plus the last handoff narratives.
 
     The narrative is usually still being written when the seat is replaced, so the block also names the
@@ -213,9 +214,8 @@ def replace_handover(workspace: Path, title: str, old_agents: list[str], directi
     from ..ledger import view as ledger_view
 
     ws = Path(workspace).expanduser().resolve()
-    lines = [f"Replacement seat for {title}: work the orthogonal direction '{direction}'. Do not repeat the "
-             "failed directions below; the platform replaced the previous seat because six paid attempts "
-             "produced no gain."]
+    lines = [f"Replacement seat for {title}. {reason} Use the recorded failures and retry conditions "
+             "when choosing your experiment."]
     try:
         failures = ledger_view.failures(ledger_store.read_problem(ws, title))[:8]
     except Exception:

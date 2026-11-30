@@ -23,17 +23,14 @@ from .seat_plan import DEVICE_HINT, MODES, expand_seats, normalize_specs, orthog
 from .seat_plan import seat_of, sprint_seats, track_name
 
 HANDOFF_DIRECTIVE = (
-    "This problem has six paid attempts without a threshold gain, so the platform is replacing this seat. "
+    "{reason} "
     "Write your handoff now, in at most 1500 characters, under exactly these five headings on their own lines: "
     "## Where I am / ## In the middle of / ## Uncommitted changes and paths / ## Next experiment / "
     "## Not yet in the ledger. Commit and push any work in progress, name real SHAs and paths, then stop at the "
     "next turn boundary. A replacement seat starts in the orthogonal '{direction}' direction and reads your "
     "handoff; do not start a new experiment after writing it."
 )
-REPLACE_TASK = ("Take over {title} from the replaced seat in the orthogonal '{direction}' direction. The two "
-                "previous live seats were asked to hand off and stop; do not repeat the failed directions in "
-                "your start-up handover. Change one variable, measure with parhelion_test, and hand a candidate "
-                "to parhelion_submit_gate only when the digest shows a measured gain.")
+REPLACE_TASK = ("Explore the orthogonal '{direction}' direction for {title}. " + seat_plan.TASKS["solo"])
 
 
 def _ready(manager, driver: str) -> bool:
@@ -167,7 +164,10 @@ def _replace_seats(manager, ws: Path, titles: list[str], *, preview: bool, drive
             out.append({"problem": title, "seat": seat_of(prior), "agent_id": prior["agent_id"],
                         "state": "existing", "handoff_to": [w["agent_id"] for w in live]})
             continue
-        direction = orthogonal_direction({seat_of(w) or str(w.get("axis") or "") for w in live})
+        resume_solo = not live and trigger == "manual"
+        direction = "open" if resume_solo else orthogonal_direction({seat_of(w) or w.get("axis") for w in live})
+        reason = ("The orchestrator requested a fresh seat." if trigger == "manual" else
+                  "A stagnation event records six paid attempts without a threshold gain.")
         used = {seat_of(w) for w in workers if str(w["problem"]).lower() == title.lower()}
         round_no = 1
         while f"replace-{round_no}" in used:
@@ -180,7 +180,7 @@ def _replace_seats(manager, ws: Path, titles: list[str], *, preview: bool, drive
             continue
         for worker in live:
             try:
-                manager.send_message(ws, worker["agent_id"], HANDOFF_DIRECTIVE.format(direction=direction))
+                manager.send_message(ws, worker["agent_id"], HANDOFF_DIRECTIVE.format(direction=direction, reason=reason))
             except (KeyError, RuntimeError, OSError) as exc:
                 slot.setdefault("warnings", []).append(f"{worker['agent_id']}: {exc}")
         if suspended or not ready:
@@ -190,8 +190,9 @@ def _replace_seats(manager, ws: Path, titles: list[str], *, preview: bool, drive
         try:
             result = manager.spawn_agent(
                 ws, driver=drv, problem=title, axis=seat, seat=seat, role_label="worker",
-                task=REPLACE_TASK.format(title=title, direction=direction), track=track_name(seat),
-                collab_mode="orthogonal", handover=replace_handover(ws, title, [w["agent_id"] for w in live], direction),
+                task=seat_plan.TASKS["solo"] if resume_solo else REPLACE_TASK.format(title=title, direction=direction),
+                track=track_name(seat), collab_mode="solo" if resume_solo else "orthogonal",
+                handover=replace_handover(ws, title, [w["agent_id"] for w in live], reason),
                 _sprint=True)
         except (OSError, ValueError, RuntimeError, SubprocessError) as exc:
             slot["reason"] = str(exc)
