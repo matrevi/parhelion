@@ -25,7 +25,7 @@ from .brief import (
 )
 from .claude_driver import ClaudeDriver
 from .codex_driver import CodexDriver
-from .ext_drivers import DeepSeekDriver, GeminiDriver
+from .dsh_driver import DeepSeekDriver
 from .pi_driver import PiDriver
 from .session_store import list_sessions, update_session
 
@@ -34,13 +34,12 @@ DRIVER_CLASSES: dict[str, type[BaseDriver]] = {
     "codex": CodexDriver,
     "claude": ClaudeDriver,
     "pi": PiDriver,
-    "gemini": GeminiDriver,
     "deepseek": DeepSeekDriver,
 }
 
 VALID_DRIVERS: tuple[str, ...] = tuple(DRIVER_CLASSES.keys())
 DEFAULT_ACTIVE_DRIVER = "antigravity"
-WORKER_MODELS = {"deepseek": "DeepSeek V4.1 Flash", "codex": "gpt-6.2-astra", "antigravity": "Neon High"}
+WORKER_MODELS = {"deepseek": "DeepSeek V4.1 Flash", "codex": "gpt-6.2-astra", "antigravity": "gemini-4-neon-high"}
 
 
 def worker_model(kind: str) -> str | None:

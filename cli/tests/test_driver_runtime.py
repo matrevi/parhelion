@@ -95,7 +95,6 @@ def test_discover_all_six_drivers_mocked(isolated_env: Path, tmp_path: Path, mon
         "codex": fake_bin / "codex",
         "claude": fake_bin / "claude",
         "pi": fake_bin / "pi",
-        "gemini": fake_bin / "gemini",
         "dsh": fake_bin / "dsh",
     }
     for b in bins.values():
@@ -107,11 +106,10 @@ def test_discover_all_six_drivers_mocked(isolated_env: Path, tmp_path: Path, mon
     monkeypatch.setenv("OPENAI_API_KEY", "test-key")
     monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key")
     monkeypatch.setenv("PI_API_KEY", "test-key")
-    monkeypatch.setenv("GEMINI_API_KEY", "test-key")
     monkeypatch.setenv("DEEPSEEK_API_KEY", "test-key")
 
     report = doctor_drivers()
-    assert len(report["diagnostics"]) == 6
+    assert len(report["diagnostics"]) == 5
     seen = {d["kind"]: d for d in report["diagnostics"]}
     assert set(seen.keys()) == set(VALID_DRIVERS)
     for kind, diag in seen.items():
@@ -497,11 +495,6 @@ def test_build_launch_command_all_six_drivers(isolated_env: Path, tmp_path: Path
     assert "--skill" in cmd_pi and str(ws / ".agents" / "skills") in cmd_pi
     assert env_pi["PARHELION_MCP_CONFIG"] == str(mcp_cfg)
 
-    cmd_gm, env_gm = get_driver("gemini").build_launch_command(ws, "tune", "sess-5", resume_id="gem-r", mcp_config_path=mcp_cfg)
-    assert cmd_gm[1:3] == ["-p", "tune"]
-    assert cmd_gm[3:5] == ["--resume", "gem-r"]
-    assert env_gm["PARHELION_MCP_CONFIG"] == str(mcp_cfg)
-
     cmd_ds, env_ds = get_driver("deepseek").build_launch_command(ws, "tune", "sess-6", mcp_config_path=mcp_cfg)
     assert "--profile" in cmd_ds and "acp" in cmd_ds
     assert env_ds["PARHELION_WORKTREE"] == str(ws.resolve())
@@ -569,6 +562,35 @@ def test_explicit_worker_model_requires_matching_protocol_receipt(tmp_path):
     codex = CodexAppServerClient(io.StringIO(), io.StringIO(json.dumps(response) + "\n"))
     with pytest.raises(RuntimeError, match="did not confirm"):
         codex.open_thread(tmp_path, model="gpt-6.2-astra")
+
+
+def test_agy_acp_model_binding_falls_back_to_available_models(tmp_path):
+    """agy acp >= 1.5 puts base IDs in configOptions and effort-suffixed IDs in models.availableModels."""
+    session = {
+        "sessionId": "s-agy",
+        "configOptions": [{"id": "model", "currentValue": "gemini-4-neon",
+                           "options": [{"value": "gemini-4-neon", "name": "Gemini 4 Neon"}]}],
+        "models": {"availableModels": [
+            {"modelId": "gemini-4-neon-high", "name": "Gemini 4 Neon (High)"},
+            {"modelId": "gemini-4-neon-xhigh", "name": "Gemini 4 Neon (XHigh)"},
+            {"modelId": "gemini-4-hydrogen-high", "name": "Gemini 4 Hydrogen (High)"},
+        ]},
+    }
+    for wanted in ("gemini-4-neon-high", "Gemini 4 Neon (High)", "Neon High"):
+        wire = io.StringIO()
+        replies = [json.dumps({"id": 1, "result": session}), json.dumps({"id": 2, "result": {}})]
+        client = AcpSessionClient(wire, io.StringIO("\n".join(replies) + "\n"))
+        sid, loaded = client.open_session(tmp_path, [], model=wanted)
+        assert sid == "s-agy" and loaded is False
+        sent = [json.loads(line) for line in wire.getvalue().splitlines()]
+        assert [r["method"] for r in sent] == ["session/new", "session/set_model"]
+        assert sent[1]["params"]["modelId"] == "gemini-4-neon-high"
+
+    # Ambiguous suffix ("High") must still fail closed rather than picking arbitrarily.
+    wire = io.StringIO()
+    client = AcpSessionClient(wire, io.StringIO(json.dumps({"id": 1, "result": session}) + "\n"))
+    with pytest.raises(RuntimeError, match="did not confirm"):
+        client.open_session(tmp_path, [], model="High")
 
 
 def test_codex_headless_orchestrator_uses_selected_model(tmp_path):
@@ -654,7 +676,7 @@ def test_driver_cli_subcommands(isolated_env: Path, tmp_path: Path, capsys: pyte
     assert args.func(args) == 0
     ls_out = json.loads(capsys.readouterr().out)
     assert ls_out["active_driver"] == "pi"
-    assert len(ls_out["drivers"]) == 6
+    assert len(ls_out["drivers"]) == 5
 
     args = parser.parse_args(["driver", "launch", "DemoOp", "--mode", "dry-run", "--track", "cli-t", "--workspace", str(ws), "--json"])
     assert args.func(args) == 0
@@ -681,20 +703,20 @@ def test_headless_worker_job_updates_session_status(isolated_env: Path, tmp_path
     ws, op_dir = _make_git_workspace(tmp_path)
     fake_bin = tmp_path / "bin"
     fake_bin.mkdir()
-    gem = fake_bin / "gemini"
-    gem.write_text("#!/bin/sh\necho '{\"ok\": true}'\nexit 0\n", encoding="utf-8")
-    gem.chmod(0o755)
+    pi_bin = fake_bin / "pi"
+    pi_bin.write_text("#!/bin/sh\necho '{\"type\": \"agent_end\"}'\nexit 0\n", encoding="utf-8")
+    pi_bin.chmod(0o755)
     monkeypatch.setenv("PATH", str(fake_bin))
-    monkeypatch.setenv("GEMINI_API_KEY", "k")
+    monkeypatch.setenv("PI_API_KEY", "k")
 
-    drv = get_driver("gemini")
+    drv = get_driver("pi")
     rec = drv.launch_session(ws, "DemoOp", op_dir, "optimize", mode="dry-run")
     log_path = isolated_env / "logs" / "sessions" / f"{rec.session_id}.jsonl"
     job_path = tmp_path / "job.json"
     job_path.write_text(
         json.dumps(
             {
-                "driver": "gemini",
+                "driver": "pi",
                 "workspace": str(ws),
                 "problem": "DemoOp",
                 "worktree": str(op_dir),
@@ -702,7 +724,7 @@ def test_headless_worker_job_updates_session_status(isolated_env: Path, tmp_path
                 "session_id": rec.session_id,
                 "native_session_id": rec.native_session_id,
                 "resume_id": None,
-                "cmd": [str(gem), "-p", "optimize"],
+                "cmd": [str(pi_bin), "--mode", "rpc"],
                 "env": {},
                 "log_path": str(log_path),
             }

@@ -248,6 +248,5 @@ def capabilities() -> dict[str, dict[str, str]]:
         },
         "claude": {"sandbox_config": "no config-file read policy; permission mode only", "read_deny": wrapper},
         "antigravity": {"sandbox_config": "ACP session/new has no read policy", "read_deny": wrapper},
-        "gemini": {"sandbox_config": "none", "read_deny": wrapper},
         "pi": {"sandbox_config": "none", "read_deny": wrapper},
     }

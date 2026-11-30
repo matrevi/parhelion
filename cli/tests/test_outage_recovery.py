@@ -42,8 +42,8 @@ def test_lifting_a_suspension_wakes_the_seats_the_outage_stopped(tmp_path, monke
                                ("dee-fault1", "error", "ACP session/prompt failed: Insufficient Balance"),
                                ("dee-admin1", "stopped", SUSPENDED_ERROR),
                                ("dee-crash1", "error", "Traceback: KeyError"),
-                               ("gem-susp01", "error", SUSPENDED_ERROR)):
-        store.create_agent({"agent_id": aid, "driver": "gemini" if aid.startswith("gem") else "deepseek",
+                               ("cod-susp01", "error", SUSPENDED_ERROR)):
+        store.create_agent({"agent_id": aid, "driver": "codex" if aid.startswith("cod") else "deepseek",
                             "problem": "Op", "worktree": str(ws)})
         store.update_agent(aid, status=status, error=error)
     mgr = AgentMeshManager()

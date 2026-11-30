@@ -56,14 +56,6 @@ struct AgentDriverStyle {
                     NSHomeDirectory() + "/Applications/DeepSeek Harness.app",
                 ]
             )
-        case "gemini":
-            return AgentDriverStyle(
-                code: "GEM",
-                displayName: "Gemini CLI",
-                accent: Color(red: 0.278, green: 0.588, blue: 0.890),        // Gemini Spark Blue #4796E3
-                secondaryAccent: Color(red: 0.569, green: 0.467, blue: 0.780), // Gemini Violet #9177C7
-                defaultAppPaths: []
-            )
         case "pi":
             return AgentDriverStyle(
                 code: "PI",

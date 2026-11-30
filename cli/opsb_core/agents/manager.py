@@ -808,7 +808,7 @@ class AgentMeshManager:
             dl = "claude://" if diag.get("gui_installed") else ""
             return dl, cmd, ("terminal" if bin_path else "deeplink")
 
-        if drv in ("pi", "gemini"):
+        if drv == "pi":
             exe = bin_path or drv
             cmd = f"cd {shlex.quote(wt)} && {shlex.quote(exe)}"
             return "", cmd, "terminal"

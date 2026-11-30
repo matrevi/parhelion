@@ -427,7 +427,7 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
         "inputSchema": {
             "type": "object",
             "properties": {
-                "driver": {"type": "string", "enum": ["antigravity", "codex", "claude", "deepseek", "pi", "gemini"]},
+                "driver": {"type": "string", "enum": ["antigravity", "codex", "claude", "deepseek", "pi"]},
                 "task": {"type": "string"},
                 "role_label": {"type": "string"},
                 "problem": {"type": "string"},

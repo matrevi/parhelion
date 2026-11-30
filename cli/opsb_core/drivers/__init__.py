@@ -1,4 +1,4 @@
-"""Parhelion Unified Single-Driver Runtime (`antigravity`, `codex`, `claude`, `pi`, `gemini`, `deepseek`)."""
+"""Parhelion Unified Single-Driver Runtime (`antigravity`, `codex`, `claude`, `pi`, `deepseek`)."""
 from __future__ import annotations
 
 from .antigravity_acp import AcpSessionClient, build_acp_mcp_servers
@@ -8,7 +8,7 @@ from .brief import compose_session_brief, prepare_session_worktree
 from .claude_driver import ClaudeDriver, ClaudeStreamJsonClient, coerce_claude_uuid
 from .codex_appserver import CodexAppServerClient
 from .codex_driver import CodexDriver, render_codex_config_toml
-from .ext_drivers import DeepSeekDriver, GeminiDriver
+from .dsh_driver import DeepSeekDriver
 from .macos_gui import (
     compact_prompt_for_url,
     inspect_macos_app_bundle,
@@ -45,7 +45,6 @@ __all__ = [
     "DRIVER_CLASSES",
     "DeepSeekDriver",
     "DriverDiagnostic",
-    "GeminiDriver",
     "PiDriver",
     "PiRpcClient",
     "SessionRecord",

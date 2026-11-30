@@ -177,13 +177,21 @@ class AcpSessionClient:
                 confirmed = (resp.get("result") or {}).get("configOptions") or []
                 if any(o.get("id") == config_id and o.get("currentValue") == matches[0] for o in confirmed):
                     return
-        else:
-            models = (session.get("models") or {}).get("availableModels") or []
-            ids = [m["modelId"] for m in models if model == m.get("modelId") or names(model) == names(m.get("name", ""))]
-            if len(ids) == 1:
-                resp = self.request("session/set_model", {"sessionId": sid, "modelId": ids[0]})
-                if "result" in resp and "error" not in resp:
-                    return
+                raise RuntimeError(f"ACP did not confirm worker model {model!r}")
+
+        # Some ACP servers (e.g. agy acp >= 1.5) put base models in configOptions and full
+        # model+effort IDs (like gemini-4-neon-high / "Gemini 4 Neon (High)") in models.availableModels.
+        models = (session.get("models") or {}).get("availableModels") or []
+        norm = names(model)
+        ids = [m["modelId"] for m in models
+               if model == m.get("modelId") or (norm and norm == names(m.get("name", "")))]
+        if not ids and norm:
+            ids = [m["modelId"] for m in models
+                   if names(m.get("name", "")).endswith(norm) or names(m.get("modelId", "")).endswith(norm)]
+        if len(ids) == 1:
+            resp = self.request("session/set_model", {"sessionId": sid, "modelId": ids[0]})
+            if "result" in resp and "error" not in resp:
+                return
         raise RuntimeError(f"ACP did not confirm worker model {model!r}")
 
     def open_session(

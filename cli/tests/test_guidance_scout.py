@@ -40,7 +40,7 @@ def ws(home):
 
 
 def test_available_harnesses_default_set_and_claude_opt_in(home):
-    assert availability.available({}) == ["antigravity", "codex", "pi", "gemini", "deepseek"]  # 4.3 behaviour
+    assert availability.available({}) == ["antigravity", "codex", "pi", "deepseek"]  # 4.3 behaviour
     assert availability.available({"agents": {"available_drivers": ["deepseek", "bogus"]}}) == ["deepseek"]
     assert availability.available({"agents": {"available_drivers": ["deepseek"]}, "allow_claude_workers": True}) \
         == ["deepseek", "claude"]

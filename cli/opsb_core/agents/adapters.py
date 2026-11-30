@@ -219,6 +219,8 @@ class AcpWorkerAdapter(BaseWorkerAdapter):
         env["PARHELION_AGENT_ID"] = self.agent_id
         if self.driver_kind == "deepseek":
             env["DSH_PERMISSION_MODE"] = "danger-full-access"
+        elif self.driver_kind == "antigravity" and "--dangerously-skip-permissions" not in cmd:
+            cmd = [*cmd, "--dangerously-skip-permissions"]
         proc = self._spawn_proc(cmd, env)
         assert proc.stdin is not None and proc.stdout is not None
         self._log_fh = self.log_path.open("a", encoding="utf-8")
