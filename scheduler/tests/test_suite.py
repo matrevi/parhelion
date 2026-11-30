@@ -37,7 +37,7 @@ def test_legacy_profile_converts_and_migrates(ws):
     suite = suites.load_suite(ws, "Op")
     assert suite["suite_version"] == 0 and suite["version"] == 2
     assert suite["variants"][0]["tier"] == "final"
-    assert suite["repeats"] == 4 and suite["warmup"] == 2 and suite["case_timeout"] == 600
+    assert suite["repeats"] == 4 and suite["warmup"] == 1 and suite["case_timeout"] == 600
     assert set(suite) == suites.SUITE_FIELDS
     written = suites.migrate(ws, "Op")
     assert written["suite_version"] == 1 and written["updated_at"]
@@ -69,8 +69,9 @@ def test_levels_follow_the_table():
     with pytest.raises(ValueError, match="Unknown case"):
         suites.select(cases(), suite, "standard", ids=["09"])
     assert suites.protocol(suite, "smoke") == {"warmup": 1, "repeats": 3, "timeout": 8, "tier": 2}
-    assert suites.protocol(suite, "standard") == {"warmup": 2, "repeats": 5, "timeout": 30, "tier": 1}
-    assert suites.protocol(suite, "final")["repeats"] == 7
+    assert suites.protocol(suite, "standard") == {"warmup": 1, "repeats": 5, "timeout": 30, "tier": 1}
+    assert suites.protocol(suite, "final")["repeats"] == 5
+    assert suites.protocol({**suite, "repeats": 2}, "final")["repeats"] == 3
     assert suites.protocol({**suite, "repeats": 9}, "final")["repeats"] == 9
     assert suites.requested_level(None, "adaptive") == "smoke"
     assert suites.requested_level(None, "all") == "standard"
@@ -95,6 +96,21 @@ def test_timed_ids_cover_official_cases_by_default():
         suites.normalize({"version": 2, "timing_scope": "some"})
     plain = [{**c, "perf": False} for c in cases()]
     assert suites.timed_ids(plain, suites.normalize({"version": 2})) == {"01", "02"}
+
+
+def test_timed_ids_excludes_correctness_only_variants():
+    all_cases = cases() + [
+        {"id": "local/wa-deadbeef-00", "source": "local", "perf": True, "origin": "wa-repro"},
+        {"id": "local/wa-deadbeef-01", "source": "local", "perf": True},  # prefix-only legacy variant
+        {"id": "local/hf-12345678-00", "source": "local", "perf": True, "origin": "hidden-final"},
+        {"id": "local/hf-12345678-01", "source": "local", "perf": True, "origin": "hidden_final"},
+        {"id": "local/custom-perf", "source": "local", "perf": True},
+    ]
+    default = suites.normalize({"version": 2})
+    assert suites.timed_ids(all_cases, default) == {"01", "02", "local/custom-perf"}
+    # Explicit suite["timed"] still overrides if an orchestrator ever requests it.
+    explicit = suites.normalize({"version": 2, "timed": ["local/wa-deadbeef-00"]})
+    assert suites.timed_ids(all_cases, explicit) == {"01", "02", "local/custom-perf", "local/wa-deadbeef-00"}
 
 
 @pytest.mark.parametrize("field,value", [("warmup", 11), ("warmup", -1), ("repeats", 0),

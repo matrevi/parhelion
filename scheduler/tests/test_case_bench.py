@@ -347,10 +347,10 @@ def test_standard_run_announces_and_reports_warm_timing(device, capsys):
     assert res["exit_code"] == 0 and res["formal"] and res["level"] == "standard"
     assert res["timing_source"] == "event_warm" and res["timing_score_eligible"] is True
     row = next(c for c in res["cases"] if c["id"] == "02")
-    assert row["min_us"] == 10.0 and row["median_us"] == 12.0 and row["cold_us"] == 550.0 and row["samples"] == 5
+    assert row["min_us"] == 10.0 and row["median_us"] == 11.0 and row["cold_us"] == 550.0 and row["samples"] == 3
     assert next(c for c in res["cases"] if c["id"] == "01")["timed"]  # every official case is timed
     cfg = sent(ws)[0]
-    assert cfg["timing"] == "perf" and cfg["warmup"] == 2 and cfg["repeats"] == 5 and cfg["tier"] == 1
+    assert cfg["timing"] == "perf" and cfg["warmup"] == 1 and cfg["repeats"] == 3 and cfg["tier"] == 1
     assert cfg["job_timeout"] == 15 * 2 and [c["timed"] for c in cfg["selected"]] == [True, True]
     line = bench.result_line(res)
     for key in bench.RESULT_KEYS:
@@ -362,7 +362,7 @@ def test_standard_run_announces_and_reports_warm_timing(device, capsys):
     digest = res["digest"]
     assert set(digest) == {"level", "suite_version", "formal", "summary", "failures", "timing",
                            "public", "baseline", "hint"}
-    assert digest["timing"]["cases"] == {cid: {"min_us": 10.0, "median_us": 12.0, "cold_us": 550.0} for cid in ("01", "02")}
+    assert digest["timing"]["cases"] == {cid: {"min_us": 10.0, "median_us": 11.0, "cold_us": 550.0} for cid in ("01", "02")}
     assert digest["public"] is None and digest["baseline"] is None
 
 
@@ -385,8 +385,22 @@ def test_smoke_and_final_protocols(device):
     assert final["hidden_variants"] == len(final["selected"]) - 3 > 0  # scheduler.hidden_final
     smoke_cfg, final_cfg = sent(ws)
     assert (smoke_cfg["warmup"], smoke_cfg["repeats"], smoke_cfg["timeout"], smoke_cfg["tier"]) == (1, 3, 8, 2)
-    assert (final_cfg["repeats"], final_cfg["timeout"], final_cfg["tier"]) == (7, 30, 1)
+    assert (final_cfg["warmup"], final_cfg["repeats"], final_cfg["timeout"], final_cfg["tier"]) == (1, 3, 30, 1)
     assert final_cfg["job_timeout"] == 30 * len(final["selected"])
+
+
+def test_wa_repro_variant_on_perf_base_is_not_timed_in_final(device):
+    ws, repo, sha = device
+    # Base case "02" is in PERF_CASES; a legacy wa-repro variant without perf=False inherits perf=True in catalog().
+    write_suite(ws, variants=[{
+        "id": "local/wa-deadbeef-00", "base": "02", "seed": 99,
+        "origin": "wa-repro", "receipt": "deadbeef", "tier": "final",
+    }])
+    final = bench.run(ws, "Op", repo, sha, "npu", level="final", stream=False)
+    assert "local/wa-deadbeef-00" in final["selected"]
+    assert "local/wa-deadbeef-00" not in final["timed"]
+    wa_row = next(c for c in final["cases"] if c["id"] == "local/wa-deadbeef-00")
+    assert wa_row["timed"] is False and wa_row["device_us"] == [] and wa_row["cold_samples_us"] == []
 
 
 def test_digest_reports_public_efficiency_and_baseline(device):

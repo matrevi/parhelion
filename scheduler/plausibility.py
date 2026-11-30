@@ -19,6 +19,8 @@ from __future__ import annotations
 import math
 from typing import Any
 
+from . import timing
+
 FACTOR = 3.0
 HISTORY_FACTOR = 2.0
 AGREE = 0.10
@@ -48,22 +50,42 @@ def _cold(doc: dict[str, Any]) -> bool:
     return (doc.get("settings") or {}).get("reuse_session") is False
 
 
+def _source(row: dict[str, Any]) -> str:
+    return "profiler" if row.get("timing_source") == "profiler" else "event"
+
+
+def _value(doc: dict[str, Any], row: dict[str, Any], source: str) -> float | None:
+    value = timing.doc_value(doc, row, source)
+    if value is None and _source(row) == source and _positive(row.get("min_us")):
+        return float(row["min_us"])
+    return value
+
+
+def _agree(doc_a: dict[str, Any], row_a: dict[str, Any], doc_b: dict[str, Any], row_b: dict[str, Any]) -> bool:
+    """Compare two readings of the same input on a shared timing source (profiler if both have it, else event)."""
+    sources = (_source(row_a), "event") if _source(row_a) != "event" else ("event",)
+    for src in sources:
+        va, vb = _value(doc_a, row_a, src), _value(doc_b, row_b, src)
+        if va is not None and vb is not None:
+            return abs(va - vb) <= AGREE * min(va, vb)
+    return False
+
+
 def unconfirmed(docs: list[dict[str, Any]]) -> dict[str, set[str]]:
     """``{run_id: case IDs}`` of flagged readings no other run of the same SHA has confirmed."""
-    by_input: dict[tuple[str, str], list[tuple[str, bool, float]]] = {}
+    by_input: dict[tuple[str, str], list[tuple[str, bool, dict[str, Any], dict[str, Any]]]] = {}
     for doc in docs:
         for row in _readings(doc):
             by_input.setdefault((str(doc.get("sha")), row["key"]), []).append(
-                (str(doc.get("run_id")), _cold(doc), float(row["min_us"])))
+                (str(doc.get("run_id")), _cold(doc), doc, row))
     out: dict[str, set[str]] = {}
     for doc in docs:
         run, cold = str(doc.get("run_id")), _cold(doc)
         for row in _readings(doc):
             if not row.get("implausible"):
                 continue
-            value = float(row["min_us"])
-            confirmed = any(other != run and (cold or other_cold) and abs(value - w) <= AGREE * min(value, w)
-                            for other, other_cold, w in by_input[(str(doc.get("sha")), row["key"])])
+            confirmed = any(other != run and (cold or other_cold) and _agree(doc, row, other_doc, other_row)
+                            for other, other_cold, other_doc, other_row in by_input[(str(doc.get("sha")), row["key"])])
             if not confirmed:
                 out.setdefault(run, set()).add(row["id"])
     return out
@@ -72,6 +94,27 @@ def unconfirmed(docs: list[dict[str, Any]]) -> dict[str, set[str]]:
 def gate_minimum(doc: dict[str, Any], row: dict[str, Any], blocked: dict[str, set[str]]) -> bool:
     """Whether a reading may serve as gate evidence."""
     return row.get("id") not in blocked.get(str(doc.get("run_id")), set())
+
+
+def _history_by_source(reports: list[dict[str, Any]]) -> dict[tuple[str, str], dict[str, float]]:
+    """Per ``(input key, timing source)``: the best usable earlier reading and largest earlier jump."""
+    blocked = unconfirmed(reports)
+    out: dict[tuple[str, str], dict[str, float]] = {}
+    for doc in sorted(reports, key=lambda d: d.get("finished_at") or ""):
+        if doc.get("timing_score_eligible") is not True:
+            continue
+        for row in _readings(doc):
+            if not gate_minimum(doc, row, blocked):
+                continue
+            for src in timing.SOURCES:
+                value = _value(doc, row, src)
+                if value is None:
+                    continue
+                seen = out.setdefault((row["key"], src), {"best": value, "max_jump": 1.0})
+                if value < seen["best"]:
+                    seen["max_jump"] = max(seen["max_jump"], seen["best"] / value)
+                    seen["best"] = value
+    return out
 
 
 def history(reports: list[dict[str, Any]]) -> dict[str, dict[str, float]]:
@@ -96,7 +139,7 @@ def check(report: dict[str, Any], rows: dict[str, dict[str, Any]], reports: list
           bandwidth: float | None = None, factor: float = FACTOR,
           history_factor: float = HISTORY_FACTOR) -> list[str]:
     """Flag this run's implausible readings in place (``row["implausible"]``); return their IDs."""
-    earlier = history([d for d in reports if d.get("run_id") != report.get("run_id")])
+    earlier = _history_by_source([d for d in reports if d.get("run_id") != report.get("run_id")])
     flagged = []
     for key in report.get("selected") or []:
         row = rows.get(key) or {}
@@ -109,7 +152,7 @@ def check(report: dict[str, Any], rows: dict[str, dict[str, Any]], reports: list
             detail["floor_us"] = round(floor, 3)
             if value < floor:
                 reasons.append(f"below the bandwidth floor of {floor:.3g} us")
-        seen = earlier.get(row.get("key"))
+        seen = earlier.get((row.get("key"), _source(row)))
         if seen:
             jump = seen["best"] / value
             detail.update(previous_best_us=round(seen["best"], 3), jump=round(jump, 3))

@@ -115,24 +115,26 @@ def prepare(repo, cfg, root, update):
 def execute_case(sample, cfg, plan, update):
     """Fallback lane execution: warm paths run first and only feed ``cold``."""
     progress = dict(plan["progress"], phase="execute", started_epoch=time.time(), timeout_sec=cfg["timeout"])
-    for index, part in enumerate(plan["parts"], 1):
-        for stage, paths, sink in (("warm", part.get("warm") or [], plan.setdefault("cold", [])),
-                                   ("run", part["runs"], plan["samples"])):
-            samples = []
-            for repeat, path in enumerate(paths, 1):
-                update(dict(progress, part=index, parts=len(plan["parts"]), repeat=repeat, repeats=len(paths),
-                            stage=stage))
-                # The budget limits each execution, as the judge does, not the sum of the repeats.
-                result = sample.execute(path, plan["timed"], time.monotonic() + cfg["timeout"])
-                if result["status"] != "PASS":
-                    if result["status"] == "TLE":
-                        result = dict(result, detail=result["detail"] + " (broker unavailable)")
-                    plan["error"] = result
-                    return
-                samples.append(result["us"])
-                if not cfg.get("reuse_session", True):
-                    sample.close()
-            sink.append(samples)
+    try:
+        for index, part in enumerate(plan["parts"], 1):
+            for stage, paths, sink in (("warm", part.get("warm") or [], plan.setdefault("cold", [])),
+                                       ("run", part["runs"], plan["samples"])):
+                samples = []
+                for repeat, path in enumerate(paths, 1):
+                    update(dict(progress, part=index, parts=len(plan["parts"]), repeat=repeat, repeats=len(paths),
+                                stage=stage))
+                    # The budget limits each execution, as the judge does, not the sum of the repeats.
+                    result = sample.execute(path, plan["timed"], time.monotonic() + cfg["timeout"])
+                    if result["status"] != "PASS":
+                        if result["status"] == "TLE":
+                            result = dict(result, detail=result["detail"] + " (broker unavailable)")
+                        plan["error"] = result
+                        return
+                    samples.append(result["us"])
+                sink.append(samples)
+    finally:
+        if not cfg.get("reuse_session", True):
+            sample.close()
 
 
 def _execute_lane(repo, cfg, ready):

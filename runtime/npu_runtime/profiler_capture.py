@@ -148,7 +148,7 @@ def sample_class(base):
         def execute(self, path, timed, deadline):
             began = time.time()
             result = super().execute(path, timed, deadline)
-            if result["status"] == "PASS" and self.runs:
+            if timed and result["status"] == "PASS" and self.runs:
                 self.runs[-1]["windows"].append((str(path), began * 1e6, time.time() * 1e6))
             return result
 

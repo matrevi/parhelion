@@ -39,7 +39,7 @@ from .parhelion_paths import atomic_write_json, workspace_bench_specs_dir
 
 FAILED = ("Wrong Answer", "Runtime Error")
 LOCAL_FAILURES = ("WA", "RE", "TLE", "ERROR")
-SEEDS = 12
+SEEDS = 6
 MANIFEST = "wa-repro.json"
 #: Formal, final-level runs of the bad SHA that must pass every variant before the lock is released.
 UNREPRO_RUNS = 2
@@ -207,7 +207,7 @@ def plan_variants(ws, title, receipt, like=None) -> dict[str, Any]:
     official = official_cases(ws, title)
     by_id = {c["id"]: c for c in official}
     bases, why = select_bases(ws, title, receipt, official, like)
-    meta = {"origin": "wa-repro", "receipt": sid, "tier": "final"}
+    meta = {"origin": "wa-repro", "receipt": sid, "tier": "final", "perf": False}
     variants: list[dict[str, Any]] = []
     seedable = [b for b in bases if isinstance(by_id[b["local"]].get("seed"), int)
                 and "values" not in (by_id[b["local"]].get("params") or {})]

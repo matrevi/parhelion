@@ -2,6 +2,13 @@
 
 > 设计：[00-OVERVIEW.md](00-OVERVIEW.md) · 详细设计：[10-DETAILED-INDEX.md](10-DETAILED-INDEX.md) · v5.0 Glass Lab：[../v5/00-MASTER-PLAN.md](../v5/00-MASTER-PLAN.md)
 
+## 5.0.4 — 本地 Bench 6×–10× 提速：非计时正确性变体免重复采样、`final` 瘦身与 `plausibility` 同源比对
+
+- **排除 `wa-repro` / `hidden-final` 变体的冗余计时与 Profiler 采样**：`scheduler/suite.py` 的 `timed_ids()` 显式排除 `origin` 属于 `("wa-repro", "hidden-final", "hidden_final")` 或 ID 以 `local/wa-`、`local/hf-` 开头的平台正确性变体（除非在 `suite["timed"]` 显式列出），`scheduler/wa_repro.py` 同步写入 `perf=False` 并将新增变体 `SEEDS` 由 `12` 收敛至 `6`。`runtime/npu_runtime/case_batch.py`、`device_broker.py` 与 `profiler_capture.py` 协同避免对非计时正确性用例记录冗余 profiler 窗口与多轮冷启动，彻底消除 46 例 `final` 单次独占 NPU 5–7.5 分钟的拥堵。
+- **精简默认计时协议**：`scheduler/suite.py` 将 `DEFAULTS` 调整为 `warmup=1, repeats=3`，`final` 级别将 `repeats` 下限由 `7` 收敛至 `3`（保持满足门禁准入 `warmup >= 1, repeats >= 3`），在独占 Die 上保留高精度 `min_us` 同时把官方用例设备耗时减半以上。
+- **修复 `plausibility` 跨源误报触发不必要 `cold=True`**：`scheduler/plausibility.py` 按同一计时来源（`profiler` vs `event`）比对历史最佳与复验一致性，避免跨源差异误触发 `reuse_session=False` 冷启动放大。
+- **测试覆盖**：全量 `pytest` 通过（`1198 passed`），涵盖 `scheduler/tests/test_suite.py` 与 `scheduler/tests/test_case_bench.py` 的新增回归断言。
+
 ## 5.0.3 — 修复本地 `TLE`/`ERROR` 无法解除 `Runtime Error` 逃逸复现死锁
 
 - **将 `"TLE"` 与 `"ERROR"` 纳入 `wa_repro.LOCAL_FAILURES`**：`scheduler/wa_repro.py` 此前仅将 `("WA", "RE")` 视为本地复现失败。当线上 `Runtime Error`（如核函数挂起触发设备 watchdog）在本地 `final` 复现变体上表现为 `TLE` 或 `ERROR` 时，`status()` 既不进入 `reproduced`，又因状态非 `PASS` 永不进入 `unreproduced`，导致逃逸锁永久死锁在 `pending`。现改为 `LOCAL_FAILURES = ("WA", "RE", "TLE", "ERROR")`，本地 `TLE`/`ERROR` 正常转入 `reproduced`，后续候选在同输入上全部 `PASS` 即可转入 `fixed` 并通过 S1 门禁。

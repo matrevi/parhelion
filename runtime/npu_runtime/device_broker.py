@@ -442,34 +442,39 @@ class Broker:
         groups = {"warm": [], "run": []}
         executed = {"warm": [], "run": []}
         long_case = False
-        for number, part in enumerate(parts, 1):
-            for phase in ("warm", "run"):
-                paths = part.get("warm" if phase == "warm" else "runs") or []
-                values, done = [], []
-                for repeat, path in enumerate(paths, 1):
-                    # Seconds-long executions gain no timing precision from more repeats, and every
-                    # repeat holds the only device: one warmup and two timed runs are enough.
-                    if long_case and repeat > (1 if phase == "warm" else LONG_RUN_REPEATS):
-                        break
-                    if job.cancelled:
-                        return None
-                    step = dict(index=case["index"], id=case["id"], part=number, parts=len(parts),
-                                repeat=repeat, repeats=len(paths), phase=phase)
-                    record["case_progress"] = dict(base, part=number, parts=len(parts), repeat=repeat,
-                                                   repeats=len(paths), stage=phase)
-                    self._write_session(record)
-                    job.send("progress", **step)
-                    began = time.monotonic()
-                    result = sample.execute(path, timed, min(time.monotonic() + job.case_timeout, job_deadline))
-                    if result["status"] != "PASS":
-                        return result
-                    long_case = long_case or time.monotonic() - began >= LONG_RUN_SEC
-                    values.append(result["us"])
-                    done.append(path)
-                    if not job.reuse_session:
-                        sample.close()
-                groups[phase].append(values)
-                executed[phase].append(done)
+        try:
+            for number, part in enumerate(parts, 1):
+                for phase in ("warm", "run"):
+                    paths = part.get("warm" if phase == "warm" else "runs") or []
+                    values, done = [], []
+                    for repeat, path in enumerate(paths, 1):
+                        # Seconds-long executions gain no timing precision from more repeats, and every
+                        # repeat holds the only device: one warmup and two timed runs are enough.
+                        if long_case and repeat > (1 if phase == "warm" else LONG_RUN_REPEATS):
+                            break
+                        if job.cancelled:
+                            return None
+                        step = dict(index=case["index"], id=case["id"], part=number, parts=len(parts),
+                                    repeat=repeat, repeats=len(paths), phase=phase)
+                        record["case_progress"] = dict(base, part=number, parts=len(parts), repeat=repeat,
+                                                       repeats=len(paths), stage=phase)
+                        self._write_session(record)
+                        job.send("progress", **step)
+                        began = time.monotonic()
+                        result = sample.execute(path, timed, min(time.monotonic() + job.case_timeout, job_deadline))
+                        if result["status"] != "PASS":
+                            return result
+                        long_case = long_case or time.monotonic() - began >= LONG_RUN_SEC
+                        values.append(result["us"])
+                        done.append(path)
+                    groups[phase].append(values)
+                    executed[phase].append(done)
+        finally:
+            # Cold mode (`reuse_session=False`) gives every case its own fresh device session while
+            # letting warmup + warm repeats of that case share the session instead of restarting
+            # ACL on every single repeat.
+            if not job.reuse_session:
+                sample.close()
         return {"status": "PASS", "samples": [sum(g) for g in zip(*groups["run"])],
                 "cold": [sum(g) for g in zip(*groups["warm"])], "detail": "",
                 "paths": list(zip(executed["warm"], executed["run"]))}
@@ -521,7 +526,7 @@ class Broker:
                 result = self._run_case(job, sample_for(case), case, record, job_deadline)
                 if result is None or job.cancelled:
                     break
-                if capture is not None and result["status"] == "PASS":
+                if capture is not None and result["status"] == "PASS" and case.get("timed"):
                     profiled[case["index"]] = result["paths"]
                 by_job = result["status"] == "TLE" and time.monotonic() >= job_deadline - 0.05
                 if result["status"] == "TLE" and by_job:

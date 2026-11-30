@@ -34,8 +34,10 @@ TIMING_SCOPES = ("official", "perf")
 VARIANT_ORIGIN_FIELDS = {"origin", "receipt", "judge_testcase_id", "mapped", "hidden_class"}
 VARIANT_FIELDS = {"id", "base", "params", "seed", "name", "perf", "tier", "transform"} | VARIANT_ORIGIN_FIELDS
 PROFILE_FIELDS = ("version", "variants", "buckets", "timing", "repeats", "case_timeout", "strict_fp32", "reuse_session")
-DEFAULTS = {"warmup": 2, "repeats": 5, "case_timeout": 15, "reuse_session": True}
+DEFAULTS = {"warmup": 1, "repeats": 3, "case_timeout": 15, "reuse_session": True}
 RANGES = {"warmup": (0, 10), "repeats": (1, 50), "case_timeout": (1, 600)}
+CORRECTNESS_ONLY_ORIGINS = frozenset({"wa-repro", "hidden-final", "hidden_final"})
+CORRECTNESS_ONLY_PREFIXES = ("local/wa-", "local/hf-")
 
 
 def is_worker() -> bool:
@@ -246,17 +248,26 @@ def _timing_scope(doc):
     return scope
 
 
+def _correctness_only(case) -> bool:
+    """Platform-generated correctness variants (wa-repro, hidden-final) never inherit perf timing."""
+    return (case.get("origin") in CORRECTNESS_ONLY_ORIGINS
+            or str(case.get("id", "")).startswith(CORRECTNESS_ONLY_PREFIXES))
+
+
 def timed_ids(cases, suite) -> set:
     """Cases whose device time is measured.
 
     The judge times and scores every official case, so by default every official case is
     timed (scope ``official``), together with performance-marked cases and the suite's
-    explicit list. Scope ``perf`` restricts timing to the marked and listed cases; with
-    nothing marked it still falls back to every official case.
+    explicit list. Correctness-only platform variants (``wa-repro``, ``hidden-final``)
+    do not inherit ``perf`` timing unless explicitly listed in ``suite["timed"]``.
+    Scope ``perf`` restricts timing to the marked and listed cases; with nothing marked
+    it still falls back to every official case.
     """
     known = {c["id"] for c in cases}
     official = {c["id"] for c in cases if c["source"] == "official"}
-    timed = {c["id"] for c in cases if c.get("perf")} | (set(suite.get("timed", [])) & known)
+    explicit = set(suite.get("timed", [])) & known
+    timed = {c["id"] for c in cases if c.get("perf") and not _correctness_only(c)} | explicit
     if suite.get("timing_scope", "official") == "official":
         return timed | official
     return timed or official
@@ -291,7 +302,7 @@ def protocol(suite, level) -> dict:
         return {"warmup": 1, "repeats": 3, "timeout": min(suite["case_timeout"], 8), "tier": TIERS[level]}
     if level not in ("standard", "final"):
         raise ValueError(f"Unknown level: {level}")
-    repeats = max(suite["repeats"], 7) if level == "final" else suite["repeats"]
+    repeats = max(suite["repeats"], 3) if level == "final" else suite["repeats"]
     return {"warmup": suite["warmup"], "repeats": repeats, "timeout": suite["case_timeout"], "tier": TIERS[level]}
 
 
