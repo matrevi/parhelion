@@ -415,8 +415,9 @@ class CodexWorkerAdapter(BaseWorkerAdapter):
             self.stop()
             raise
         if self._seat:
-            prompt = ("Use native shell, file tools and Git in your private /workspace checkout. "
-                      "Use worker MCP for contest tests, gate and official submission.\n" + prompt)
+            prompt = ("Your private checkout is /workspace. Commit there and call parhelion_test with the full "
+                      "commit SHA. The platform publishes that SHA to your seat branch before testing it. "
+                      "Use worker MCP for evidence, gate previews, queueing and official receipts.\n" + prompt)
         res = client.start_turn(self.native_session_id, prompt, approval_policy="never", sandbox="workspace-write")
         return str(res.get("text") or "Codex turn completed.")
 

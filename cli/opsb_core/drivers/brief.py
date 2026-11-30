@@ -199,7 +199,9 @@ def compose_session_brief(
         f"# {title} · {role or 'worker'} (weight x{diff})",
         f"Goal: {' '.join(goal.split()) or 'Raise this problem’s official score with measured, gated candidates.'}",
         f"Worktree `{wt}`" + (f" on branch `{branch}`" if branch else "")
-        + "; commit there, `git push origin HEAD`, hand over full SHAs.",
+        + ("; commit in /workspace and pass the full SHA to parhelion_test for publication."
+           if driver == "codex" and wt.parent.name == ".worktrees" else
+           "; commit there, `git push origin HEAD`, hand over full SHAs."),
     ]
     if _template_layout(repo_dir):
         lines.append("Edit only `kernel.asc` (new *.asc/*.h allowed, no new main()); `main.asc` `sample.py` "
