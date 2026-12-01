@@ -10,8 +10,8 @@ struct SettingsRootView: View {
             DriverSettingsTab()
                 .tabItem { Label(lang.tr("Harness 驱动", "Harness Drivers"), systemImage: "terminal.fill") }
 
-            SSHSettingsTab()
-                .tabItem { Label(lang.tr("NPU SSH 连接", "NPU SSH"), systemImage: "network") }
+            CANNLabSettingsTab()
+                .tabItem { Label(lang.tr("CANNLab 云主机", "CANNLab"), systemImage: "server.rack") }
 
             AccountsSettingsTab()
                 .tabItem { Label(lang.tr("平台账号认证", "Accounts"), systemImage: "person.badge.key.fill") }

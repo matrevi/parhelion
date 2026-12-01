@@ -41,6 +41,12 @@ final class ContestStore: ObservableObject {
     @Published var activeSSHHost: String = "npu"
     /// Device pool, primary included (`opsb ssh pool`).
     @Published var sshPool: [String] = []
+    @Published var cannlabStatus: CANNLabStatusResponse?
+    @Published var isLoadingCANNLab: Bool = false
+    @Published var cannlabBusyEnvs: Set<String> = []
+    @Published var cannlabError: String?
+    @Published var cannlabTestResult: SSHTestResult?
+    var cannlabPollTimer: Timer?
 
     @Published var selectedWorkspace: String = ""
     @Published var selectedProblemTitle: String? = nil
@@ -87,6 +93,7 @@ final class ContestStore: ObservableObject {
     deinit {
         streamTask?.cancel()
         fallbackTimer?.invalidate()
+        cannlabPollTimer?.invalidate()
     }
 
     func bootstrap() async {

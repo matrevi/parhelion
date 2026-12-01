@@ -78,6 +78,10 @@ def upsert_ssh_config_block(entry: dict[str, Any]) -> None:
     ]
     if entry.get("identity_file"):
         lines.append(f"    IdentityFile {entry['identity_file']}")
+    if entry.get("identities_only"):
+        lines.append("    IdentitiesOnly yes")
+    if entry.get("strict_host_key_checking"):
+        lines.append(f"    StrictHostKeyChecking {entry['strict_host_key_checking']}")
     lines.append(end_tag)
     block = "\n".join(lines) + "\n"
 

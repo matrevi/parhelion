@@ -2,6 +2,24 @@
 
 > 设计：[00-OVERVIEW.md](00-OVERVIEW.md) · 详细设计：[10-DETAILED-INDEX.md](10-DETAILED-INDEX.md) · v5.0 Glass Lab：[../v5/00-MASTER-PLAN.md](../v5/00-MASTER-PLAN.md)
 
+## 5.5.0 — 多账号 CANNLab 云主机编排、卡时监控、轮询抢卡与隧道直连
+
+> 取代原设置中的 NPU SSH 配置页；需重启守护进程并重编安装 `Parhelion.app`（`5.5.0` build `61`）。
+
+- **多账号 CANNLab 凭据与配置隔离（CLI + GUI）**：
+  - 新增 `cli/opsb_core/services/cannlab_core.py`、`cannlab_login.py`、`cannlab_service.py` 与 `opsb cannlab account add|login|logout|remove|web-token|import-zip`。
+  - 默认自动识别系统 `cannlab` 主账号；其余账号使用独立 `~/.parhelion/cannlab-profiles/<id>` 隔离 `HOME`、`credentials.json`、私钥与隧道操作记录。支持无痕/手动回调（PTY `cannlab login --manual`）、浏览器回调与凭据 ZIP 导入。
+  - `cli/opsb_core/worker_sandbox.py` 将 `cannlab_accounts.json` 与 `cannlab-profiles` 纳入 macOS Seatbelt 禁读列表。
+- **1-N 服务器启停、隧道绑定与错误诊断**：
+  - 支持单/多服务器并发或批量启停、异常重启恢复（`env recover`）与信息检查（`env inspect`）。
+  - 结构化识别资源不足（`devenv.0003` / `unschedulable` / `no_resources`）、卡时耗尽（`quota_exhausted`）、认证失效（`auth_error`）、运行异常（`runtime_exception`）与隧道故障（`tunnel_error`）。
+  - `opsb cannlab connect` 自动建立后台 `cannlab port-forward` 隧道、软链账号私钥至 `~/.ssh/`、写入受管 `~/.ssh/config`（含 `IdentitiesOnly yes` 与 `StrictHostKeyChecking accept-new`），并可一键设为主主机或加入设备池。
+- **后台轮询抢卡（`opsb cannlab poll`）**：
+  - 新增 `cli/opsb_core/services/cannlab_poll.py`，针对资源不足自动按配置间隔后台重试，遇到认证或额度错误立即停并报错；成功开机后可自动建立隧道并绑定 Parhelion 主机/设备池。
+- **卡时状态与设置界面替换**：
+  - 新增 `cli/opsb_core/services/cannlab_quota.py`：支持接入 GitCode 网页 Token 查询 `overview?type=cann`（A2/A3/A5 卡时与 CPU 核时、CANN 积分），并持续记录本地观测运行时长与估算卡时。
+  - 新增 `Sources/Parhelion/Features/Settings/CANNLabSettingsTab.swift`、`CANNLabSheets.swift`、`Domain/CANNLabModels.swift`、`Core/OpsRepository+CANNLab.swift` 与 `Features/Contest/ContestStore+CANNLab.swift`，在 `SettingsRootView.swift` 中替换 `SSHSettingsTab`（保留折叠式外部非 CANNLab SSH 主机列表以兼容既有别名）。
+
 ## 5.4.1 — 三题端到端实测修复包：CTMM 归因净化、隔离流水线合流、ACP 兼容与一键整组派发
 
 > 需重启守护进程生效；建议同步重编安装 `Parhelion.app`（`5.4.1` build `60`）。
