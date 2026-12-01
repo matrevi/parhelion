@@ -35,7 +35,7 @@ from copy import deepcopy
 from typing import Any
 
 from . import judge_cases, pairing, plausibility, receipts, timing
-from .parhelion_paths import atomic_write_json
+from .parhelion_paths import atomic_write_json, sanitize_json_value
 
 MAP_FILE = ".case-map.json"
 SCALE_OUTLIER = 4.0      # local/judge ratio beyond which a sized case is another workload
@@ -50,8 +50,8 @@ def map_path(workspace: pathlib.Path, title: str) -> pathlib.Path:
 
 _REPORTS: dict[str, tuple[tuple[int, int], Any]] = {}
 _FileSig = tuple[int, int] | None
-_EvidenceSig = tuple[tuple[int, int, str], _FileSig, tuple[_FileSig, _FileSig], _FileSig]
-_CURRENT_CACHE: dict[tuple[str, str, bool], tuple[_EvidenceSig, dict[str, Any]]] = {}
+_EvidenceSig = tuple[tuple[int, int, str], _FileSig, tuple[_FileSig, _FileSig]]
+_CURRENT_CACHE: dict[tuple[str, str], tuple[_EvidenceSig, _FileSig, bool, dict[str, Any]]] = {}
 
 
 def _report(path: pathlib.Path) -> Any:
@@ -298,7 +298,7 @@ def _file_sig(path: pathlib.Path) -> _FileSig:
         return None
 
 
-def _evidence_sig(workspace: pathlib.Path, title: str, path: pathlib.Path) -> _EvidenceSig:
+def _disk_evidence_sig(workspace: pathlib.Path, title: str) -> _EvidenceSig:
     count = 0
     newest: tuple[int, str] | None = None
     for mtime, report in _report_stats(workspace, title):
@@ -308,31 +308,43 @@ def _evidence_sig(workspace: pathlib.Path, title: str, path: pathlib.Path) -> _E
         count += 1
     results = workspace / "results"
     board = (_file_sig(results / "live-board-tbest.json"), _file_sig(results.joinpath(*judge_cases.LIVE_BOARD)))
-    return (count, *(newest or (0, ""))), _file_sig(results / "submit-queue-outcome.jsonl"), board, _file_sig(path)
+    return (count, *(newest or (0, ""))), _file_sig(results / "submit-queue-outcome.jsonl"), board
 
 
 def current(workspace: pathlib.Path, title: str, *, rebuild: bool = False, write: bool = True) -> dict[str, Any]:
-    """The stored map, rebuilt when its evidence changed (or on ``rebuild``); written only on change."""
+    """The stored map, rebuilt when its evidence changed or on ``rebuild``."""
     path = map_path(workspace, title)
-    key = (str(workspace), title, bool(write))
-    signature = _evidence_sig(workspace, title, path)
+    key = (str(workspace), title)
+    signature = _disk_evidence_sig(workspace, title)
+    map_sig = _file_sig(path)
     cached = _CURRENT_CACHE.get(key)
-    if not rebuild and cached is not None and cached[0] == signature:
-        return deepcopy(cached[1])
+    if not rebuild and cached is not None:
+        cached_evidence, cached_map, persisted, cached_doc = cached
+        if (cached_evidence, cached_map) == (signature, map_sig) and (not write or persisted):
+            return deepcopy(cached_doc)
+
+    disk_sig = sanitize_json_value(signature)
     try:
         stored = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         stored = None
+    if not rebuild and isinstance(stored, dict) and stored.get("title") == title and stored.get("evidence_sig") == disk_sig:
+        _CURRENT_CACHE[key] = (signature, map_sig, True, stored)
+        return deepcopy(stored)
+
     doc = build(workspace, title)
-    if isinstance(stored, dict) and not rebuild and {k: v for k, v in stored.items() if k != "built_at"} == doc:
+    if (not rebuild and isinstance(stored, dict)
+            and {k: v for k, v in stored.items() if k not in ("built_at", "evidence_sig")} == doc):
         doc = stored
     else:
         doc["built_at"] = datetime.datetime.now(datetime.timezone.utc).isoformat()
-        if write and (path.parent.is_dir() or rebuild):
-            atomic_write_json(path, doc)
-            # Keep the pre-build evidence signature so concurrent evidence writes trigger a rebuild.
-            signature = (*signature[:-1], _file_sig(path))
-    _CURRENT_CACHE[key] = (signature, deepcopy(doc))
+    persisted = write and (path.parent.is_dir() or rebuild)
+    if persisted:
+        doc["evidence_sig"] = disk_sig
+        atomic_write_json(path, doc)
+        map_sig = _file_sig(path)
+    # Keep the pre-build evidence signature so concurrent evidence writes trigger a rebuild.
+    _CURRENT_CACHE[key] = (signature, map_sig, persisted, deepcopy(doc))
     return doc
 
 

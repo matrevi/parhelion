@@ -2,6 +2,17 @@
 
 > 设计：[00-OVERVIEW.md](00-OVERVIEW.md) · 详细设计：[10-DETAILED-INDEX.md](10-DETAILED-INDEX.md) · v5.0 Glass Lab：[../v5/00-MASTER-PLAN.md](../v5/00-MASTER-PLAN.md)
 
+## 5.6.2 — 冷刷新跨进程加速、ACP 压缩防卡死与 CTMM 蒸馏提速
+
+- **消除 `cold_recompute_ms` 21s 尖峰（跨进程签名磁盘缓存）**：
+  - `scheduler/case_map.py`：将 `evidence_sig` 持久化进 `.case-map.json` 并统一 `write=True/False` 缓存查找，冷启动子进程在证据未变时跳过全量 `build()`。
+  - `scheduler/cli_bridge.py`：在 `state_dir` 下新增带证据/配置签名校验的有界磁盘缓存 `held_verdict_cache.json` 与 `history_est_cache.json`，大幅削减重复的 `HELD` 门禁评估与历史 `COMPLETED` 回放估算。
+- **修复 ACP `compact()` 把 worker 困在 `status="compacting"` 及 404 会话自愈**：
+  - `cli/opsb_core/agents/adapters.py`：`AcpWorkerAdapter.compact()` 在调用 `send_prompt` 前立即落位 `native_session_id`，并为真实生产压缩种子追加禁调工具只回 `ACK` 护栏（`COMPACT_SEED_ACK_GUARD`），避免模型在种子回合直接展开多分钟编码循环；`send_turn()` 捕获上游 `NOT_FOUND (code 404)` 时自动清会话并标记 `context_lost=True`，下回合自动无缝重建。
+- **提升 CTMM 蒸馏消费吞吐 3×**：
+  - `cli/opsb_core/guidance/monitor.py`：`memory_housekeeping` 每次轮询默认消费 `max_jobs=6`（可由 `collective_memory.distill_batch_size` 配置），消除 19 并发席位下的队列积压滞后。
+- App 版本为 `5.6.2` build `64`（`scheduler/*` 独立子进程变更即时生效；`adapters.py` 与 `monitor.py` 变更待下次安全重启守护进程生效）。
+
 ## 5.6.1 — 实战稳定性修复：`cli_bridge` 提速防超时、`build_only` 回退、自动代交护栏与 SIM/登记表优化
 
 - **消除 `cli_bridge status` 30s 超时风暴（`29.9s → 16.8s`）**：

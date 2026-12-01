@@ -121,10 +121,61 @@ def test_current_cache_reuses_build_and_isolates_writes_and_returned_maps(tmp_pa
     stored = case_map.current(ws, "Op")
     assert path.is_file() and build.call_count == 2
     assert case_map.current(ws, "Op") == stored and build.call_count == 2
+    assert case_map.current(ws, "Op", write=False) == stored and build.call_count == 2
 
     rebuilt = case_map.current(ws, "Op", rebuild=True)
     assert build.call_count == 3
     assert case_map.current(ws, "Op") == rebuilt and build.call_count == 3
+
+
+def test_current_reuses_persisted_evidence_across_processes(tmp_path, monkeypatch):
+    ws = _roster_ws(tmp_path)
+    path = case_map.map_path(ws, "Op")
+    expected = case_map.current(ws, "Op")
+    build = Mock(wraps=case_map.build)
+    monkeypatch.setattr(case_map, "build", build)
+    case_map._CURRENT_CACHE.clear()
+
+    assert case_map.current(ws, "Op", write=False) == expected
+    assert case_map.current(ws, "Op") == expected
+    build.assert_not_called()
+
+    _run(ws, "Op", SHAS["a"], "extra", {"01": 10.0}, "2026-11-25T01:00:00+00:00")
+    results = ws / "results"
+    for index, changed in enumerate((None, results / "submit-queue-outcome.jsonl",
+                                     results / "scoring-evidence" / "live-board-tbest.json"), 1):
+        if changed is not None:
+            changed.parent.mkdir(parents=True, exist_ok=True)
+            with changed.open("a") as out:
+                out.write("\n")
+        case_map._CURRENT_CACHE.clear()
+        updated = case_map.current(ws, "Op")
+        assert updated["evidence_sig"] != expected["evidence_sig"]
+        assert json.loads(path.read_text()) == updated
+        assert build.call_count == index
+        expected = updated
+
+
+def test_current_upgrades_legacy_map_only_when_writing(tmp_path, monkeypatch):
+    ws = _roster_ws(tmp_path)
+    path = case_map.map_path(ws, "Op")
+    legacy = case_map.current(ws, "Op")
+    legacy.pop("evidence_sig")
+    path.write_text(json.dumps(legacy))
+    case_map._CURRENT_CACHE.clear()
+    build = Mock(wraps=case_map.build)
+    monkeypatch.setattr(case_map, "build", build)
+
+    assert case_map.current(ws, "Op", write=False) == legacy
+    assert json.loads(path.read_text()) == legacy
+    build.assert_called_once_with(ws, "Op")
+
+    updated = case_map.current(ws, "Op")
+    assert updated["built_at"] == legacy["built_at"]
+    assert updated["evidence_sig"] and json.loads(path.read_text()) == updated
+    case_map._CURRENT_CACHE.clear()
+    assert case_map.current(ws, "Op") == updated
+    assert build.call_count == 2
 
 
 def test_current_cache_invalidates_each_evidence_source(tmp_path, monkeypatch):

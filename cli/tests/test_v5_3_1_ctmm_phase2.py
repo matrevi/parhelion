@@ -289,8 +289,10 @@ def test_handoff_persists_then_queues_and_hooks_do_not_wait(ws, monkeypatch):
     assert result["results"][0]["trigger"] == "handoff_compaction"
 
 
-def test_housekeeping_tick_dispatches_off_thread_and_throttles_independently(ws, monkeypatch):
-    config.ConfigRepository.save({"collective_memory": {"decay_interval_sec": 20, "distill_poll_sec": 10}})
+@pytest.mark.parametrize("batch_config, max_jobs", [({}, 6), ({"distill_batch_size": 9}, 9),
+                                                   ({"distill_batch_size": -2}, 1)])
+def test_housekeeping_tick_dispatches_off_thread_and_throttles_independently(ws, monkeypatch, batch_config, max_jobs):
+    config.ConfigRepository.save({"collective_memory": {"decay_interval_sec": 20, "distill_poll_sec": 10, **batch_config}})
     calls, stamp = [], [100]
     monkeypatch.setattr(monitor, "time", SimpleNamespace(monotonic=lambda: stamp[0]))
     monkeypatch.setattr(graph_store, "migrate", lambda *a: None)
@@ -303,7 +305,7 @@ def test_housekeeping_tick_dispatches_off_thread_and_throttles_independently(ws,
     stamp[0] += 10
     monitor.memory_housekeeping(ctx)
     assert [kind for kind, _ in calls] == ["decay", "distill", "distill", "decay", "distill"]
-    assert calls[1][1] == {"max_jobs": 2, "now": NOW}
+    assert all(kw == {"max_jobs": max_jobs, "now": NOW} for kind, kw in calls if kind == "distill")
 
     entered, release, exited = threading.Event(), threading.Event(), threading.Event()
 
@@ -628,7 +630,7 @@ def test_http_routes_are_admin_authenticated_and_use_runtime_workspace(ws):
 
 
 def test_phase2_hot_reload_preserves_hook_queue():
-    assert __version__ == "5.6.1"
+    assert __version__ == "5.6.2"
     reloader = hot_reload.daemon_reloader()
     name = distill.__name__
     prior = distill._HOOKS

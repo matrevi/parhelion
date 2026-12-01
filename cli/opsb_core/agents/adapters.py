@@ -22,14 +22,21 @@ from ..drivers.claude_driver import ClaudeStreamJsonClient, coerce_claude_uuid
 from ..drivers.codex_appserver import CodexAppServerClient, render_codex_config_toml
 from ..drivers.macos_gui import write_mcp_json_file
 from ..drivers.registry import get_driver, worker_model
+from ..ledger import checkpoint as ledger_checkpoint, seed as ledger_seed, seed_min
 from ..ledger.handoff import HANDOFF_PROMPT
 from .ownership import owned_groups, reap_groups
 from .seat_environment import SeatEnvironment, mapped_worktree
 
 EventCallback = Callable[[str, str], None]
 
+COMPACT_SEED_ACK_GUARD = (
+    "\n[Compaction checkpoint only: do not call tools, edit files, or run commands in this turn. "
+    "Reply 'ACK' and await the next prompt.]"
+)
+
 
 _MCP_DUP_PREFIX_RE = re.compile(r"^(?:Run\s+)?mcp_+(?P<srv>[A-Za-z0-9-]+)_+(?=(?P=srv)_)", re.IGNORECASE)
+_ACP_SESSION_NOT_FOUND = re.compile(r"not_found \(code 404\)|requested entity was not found", re.IGNORECASE)
 
 
 def _clean_tool_label(raw: Any) -> str:
@@ -285,7 +292,7 @@ class AcpWorkerAdapter(BaseWorkerAdapter):
         sid, loaded = client.open_session(cwd=self.worktree, mcp_servers=mcp_servers,
                                           resume_id=requested or None, model=self.model)
         # DeepSeek Harness has no `session/load`: a resumed seat starts a new conversation.
-        self.context_lost = bool(requested) and not loaded
+        self.context_lost = self.context_lost or (bool(requested) and not loaded)
         self.native_session_id = sid or self.native_session_id or self.agent_id
         if on_event and self.model:
             on_event("model", self.model)
@@ -315,13 +322,30 @@ class AcpWorkerAdapter(BaseWorkerAdapter):
         except Exception:
             self.stop()
             raise
-        res = client.send_prompt(self.native_session_id, self._with_resume_brief(prompt))
-        return str(res.get("text") or res.get("stopReason") or "Turn completed.")
+        if not self.native_session_id:
+            servers = build_acp_mcp_servers(self.workspace, mcp_url=_daemon_worker_mcp_url(self.agent_id),
+                                            role="worker", agent_id=self.agent_id)
+            sid, _ = client.open_session(cwd=self.worktree, mcp_servers=servers, model=self.model)
+            if not sid:
+                raise RuntimeError("ACP did not allocate a new context")
+            self.native_session_id = sid
+
+        try:
+            res = client.send_prompt(self.native_session_id, self._with_resume_brief(prompt))
+            reply = str(res.get("text") or res.get("stopReason") or "Turn completed.")
+        except RuntimeError as exc:
+            reply = str(exc)
+            if not _ACP_SESSION_NOT_FOUND.search(reply):
+                raise
+        if _ACP_SESSION_NOT_FOUND.search(reply):
+            self.native_session_id = ""
+            self.context_lost = True
+        return reply
 
     def compact(self, checkpoint: str) -> str:
-        # ACP has no universal compact RPC. Seed a new same-model session before switching.
+        # ACP has no universal compact RPC. Seed a new same-model session.
         client = self._client
-        if client is None:
+        if client is None or not self.native_session_id:
             return ""
         old_sid = self.native_session_id
         handoff = client.send_prompt(old_sid, HANDOFF_PROMPT)
@@ -342,8 +366,10 @@ class AcpWorkerAdapter(BaseWorkerAdapter):
         sid, _ = client.open_session(cwd=self.worktree, mcp_servers=servers, model=self.model)
         if not sid or sid == self.native_session_id:
             raise RuntimeError("ACP did not allocate a new context")
-        client.send_prompt(sid, seed)
         self.native_session_id = sid
+        if seed.rstrip().endswith((ledger_checkpoint.CHECKPOINT_TAIL, seed_min.CLOSING, ledger_seed.ACTION)):
+            seed += COMPACT_SEED_ACK_GUARD
+        client.send_prompt(sid, seed)
         return "ACP session continued from a validated stage handoff."
 
     def interrupt(self) -> None:

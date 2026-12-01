@@ -17,6 +17,7 @@ from unittest import mock
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2]))
 
 from cli.opsb_core.device_env import device_text  # noqa: E402
+from scheduler import cli_bridge  # noqa: E402
 from scheduler.backfill import BackfillScheduler  # noqa: E402
 from scheduler.calibration import BenchmarkCalibrator  # noqa: E402
 from scheduler.cli_bridge import SchedulerEngine  # noqa: E402
@@ -331,6 +332,78 @@ class AtomicIOAndCorruptGuardTest(unittest.TestCase):
 
 
 class StateMachineAndOrderingTest(unittest.TestCase):
+    def test_submit_queue_reuses_disk_caches_and_refreshes_on_evidence_or_config_changes(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = pathlib.Path(td)
+            ws, shas = _make_multi_problem_ws(root, ("ConcatD",))
+            history_sha, held_sha = shas["ConcatD"]
+            results = ws / "results"
+            state_dir = root / "state"
+            state_dir.mkdir()
+            state = {
+                "held_items": {"held": {"title": "ConcatD", "sha": held_sha, "agent_id": "worker",
+                                        "held_at": "2026-11-23T02:00:00Z", "note": "held note"}},
+            }
+            state_path = state_dir / "scheduler_state.json"
+            state_path.write_text(json.dumps(state))
+            outcomes_path = results / "submit-queue-outcome.jsonl"
+            outcomes_path.write_text(json.dumps({
+                "title": "ConcatD", "sha": history_sha, "status": "Pass", "score": 65.0,
+                "submitted_at": "2026-11-20T02:00:00Z", "note": "completed note",
+            }) + "\n")
+
+            def build_view(held_calls: int, history_calls: int, writes: int) -> list:
+                engine = SchedulerEngine(ws, state_dir)
+
+                def estimate(title, sha, **kw):
+                    result = _stub_estimate(title, sha)
+                    if kw.get("as_of"):
+                        result.detail = "no perf telemetry"
+                    return result
+
+                with (
+                    mock.patch.object(engine.gate, "evaluate", wraps=engine.gate.evaluate) as evaluate,
+                    mock.patch.object(engine.estimator, "estimate", side_effect=estimate) as predict,
+                    mock.patch.object(cli_bridge, "atomic_write_json", wraps=atomic_write_json) as write,
+                ):
+                    view = engine.build_submit_queue_view()
+                self.assertEqual(evaluate.call_count, held_calls)
+                self.assertEqual(sum(call.kwargs.get("as_of") is not None for call in predict.call_args_list),
+                                 history_calls)
+                self.assertEqual(write.call_count, writes)
+                return view
+
+            with mock.patch.dict(os.environ, {"PARHELION_HOME": str(root / "home")}):
+                first = build_view(1, 1, 2)
+                self.assertEqual([row["queue_state"] for row in first], ["HELD", "COMPLETED"])
+                self.assertEqual(first[1]["status_tag"], "PASS_UP")
+                self.assertIsNone(first[1]["estimated_score"])
+                self.assertEqual(build_view(0, 0, 0), first)
+
+                report = results / "ConcatD" / history_sha / "bench-runs" / "backfilled" / "report.json"
+                board = results / "scoring-evidence" / "live-board-tbest.json"
+                for changed in (report, board, outcomes_path):
+                    with self.subTest(changed=changed.name):
+                        changed.parent.mkdir(parents=True, exist_ok=True)
+                        with changed.open("a") as fh:
+                            fh.write("\n")
+                        refreshed = build_view(1, 1, 2)
+                        self.assertEqual(build_view(0, 0, 0), refreshed)
+
+                state["config"] = {"ranking_v2": True}
+                state_path.write_text(json.dumps(state))
+                updated = build_view(1, 1, 2)
+                self.assertEqual(build_view(0, 0, 0), updated)
+
+                state["overrides"] = {f"ConcatD:{held_sha[:7]}": {"action": "approve"}}
+                state_path.write_text(json.dumps(state))
+                self.assertEqual(build_view(1, 0, 1)[1], updated[1])
+
+                (state_dir / "history_est_cache.json").write_text("{bad")
+                (state_dir / "held_verdict_cache.json").write_text("[]")
+                with mock.patch.object(cli_bridge, "atomic_write_json", side_effect=PermissionError("read-only")):
+                    self.assertEqual(len(build_view(1, 1, 2)), 2)
+
     def test_submit_queue_overlap_dedupes_and_sorts_deterministically(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             td_p = pathlib.Path(td)

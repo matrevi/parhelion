@@ -482,7 +482,8 @@ def memory_housekeeping(ctx: Context) -> None:
         guard(stigmergy.apply_time_decay, ctx.ws, now=ctx.now)
     if cfg.get("distill_on_events") and stamp - _LAST_DISTILL.get(key, float("-inf")) >= float(cfg["distill_poll_sec"]):
         _LAST_DISTILL[key] = stamp
-        guard(async_distiller.drain_distill_queue, ctx.ws, max_jobs=2, now=ctx.now)
+        guard(async_distiller.drain_distill_queue, ctx.ws,
+              max_jobs=max(1, int(cfg.get("distill_batch_size") or 6)), now=ctx.now)
 
 
 def _schedule_memory_housekeeping(ctx: Context) -> None:

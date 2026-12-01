@@ -16,7 +16,7 @@ CLI_DIR = Path(__file__).resolve().parents[1]
 if str(CLI_DIR) not in sys.path:
     sys.path.insert(0, str(CLI_DIR))
 
-from opsb_core.ledger import checkpoint, handoff, store, summary  # noqa: E402
+from opsb_core.ledger import checkpoint, handoff, seed, seed_min, store, summary  # noqa: E402
 from test_ledger import WORKER, _git, contest  # noqa: E402,F401  (``contest`` is a fixture)
 
 # ---------------------------------------------------------------- checkpoint (#8)
@@ -258,6 +258,49 @@ def test_acp_compact_without_a_session_keeps_the_plain_seed(contest, tmp_path):
     adapter.compact("CP-BODY")
     assert adapter._client.calls[1][1] == ("Preserve this checkpoint and await the next task.\na plain narrative"
                                            "\nLast reported result:\nCP-BODY")
+
+
+@pytest.mark.parametrize("tail", [checkpoint.CHECKPOINT_TAIL, seed_min.CLOSING, seed.ACTION])
+def test_acp_compact_switches_sessions_before_sending_a_guarded_seed(contest, tmp_path, tail):
+    from opsb_core.agents.adapters import COMPACT_SEED_ACK_GUARD
+
+    adapter = _acp(contest, tmp_path, [], with_session=tail != checkpoint.CHECKPOINT_TAIL)
+    narrative = "Handoff narrative"
+    if tail == seed.ACTION:
+        _, hypothesis, _, _ = _seed_ledger(contest)
+        narrative = NARRATIVE.format(sha7=contest["second"][:7], rid="2" * 32, ref=hypothesis["id"])
+
+    def send_prompt(sid, prompt):
+        if sid == "old-sid":
+            return {"text": narrative}
+        assert sid == adapter.native_session_id == "new-1"
+        assert prompt.endswith(tail + COMPACT_SEED_ACK_GUARD)
+        raise RuntimeError("seed prompt failed")
+
+    with (mock.patch.object(adapter._client, "send_prompt", side_effect=send_prompt),
+          mock.patch.object(seed, "scheme", return_value=seed.FULL if tail == seed.ACTION else seed.CORE)):
+        with pytest.raises(RuntimeError, match="seed prompt failed"):
+            adapter.compact("Checkpoint\n" + checkpoint.CHECKPOINT_TAIL)
+    assert adapter.native_session_id == "new-1"
+
+
+@pytest.mark.parametrize("missing", ["Upstream NOT_FOUND (code 404)", "Requested entity was not found",
+                                    RuntimeError("ACP request failed: NOT_FOUND (code 404)")])
+def test_acp_missing_session_resumes_in_a_fresh_context(contest, tmp_path, missing):
+    adapter = _acp(contest, tmp_path, ["ACK"], with_session=False)
+    client = adapter._client
+    adapter.resume_brief = lambda: "Rebuilt seat brief"
+    with mock.patch.object(adapter, "_ensure_started", return_value=client):
+        kwargs = {"side_effect": missing} if isinstance(missing, RuntimeError) else {"return_value": {"text": missing}}
+        with mock.patch.object(client, "send_prompt", **kwargs) as send:
+            assert adapter.send_turn("First prompt") == str(missing)
+            send.assert_called_once_with("old-sid", "First prompt")
+        assert adapter.native_session_id == "" and adapter.context_lost is True
+        assert adapter.compact("Checkpoint") == ""
+
+        assert adapter.send_turn("Next prompt") == "ACK"
+        assert client.calls == [("new-1", "Rebuilt seat brief\n\nNext prompt")]
+        assert adapter.native_session_id == "new-1" and adapter.context_lost is False
 
 
 def test_a_validator_fault_does_not_cost_the_worker_its_compaction(contest, tmp_path):
