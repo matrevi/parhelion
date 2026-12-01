@@ -251,6 +251,7 @@ struct CANNLabPollSheet: View {
     @UIState private var portText: String = ""
     @UIState private var activateMain: Bool = false
     @UIState private var joinPool: Bool = true
+    @UIState private var joinCpuPool: Bool = false
 
     private var lang: AppLanguage { store.lang }
 
@@ -285,9 +286,14 @@ struct CANNLabPollSheet: View {
                     TextField(lang.tr("SSH 别名 (可选)", "SSH alias (optional)"), text: $alias).textFieldStyle(.roundedBorder)
                     TextField(lang.tr("本地端口 (可选)", "Port (auto)"), text: $portText).textFieldStyle(.roundedBorder).frame(width: 110)
                 }
-                HStack(spacing: 16) {
-                    Toggle(lang.tr("设为主主机", "Set as Main"), isOn: $activateMain).font(.system(size: 11))
-                    Toggle(lang.tr("加入设备池", "Join Device Pool"), isOn: $joinPool).font(.system(size: 11))
+                if env.isNPU {
+                    HStack(spacing: 16) {
+                        Toggle(lang.tr("设为主 NPU", "Set Main NPU"), isOn: $activateMain).font(.system(size: 11))
+                        Toggle(lang.tr("加入 NPU 池", "Join NPU Pool"), isOn: $joinPool).font(.system(size: 11))
+                    }
+                } else {
+                    Toggle(lang.tr("加入 CPU 编译/仿真池", "Join CPU Build & Sim Pool"), isOn: $joinCpuPool)
+                        .font(.system(size: 11))
                 }
             }
 
@@ -299,9 +305,8 @@ struct CANNLabPollSheet: View {
                     let maxAtt = max(0, Int(maxAttemptsText) ?? 0)
                     let timeoutSec = max(60, (Int(timeoutMinText) ?? 60) * 60)
                     let port = Int(portText) ?? 0
-                    let doActivate = autoConnect && activateMain
-                    let doPool = autoConnect && joinPool
-                    let forceBind = !env.isNPU && (doActivate || doPool)
+                    let doActivate = autoConnect && env.isNPU && activateMain
+                    let doPool = autoConnect && env.isNPU && joinPool
                     Task {
                         await store.startCANNLabPoll(
                             accountId: accountId,
@@ -315,7 +320,7 @@ struct CANNLabPollSheet: View {
                             localPort: port,
                             activate: doActivate,
                             pool: doPool,
-                            forceNpuBind: forceBind
+                            cpuPool: autoConnect && !env.isNPU && joinCpuPool
                         )
                         dismiss()
                     }
@@ -328,7 +333,7 @@ struct CANNLabPollSheet: View {
         .onAppear {
             if alias.isEmpty { alias = env.sshAlias ?? "" }
             if portText.isEmpty, let p = env.tunnel?.localPort { portText = "\(p)" }
-            joinPool = env.isNPU
+            joinCpuPool = env.inCpuPool ?? false
         }
     }
 }

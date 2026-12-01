@@ -14,6 +14,10 @@ extension OpsRepository {
         _ = try await client.execute(["ssh", "pool", member ? "--add" : "--remove", alias])
     }
 
+    func setCpuPool(alias: String, member: Bool) async throws {
+        _ = try await client.execute(["ssh", "pool", "--cpu", member ? "--add" : "--remove", alias])
+    }
+
     func saveSSHHost(alias: String, hostname: String, port: Int, user: String, identityFile: String, writeConfig: Bool, activate: Bool) async throws {
         var args = ["ssh", "save", "--alias", alias, "--hostname", hostname, "--port", "\(port)", "--user", user, "--identity-file", identityFile]
         if writeConfig { args.append("--write-ssh-config") }

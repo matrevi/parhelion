@@ -96,7 +96,8 @@ def execute(repo, cfg, plans, update=None):
     import case_batch
     update = update or (lambda progress: None)
     ready = [plan for plan in plans if "error" not in plan]
-    executables = {"A": repo / "build-casebench/sample", "B": repo.parent / "base" / "build-casebench/sample"}
+    executables = {"A": cfg.get("prebuilt_sample") or repo / "build-casebench/sample",
+                   "B": cfg.get("prebuilt_base_sample") or repo.parent / "base" / "build-casebench/sample"}
     cases, mapping = broker_cases(ready, cfg["repeats"], executables)
     by_index = {plan["progress"]["index"]: plan for plan in ready}
     job = dict(case_batch.broker_job(repo, cfg, ready), cases=cases)

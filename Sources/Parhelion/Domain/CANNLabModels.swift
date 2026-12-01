@@ -4,6 +4,7 @@ struct CANNLabStatusResponse: Codable {
     let ok: Bool
     let activeHost: String
     let pool: [String]
+    let cpuPool: [String]?
     let accounts: [CANNLabAccount]
     let polls: [CANNLabPollJob]
     let externalSshHosts: [SSHHostEntry]
@@ -11,6 +12,7 @@ struct CANNLabStatusResponse: Codable {
 
     enum CodingKeys: String, CodingKey {
         case ok, pool, accounts, polls
+        case cpuPool = "cpu_pool"
         case activeHost = "active_host"
         case externalSshHosts = "external_ssh_hosts"
         case generatedAt = "generated_at"
@@ -135,6 +137,7 @@ struct CANNLabEnvironment: Codable, Identifiable {
     let sshAlias: String?
     let isPrimary: Bool
     let inPool: Bool
+    let inCpuPool: Bool?
     let observedHours: Double
     let runningSince: String?
 
@@ -153,6 +156,7 @@ struct CANNLabEnvironment: Codable, Identifiable {
         case sshAlias = "ssh_alias"
         case isPrimary = "is_primary"
         case inPool = "in_pool"
+        case inCpuPool = "in_cpu_pool"
         case observedHours = "observed_hours"
         case runningSince = "running_since"
     }

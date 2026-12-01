@@ -83,6 +83,7 @@ extension OpsRepository {
         localPort: Int = 0,
         activate: Bool = false,
         pool: Bool = false,
+        cpuPool: Bool = false,
         forceNpuBind: Bool = false,
         startIfStopped: Bool = false
     ) async throws -> [String: Any] {
@@ -91,6 +92,7 @@ extension OpsRepository {
         if localPort > 0 { args += ["--local-port", "\(localPort)"] }
         if activate { args.append("--activate") }
         if pool { args.append("--pool") }
+        if cpuPool { args.append("--cpu-pool") }
         if forceNpuBind { args.append("--force-npu-bind") }
         if startIfStopped { args.append("--start") }
         return try await executeJSONObject(args, timeout: startIfStopped ? 340.0 : 35.0)
@@ -112,6 +114,7 @@ extension OpsRepository {
         localPort: Int,
         activate: Bool,
         pool: Bool,
+        cpuPool: Bool = false,
         forceNpuBind: Bool = false
     ) async throws -> [String: Any] {
         var args = [
@@ -129,6 +132,7 @@ extension OpsRepository {
         if localPort > 0 { args += ["--local-port", "\(localPort)"] }
         if activate { args.append("--activate") }
         if pool { args.append("--pool") }
+        if cpuPool { args.append("--cpu-pool") }
         if forceNpuBind { args.append("--force-npu-bind") }
         return try await executeJSONObject(args, timeout: 20.0)
     }

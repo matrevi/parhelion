@@ -244,6 +244,8 @@ def test_tunnel_binding_and_control_master(isolated_env, monkeypatch, spec, alia
     if bound:
         assert expected_alias in res["pool"]
         assert res["active_host"] == (expected_alias if binding.get("activate") or binding.get("set_primary") else "npu")
+    elif binding == {"pool": True}:
+        assert res["cpu_bound"] and expected_alias in res["cpu_pool"] and "warning" not in res
     else:
         assert "--force-npu-bind" in res["warning"]
         assert config_path.read_bytes() == before
@@ -284,7 +286,6 @@ def test_force_npu_bind_cli(subcommand):
     assert parser.parse_args(args).force_npu_bind is False
     assert parser.parse_args([*args, "--force-npu-bind"]).force_npu_bind is True
 
-
 @pytest.mark.parametrize("connected", [True, False])
 def test_background_poll_preserves_early_connection_result(isolated_env, monkeypatch, connected):
     cannlab_service.add_account(account_id="acct-1")
@@ -303,7 +304,6 @@ def test_background_poll_preserves_early_connection_result(isolated_env, monkeyp
     assert job["connect_result"] == result
     assert cannlab_poll.stop_poll(job["id"])["job"] == job
 
-
 @pytest.mark.parametrize("flags", [["--stdin"], ["--token", "test-only"]])
 def test_web_token_input(flags, monkeypatch, capsys):
     monkeypatch.setattr(sys, "stdin", io.StringIO("test-only\n"))
@@ -312,7 +312,6 @@ def test_web_token_input(flags, monkeypatch, capsys):
         assert args.func(args) == 0
         save.assert_called_once_with("acct-1", "test-only")
     assert "test-only" not in capsys.readouterr().out
-
 
 def test_cli_cannlab_account_and_status(tmp_path: Path):
     cli = Path(__file__).resolve().parents[1] / "opsb"
@@ -334,13 +333,11 @@ def test_cli_cannlab_account_and_status(tmp_path: Path):
     d2 = json.loads(r2.stdout)
     assert d2["ok"] and any(a["id"] == "u2" for a in d2["accounts"])
 
-
 def test_normalize_web_token_variants():
     assert cannlab_quota.normalize_web_token("  eyJabc.def  ") == "eyJabc.def"
     assert cannlab_quota.normalize_web_token("Bearer eyJabc.def") == "eyJabc.def"
     assert cannlab_quota.normalize_web_token('GITCODE_ACCESS_TOKEN=eyJabc.def; Path=/') == "eyJabc.def"
     assert cannlab_quota.normalize_web_token('"eyJabc.def"') == "eyJabc.def"
-
 
 def test_default_alias_sequential_naming():
     npu_env = {"compute_type": "NPU", "name": "DevEnvC_Z0PSG"}

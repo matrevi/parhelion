@@ -11,6 +11,8 @@ extension ContestStore {
             guard generation == cannlabStatusGeneration else { return }
             let previousConnections = Set(cannlabStatus?.polls.filter { $0.connectResult?.ok == true }.map(\.id) ?? [])
             let didConnect = st.polls.contains { $0.connectResult?.ok == true && !previousConnections.contains($0.id) }
+            let poolChanged = st.cpuPool.map { $0 != cpuPool } ?? false
+            cpuPool = st.cpuPool ?? cpuPool
             cannlabStatus = st
             cannlabError = nil
             let hasPolling = st.polls.contains { $0.state == "polling" }
@@ -23,7 +25,7 @@ extension ContestStore {
             } else {
                 stopCANNLabRefreshTimer()
             }
-            if didConnect || st.activeHost != activeSSHHost || st.pool != sshPool {
+            if didConnect || st.activeHost != activeSSHHost || st.pool != sshPool || poolChanged {
                 await refreshCANNLabSSHHosts()
             }
         } catch {
@@ -171,6 +173,7 @@ extension ContestStore {
         localPort: Int = 0,
         activate: Bool = false,
         pool: Bool = false,
+        cpuPool: Bool = false,
         forceNpuBind: Bool = false
     ) async {
         cannlabBusyEnvs.insert(envId)
@@ -184,6 +187,7 @@ extension ContestStore {
                 localPort: localPort,
                 activate: activate,
                 pool: pool,
+                cpuPool: cpuPool,
                 forceNpuBind: forceNpuBind,
                 startIfStopped: false
             )
@@ -227,6 +231,7 @@ extension ContestStore {
         localPort: Int,
         activate: Bool,
         pool: Bool,
+        cpuPool: Bool = false,
         forceNpuBind: Bool = false
     ) async {
         cannlabError = nil
@@ -243,6 +248,7 @@ extension ContestStore {
                 localPort: localPort,
                 activate: activate,
                 pool: pool,
+                cpuPool: cpuPool,
                 forceNpuBind: forceNpuBind
             )
             if (res["ok"] as? Bool) == true {

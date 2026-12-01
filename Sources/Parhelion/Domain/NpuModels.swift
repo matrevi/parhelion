@@ -74,6 +74,7 @@ struct NpuTelemetry: Codable {
     let slotsPerHr: Double?
     let avgDieHoldSec: Double?
     let parallelCpuBuilds: [ParallelCpuBuildItem]?
+    let cpuSimSlotsActive: Int?
     let dieLocks: [DieLockInfo]
     let tasks: [NpuTaskItem]
 
@@ -91,6 +92,7 @@ struct NpuTelemetry: Codable {
         case slotsPerHr = "slots_per_hr"
         case avgDieHoldSec = "avg_die_hold_sec"
         case parallelCpuBuilds = "parallel_cpu_builds"
+        case cpuSimSlotsActive = "cpu_sim_slots_active"
         case dieLocks = "die_locks"
     }
 }
@@ -171,6 +173,7 @@ struct HotStreamFrame: Codable {
 /// One device host of a hot frame. The primary entry carries no `npu`: it is the frame's own `npu`.
 struct DeviceHostFrame: Codable {
     let host: String
+    let hostRole: String?
     let primary: Bool
     let streamConnected: Bool
     let probeBackend: String?
@@ -180,6 +183,7 @@ struct DeviceHostFrame: Codable {
 
     enum CodingKeys: String, CodingKey {
         case host, primary, npu
+        case hostRole = "host_role"
         case streamConnected = "stream_connected"
         case probeBackend = "probe_backend"
         case dcmiSampleMs = "dcmi_sample_ms"
@@ -374,7 +378,7 @@ extension NpuTelemetry {
             online: false, sshHost: host, rttMs: nil, probeLatencyMs: nil, probeBackend: nil, sampleMs: nil,
             hostname: nil, arch: nil, sdkVersion: nil, smiVersion: nil, error: error, primaryNpu: nil, cpu: nil,
             memory: nil, history: nil, dieDuty10m: nil, slotsPerHr: nil, avgDieHoldSec: nil, parallelCpuBuilds: nil,
-            dieLocks: [], tasks: []
+            cpuSimSlotsActive: nil, dieLocks: [], tasks: []
         )
     }
 }

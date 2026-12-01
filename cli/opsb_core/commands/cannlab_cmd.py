@@ -127,6 +127,7 @@ def _dispatch(args: argparse.Namespace) -> int:
                         local_port=args.local_port,
                         activate=args.activate,
                         pool=args.pool,
+                        cpu_pool=getattr(args, "cpu_pool", False),
                         force_npu_bind=args.force_npu_bind,
                         recover_on_exception=args.recover_on_exception,
                         background=args.background,
@@ -150,6 +151,7 @@ def _dispatch(args: argparse.Namespace) -> int:
             local_port=args.local_port,
             activate=args.activate,
             pool=args.pool,
+            cpu_pool=getattr(args, "cpu_pool", False),
             force_npu_bind=args.force_npu_bind,
             start_if_stopped=args.start,
         )
@@ -175,6 +177,7 @@ def _dispatch(args: argparse.Namespace) -> int:
                 local_port=args.local_port,
                 activate=args.activate,
                 pool=args.pool,
+                cpu_pool=getattr(args, "cpu_pool", False),
                 force_npu_bind=args.force_npu_bind,
                 recover_on_exception=args.recover_on_exception,
                 background=args.background,
@@ -197,6 +200,7 @@ def _add_tunnel_options(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--local-port", type=int, default=0)
     parser.add_argument("--activate", "--set-primary", action="store_true")
     parser.add_argument("--pool", action="store_true")
+    parser.add_argument("--cpu-pool", action="store_true")
     parser.add_argument("--force-npu-bind", action="store_true", help="Allow CPU-only SSH hosts as NPU primary or pool members")
 
 

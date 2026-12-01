@@ -6,10 +6,10 @@ import re
 from pathlib import Path
 from typing import Any
 
-from ..device_hosts import device_hosts
+from ..device_hosts import cpu_hosts, device_hosts
 
 
-def parse_ssh_hosts(cfg: dict[str, Any]) -> list[dict[str, Any]]:
+def parse_ssh_hosts(cfg: dict[str, Any]) -> dict[str, Any]:
     hosts: list[dict[str, Any]] = []
     ssh_path = Path.home() / ".ssh" / "config"
     if ssh_path.is_file():
@@ -51,13 +51,15 @@ def parse_ssh_hosts(cfg: dict[str, Any]) -> list[dict[str, Any]]:
             by_alias[ch["alias"]] = {**ch, "source": ch.get("source", "opsb_config")}
 
     active_alias = cfg.get("npu_ssh_host", "npu")
-    pool = set(device_hosts(cfg))
+    pool, cpu_pool = device_hosts(cfg), cpu_hosts(cfg)
     out = list(by_alias.values())
     for h in out:
         h["is_active"] = h["alias"] == active_alias
         h["in_pool"] = h["alias"] in pool
+        h["in_cpu_pool"] = h["alias"] in cpu_pool
+        h["host_role"] = "cpu" if h["in_cpu_pool"] else "npu"
     out.sort(key=lambda h: (not h["is_active"], "npu" not in h["alias"].lower(), h["alias"]))
-    return out
+    return {"active_host": active_alias, "pool": pool, "cpu_pool": cpu_pool, "hosts": out}
 
 
 def upsert_ssh_config_block(entry: dict[str, Any]) -> None:

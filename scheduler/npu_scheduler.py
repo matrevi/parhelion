@@ -1020,6 +1020,7 @@ class NpuTaskScheduler:
         dry_run: bool = False,
         stream_stdout: bool = True,
         case_options: dict | None = None,
+        compile_fallback_host: str | None = None,
     ) -> dict[str, Any]:
         """3-Phase Disaggregated + Cooperative MLFQ/WSPT NPU test entry point (`opsb test`).
 
@@ -1123,7 +1124,8 @@ class NpuTaskScheduler:
                 raise RuntimeError(f"Missing 3-Phase runner at {npu_test_path}")
             mod = _ilu.module_from_spec(spec)
             spec.loader.exec_module(mod)
-            res_obj = mod.run_3phase_validation(
+            res_obj = _run_test_with_compile_fallback(
+                mod.run_3phase_validation, compile_fallback_host,
                 title=title,
                 sha_override=sha,
                 sync_only=False,
@@ -1218,7 +1220,8 @@ class NpuTaskScheduler:
         mod = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(mod)
 
-        res_obj = mod.run_3phase_validation(
+        res_obj = _run_test_with_compile_fallback(
+            mod.run_3phase_validation, compile_fallback_host,
             title=title,
             sha_override=sha,
             sync_only=False,
@@ -1230,3 +1233,13 @@ class NpuTaskScheduler:
             stream_stdout=stream_stdout,
         )
         return {**plan, "result": res_obj}
+
+
+
+def _run_test_with_compile_fallback(run, fallback, **args):
+    result = run(**args)
+    if args["build_only"] and fallback and fallback != args["npu_host"] and result["exit_code"] == 255:
+        if args["stream_stdout"]:
+            print("CPU compile host unavailable; retrying Phase A on the NPU host", flush=True)
+        return run(**{**args, "npu_host": fallback})
+    return result

@@ -124,7 +124,7 @@ def _invocations(ctl: Path) -> list[dict]:
 
 def test_probe_level_validation_command_mapping_and_no_cache(env):
     ws, sha, ctl = env["ws"], env["tile"], env["ctl"]
-    assert test_runs.LEVELS == ("probe", "smoke", "standard", "final")
+    assert test_runs.LEVELS == ("sim", "probe", "smoke", "standard", "final")
 
     # Probe requires 1..3 focused cases
     for bad_cases in (None, [], ["01", "02", "03", "04"]):
@@ -133,7 +133,7 @@ def test_probe_level_validation_command_mapping_and_no_cache(env):
         with pytest.raises(ValueError, match="probe level accepts 1 to 3 focused cases"):
             call_tool("parhelion_test", {"problem": "Demo", "sha": sha, "level": "probe", "cases": bad_cases}, ws)
 
-    with pytest.raises(ValueError, match="level must be probe, smoke, standard or final"):
+    with pytest.raises(ValueError, match="level must be sim, probe, smoke, standard or final"):
         call_tool("parhelion_test", {"problem": "Demo", "sha": sha, "level": "invalid"}, ws)
 
     # CLI mapping uses --level smoke + --case <id>, preserving scheduler contract

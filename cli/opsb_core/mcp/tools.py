@@ -111,7 +111,7 @@ SUBROLE_PREVIEW_ONLY = {
     "recon": ("parhelion_submit_gate",),
     "architect": ("parhelion_submit_gate",),
 }
-ARCHITECT_ALLOWED_TEST_LEVELS = frozenset({"probe", "smoke"})
+ARCHITECT_ALLOWED_TEST_LEVELS = frozenset({"sim", "probe", "smoke"})
 WORKER_SCOPED_TEST_TOOLS = ("parhelion_test", "parhelion_test_wait", "parhelion_test_cancel", "parhelion_test_plan")
 # Tools whose handler needs to know whether a worker or the orchestrator is calling.
 ROLE_AWARE_TOOLS = WORKER_SCOPED_TEST_TOOLS + (
@@ -259,7 +259,7 @@ def call_tool(
         req_level = str(call_args.get("level") or "standard").strip().lower()
         if not call_args.get("build_only") and req_level not in ARCHITECT_ALLOWED_TEST_LEVELS:
             raise PermissionError(
-                "An architect seat may run parhelion_test only with level='probe', level='smoke', "
+                "An architect seat may run parhelion_test only with level='sim', level='probe', level='smoke', "
                 "or build_only=true (standard/final are reserved for implementation seats)"
             )
     if agent_id:

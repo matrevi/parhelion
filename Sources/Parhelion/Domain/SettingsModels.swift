@@ -102,10 +102,12 @@ struct SSHHostListResponse: Codable {
     let hosts: [SSHHostEntry]
     /// The device pool (`npu_ssh_hosts`), primary included; absent from older CLIs.
     let pool: [String]?
+    let cpuPool: [String]?
 
     enum CodingKeys: String, CodingKey {
         case activeHost = "active_host"
         case hosts, pool
+        case cpuPool = "cpu_pool"
     }
 }
 
@@ -119,12 +121,16 @@ struct SSHHostEntry: Codable, Identifiable, Hashable {
     var source: String?
     var isActive: Bool?
     var inPool: Bool?
+    var inCpuPool: Bool?
+    var hostRole: String?
 
     enum CodingKeys: String, CodingKey {
         case alias, hostname, port, user, source
         case identityFile = "identity_file"
         case isActive = "is_active"
         case inPool = "in_pool"
+        case inCpuPool = "in_cpu_pool"
+        case hostRole = "host_role"
     }
 }
 

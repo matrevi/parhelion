@@ -202,8 +202,10 @@ class OpsbDaemonRuntime:
 
     def sync_device_streams(self, cfg: dict[str, Any]) -> None:
         """Start a stream for each pool host besides the primary stream's; stop removed ones."""
-        wanted = [h for h in device_hosts.device_hosts(cfg) if h != self.stream_mgr.host]
+        roles = {row["host"]: row["role"] for row in device_hosts.all_hosts(cfg)}
+        wanted = [h for h in roles if h != self.stream_mgr.host]
         with self._hosts_lock:
+            self._host_roles = roles
             gone = [h for h in self.extra_streams if h not in wanted]
             for host in wanted:
                 if host not in self.extra_streams:
@@ -226,14 +228,17 @@ class OpsbDaemonRuntime:
 
         The primary entry carries no ``npu``; clients read it from the frame's top-level ``npu``.
         """
+        with self._hosts_lock:
+            extras = list(self.extra_streams.items())
+            roles = getattr(self, "_host_roles", {})
+
         def head(host: str, primary: bool, st: dict[str, Any]) -> dict[str, Any]:
-            return {"host": host, "primary": primary, "stream_connected": bool(st.get("stream_connected")),
+            return {"host": host, "primary": primary, "host_role": roles.get(host, "npu"),
+                    "stream_connected": bool(st.get("stream_connected")),
                     "probe_backend": st.get("probe_backend"), "dcmi_sample_ms": round(float(st.get("dcmi_sample_ms") or 0.0), 2),
                     "last_error": st.get("last_error")}
 
         out = [head(self.stream_mgr.host, True, self.stream_mgr.stats())]
-        with self._hosts_lock:
-            extras = list(self.extra_streams.items())
         for host, mgr in extras:
             out.append({**head(host, False, mgr.stats()),
                         "npu": mgr.snapshot(compact_history=not full_history, history_tail=5)})

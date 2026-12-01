@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from ..config import ConfigRepository
-from ..device_hosts import device_hosts, set_pool
+from ..device_hosts import cpu_hosts, device_hosts, set_cpu_pool, set_pool
 from .cannlab_core import (
     account_cannlab_dir, environment_compute_spec, file_lock, get_account, load_accounts,
     parhelion_home, run_cannlab, status_name,
@@ -72,7 +72,7 @@ def pick_local_port(
         for fw in list_port_forwards(a, runner=runner):
             if fw.get("local_port"):
                 used_ports.add(int(fw["local_port"]))
-    for h in parse_ssh_hosts(ConfigRepository.load()):
+    for h in parse_ssh_hosts(ConfigRepository.load())["hosts"]:
         if h.get("hostname") in ("127.0.0.1", "localhost") and h.get("port"):
             used_ports.add(int(h["port"]))
     port = int(account.get("port_base") or 22022)
@@ -161,6 +161,7 @@ def connect_environment(
     local_port: int = 0,
     activate: bool = False,
     pool: bool = False,
+    cpu_pool: bool = False,
     set_primary: bool = False,
     force_npu_bind: bool = False,
     start_if_stopped: bool = False,
@@ -189,10 +190,12 @@ def connect_environment(
             return started
 
     compute_type, _, _ = environment_compute_spec(env_info)
+    if cpu_pool and compute_type != "CPU":
+        return {"ok": False, "error": "--cpu-pool requires a CPU environment"}
     activate = activate or set_primary
     with file_lock(parhelion_home() / "cannlab-tunnels.lock"):
         cfg = ConfigRepository.load()
-        existing_hosts = parse_ssh_hosts(cfg)
+        existing_hosts = parse_ssh_hosts(cfg)["hosts"]
         protected = {name.lower() for name in device_hosts(cfg)}
         local_hosts = [h for h in existing_hosts if h.get("hostname") in ("127.0.0.1", "localhost")]
         ssh_only = compute_type == "CPU" and not force_npu_bind
@@ -224,12 +227,14 @@ def connect_environment(
         matched = next((h for h in local_hosts if h["port"] == chosen_port), None)
         host_alias = alias or (matched["alias"] if matched else "")
         warning = None
-        if ssh_only and (activate or pool or host_alias.lower() in protected):
+        if ssh_only and (activate or host_alias.lower() in protected):
             warning = "CPU-only hosts use SSH only. To bind one as an NPU primary or pool member, specify --force-npu-bind."
             activate = False
-            pool = False
+            pool = cpu_pool = False
             if host_alias.lower() in protected:
                 host_alias = ""
+        if ssh_only and pool:
+            cpu_pool, pool = True, False
         if not host_alias:
             used_aliases = protected | {h["alias"].lower() for h in existing_hosts}
             host_alias = default_alias(acct, env_info, used=used_aliases)
@@ -244,11 +249,12 @@ def connect_environment(
         if activate:
             cur_pool = device_hosts(cfg)
             cfg["npu_ssh_host"] = host_alias
-            if cfg.get("npu_ssh_hosts") or pool:
-                set_pool(cfg, cur_pool + [host_alias])
+            set_pool(cfg, cur_pool + [host_alias] if cfg.get("npu_ssh_hosts") or pool else [host_alias])
         elif pool:
             set_pool(cfg, device_hosts(cfg) + [host_alias])
-        if activate or pool or saved is not None:
+        elif cpu_pool:
+            set_cpu_pool(cfg, cpu_hosts(cfg) + [host_alias])
+        if activate or pool or cpu_pool or saved is not None:
             ConfigRepository.save(cfg)
 
         return {
@@ -256,6 +262,7 @@ def connect_environment(
             "account_id": acct["id"],
             "compute_type": compute_type,
             "npu_bound": host_alias in device_hosts(cfg),
+            "cpu_bound": host_alias in cpu_hosts(cfg),
             **({"warning": warning} if warning else {}),
             "env_id": env_id,
             "alias": host_alias,
@@ -264,6 +271,7 @@ def connect_environment(
             "operation_id": op_id,
             "active_host": cfg.get("npu_ssh_host", "npu"),
             "pool": device_hosts(cfg),
+            "cpu_pool": cpu_hosts(cfg),
         }
 
 
@@ -273,7 +281,7 @@ def disconnect_environment(account_id: str, env_id: str, *, runner: Callable[...
         return {"ok": False, "error": f"未找到账号: {account_id}"}
     with file_lock(parhelion_home() / "cannlab-tunnels.lock"):
         forwards = [f for f in list_port_forwards(acct, runner=runner) if f["env_id"] == env_id]
-        hosts = parse_ssh_hosts(ConfigRepository.load())
+        hosts = parse_ssh_hosts(ConfigRepository.load())["hosts"]
         cancelled: list[str] = []
         for fw in forwards:
             res = runner(acct, ["operation", "cancel", fw["id"]], timeout=10.0)

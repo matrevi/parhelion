@@ -72,16 +72,19 @@ struct BtopTelemetryDeckView: View {
                 .frame(width: 8, height: 8)
                 .shadow(color: (curNpu.online ? BtopPalette.emerald : BtopPalette.amber).opacity(0.8), radius: 4)
 
-            Text(curNpu.online ? "\(dev?.socName ?? "soc-a")" : "NPU (\(curNpu.sshHost))")
+            Text(device.isCPU ? "CPU (\(device.host))" :
+                 curNpu.online ? (dev?.socName ?? "soc-a") : "NPU (\(curNpu.sshHost))")
                 .font(.system(size: 13, weight: .heavy, design: .monospaced))
                 .foregroundStyle(BtopPalette.textPrimary)
 
-            Text("SDK \(curNpu.sdkVersion ?? "9.1.0")")
-                .font(.system(size: 10, weight: .bold, design: .monospaced))
-                .foregroundStyle(BtopPalette.cyan)
-                .padding(.horizontal, 6)
-                .padding(.vertical, 1.5)
-                .background(Capsule().fill(BtopPalette.cyan.opacity(0.15)))
+            if let sdk = curNpu.sdkVersion ?? (device.isCPU ? nil : "9.1.0") {
+                Text("SDK \(sdk)")
+                    .font(.system(size: 10, weight: .bold, design: .monospaced))
+                    .foregroundStyle(BtopPalette.cyan)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 1.5)
+                    .background(Capsule().fill(BtopPalette.cyan.opacity(0.15)))
+            }
 
             if device.streamConnected {
                 let hubMs = device.primary ? hotStore.dcmiSampleMs : 0
@@ -100,7 +103,7 @@ struct BtopTelemetryDeckView: View {
 
             if multiHost {
                 let hosts = hotStore.deviceHosts
-                let busy = hosts.filter { $0.dieHeld }.count
+                let busy = hosts.filter(\.isBusy).count
                 Text(store.tr("\(hosts.count) 设备 · \(busy) 占用", "\(hosts.count) devices · \(busy) busy"))
                     .font(.system(size: 10, weight: .semibold, design: .monospaced))
                     .foregroundStyle(BtopPalette.violet)
@@ -272,8 +275,8 @@ struct BtopTelemetryDeckView: View {
 
     private var deviceRosterPanel: some View {
         let hosts = hotStore.deviceHosts
-        let busy = hosts.filter { $0.dieHeld }.count
-        return BtopBox(keyIndex: "3", title: store.tr("NPU 设备 · \(hosts.count)", "NPU Devices · \(hosts.count)"), accent: BtopPalette.violet) {
+        let busy = hosts.filter(\.isBusy).count
+        return BtopBox(keyIndex: "3", title: store.tr("设备 · \(hosts.count)", "Devices · \(hosts.count)"), accent: BtopPalette.violet) {
             Text(store.tr("\(busy) 占用 · \(hosts.count - busy) 空闲", "\(busy) busy · \(hosts.count - busy) free"))
                 .font(.system(size: 9.5, design: .monospaced))
                 .foregroundStyle(BtopPalette.textDim)
@@ -284,8 +287,8 @@ struct BtopTelemetryDeckView: View {
                         deviceRow(dev)
                     }
                     if hosts.count == 1 {
-                        Text(store.tr("在「设置 › NPU SSH」勾选「设备池」可加入更多设备",
-                                      "Add devices under Settings › NPU SSH › Device pool"))
+                        Text(store.tr("在「设置 › CANNLab」可加入 NPU 或 CPU 池",
+                                      "Add hosts under Settings › CANNLab"))
                             .font(.system(size: 9, design: .monospaced))
                             .foregroundStyle(BtopPalette.textDim)
                             .frame(maxWidth: .infinity, alignment: .leading)
@@ -303,7 +306,7 @@ struct BtopTelemetryDeckView: View {
         let lock = tele?.dieLocks.first
         let held = lock?.state == "HELD"
         let waiting = tele?.tasks.filter { $0.state == "WAITING" }.count ?? 0
-        let building = tele?.tasks.filter { $0.state == "CPU_BUILD" }.count ?? 0
+        let building = dev.cpuBuildCount
         let vec = max(chip?.aivectorPct ?? 0, chip?.aicorePct ?? 0)
         let temp = chip?.tempC ?? 0
         let selected = dev.host == device.host
@@ -320,15 +323,20 @@ struct BtopTelemetryDeckView: View {
                     Text(dev.host)
                         .font(.system(size: 10.5, weight: .heavy, design: .monospaced))
                         .foregroundStyle(BtopPalette.textPrimary)
-                    if dev.primary && hotStore.deviceHosts.count > 1 {
-                        Text(store.tr("主", "MAIN"))
+                    if dev.isCPU || (dev.primary && hotStore.deviceHosts.count > 1) {
+                        Text(dev.isCPU ? "CPU" : store.tr("主", "MAIN"))
                             .font(.system(size: 8, weight: .bold, design: .monospaced))
                             .foregroundStyle(BtopPalette.sky)
                             .padding(.horizontal, 4)
                             .background(Capsule().fill(BtopPalette.sky.opacity(0.15)))
                     }
                     Spacer(minLength: 2)
-                    if online {
+                    if online && dev.isCPU {
+                        Text(tele?.cpu?.usagePct.map { String(format: "%.0f%%", $0) } ?? "—")
+                            .foregroundStyle(BtopPalette.emerald)
+                        Text(store.tr("编 \(building)", "B \(building)"))
+                            .foregroundStyle(BtopPalette.textDim)
+                    } else if online {
                         Text("\(temp)°C")
                             .foregroundStyle(temp >= 65 ? BtopPalette.amber : BtopPalette.textDim)
                         Text(String(format: "%.0fW", chip?.powerW ?? 0))
@@ -342,20 +350,28 @@ struct BtopTelemetryDeckView: View {
                 }
                 .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
 
-                HStack(spacing: 4) {
-                    Image(systemName: held ? "lock.fill" : "lock.open.fill")
-                        .font(.system(size: 8, weight: .bold))
-                    Text(held ? "\(lock?.problem ?? store.tr("任务", "task")) · \(holdText)" : store.tr("空闲 · 就绪", "free · ready"))
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                    Spacer(minLength: 2)
-                    Text(store.tr("等 \(waiting) · 编 \(building)", "W \(waiting) · B \(building)"))
-                        .foregroundStyle(waiting > 0 ? BtopPalette.amber : BtopPalette.textDim)
-                }
-                .font(.system(size: 9, weight: .semibold, design: .monospaced))
-                .foregroundStyle(held ? BtopPalette.amber : BtopPalette.textDim)
+                if dev.isCPU {
+                    if online, let sims = tele?.cpuSimSlotsActive {
+                        Text(store.tr("仿 \(sims)/4", "Sim \(sims)/4"))
+                            .font(.system(size: 9, design: .monospaced))
+                            .foregroundStyle(BtopPalette.textDim)
+                    }
+                } else {
+                    HStack(spacing: 4) {
+                        Image(systemName: held ? "lock.fill" : "lock.open.fill")
+                            .font(.system(size: 8, weight: .bold))
+                        Text(held ? "\(lock?.problem ?? store.tr("任务", "task")) · \(holdText)" : store.tr("空闲 · 就绪", "free · ready"))
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                        Spacer(minLength: 2)
+                        Text(store.tr("等 \(waiting) · 编 \(building)", "W \(waiting) · B \(building)"))
+                            .foregroundStyle(waiting > 0 ? BtopPalette.amber : BtopPalette.textDim)
+                    }
+                    .font(.system(size: 9, weight: .semibold, design: .monospaced))
+                    .foregroundStyle(held ? BtopPalette.amber : BtopPalette.textDim)
 
-                dutyStrip(tele?.dieDuty10m ?? DieDuty10m(npuExecPct: 0, aclHostPct: 0, lockWastePct: 0, freePct: 100), height: 3)
+                    dutyStrip(tele?.dieDuty10m ?? DieDuty10m(npuExecPct: 0, aclHostPct: 0, lockWastePct: 0, freePct: 100), height: 3)
+                }
             }
             .padding(.horizontal, 7)
             .padding(.vertical, 5)

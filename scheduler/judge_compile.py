@@ -11,7 +11,7 @@ Deployment facts stay out of the repository; `~/.parhelion/config.json` → `"de
   judge_toolchain_root   toolchain install on the device host matching the judge's version
   judge_toolchain_env    environment script to source (default `<root>/set_env.sh`)
   judge_compile_flags    extra CMake configure arguments (list, or one shell-quoted string)
-Without them the check is skipped and Stage 1 only adds a hint.
+  judge_cpu_auto_check   use the CPU login toolchain by default when no script is configured
 
 CLI (`python -m scheduler.judge_compile`):
   check      compile now and write the record (blocking; minutes at most)
@@ -63,13 +63,35 @@ def settings() -> dict[str, Any]:
     return {"configured": bool(env_script), "toolchain_env": env_script, "flags": flags, "identity": identity}
 
 
+def _cpu_host() -> str | None:
+    from cli.opsb_core.config import ConfigRepository
+    from cli.opsb_core.device_hosts import cpu_host_for
+
+    return cpu_host_for(ConfigRepository.load())
+
+
+def _compile_host(ws: Path) -> str:
+    return _cpu_host() or _host()
+
+
+def _effective_settings(host: str | None = None) -> dict[str, Any]:
+    cfg = settings()
+    if cfg["configured"] or _device("judge_cpu_auto_check") is False:
+        return cfg
+    cpu = _cpu_host()
+    if cpu and host in (None, cpu):
+        identity = hashlib.sha256(json.dumps([cpu, cfg["flags"]]).encode()).hexdigest()[:16]
+        return {**cfg, "configured": True, "identity": identity}
+    return cfg
+
+
 def record_path(ws: Path, title: str, sha: str) -> Path:
     return Path(ws) / "results" / title / sha / RECORD
 
 
 def read_record(ws: Path, title: str, sha: str, cfg: dict[str, Any] | None = None) -> dict[str, Any] | None:
     """The record for this SHA made with the currently configured toolchain and flags, else None."""
-    cfg = cfg or settings()
+    cfg = cfg or _effective_settings()
     try:
         doc = json.loads(record_path(ws, title, sha).read_text(encoding="utf-8"))
     except (OSError, ValueError):
@@ -121,7 +143,7 @@ def run_check(ws: Path, title: str, sha: str, *, host: str | None = None,
               timeout: float = CHECK_TIMEOUT_SEC, python: str = sys.executable) -> dict[str, Any]:
     """Compile `sha` with the judge toolchain on the device host and record the outcome."""
     ws = Path(ws).expanduser().resolve()
-    cfg = settings()
+    cfg = _effective_settings(host)
     base = {"version": 1, "title": title, "sha": sha, "identity": cfg["identity"],
             "toolchain_env": cfg["toolchain_env"], "flags": cfg["flags"]}
     if not cfg["configured"]:
@@ -130,7 +152,7 @@ def run_check(ws: Path, title: str, sha: str, *, host: str | None = None,
     if repo is None or not all((repo / name).is_file() for name in ("CMakeLists.txt", "run.sh", "kernel.asc")):
         return _write(ws, {**base, "status": "skipped", "ok": True,
                            "reason": "only template problems (CMakeLists.txt, run.sh, kernel.asc) are checked"})
-    host = host or _host()
+    host = host or _compile_host(ws)
     env = dict(os.environ, OPSB_TOOLCHAIN_ENV=cfg["toolchain_env"], OPSB_COMPILE_CHECK=LABEL,
                OPSB_CMAKE_ARGS=json.dumps(cfg["flags"]))
     cmd = [python, str(RUNNER), title, "--sha", sha, "--build-only", "--npu-host", host, "--workspace", str(ws)]
@@ -171,7 +193,7 @@ def _host() -> str:
 
 def stage1(ws: Path, title: str, sha: str) -> tuple[dict[str, Any] | None, str]:
     """Gate Stage 1 hook: (rejection fields or None, note appended to the passing reason)."""
-    cfg = settings()
+    cfg = _effective_settings()
     if not cfg["configured"]:
         return None, "; judge compile check: not configured"
     doc = read_record(ws, title, sha, cfg)
@@ -190,7 +212,7 @@ def stage1(ws: Path, title: str, sha: str) -> tuple[dict[str, Any] | None, str]:
 def preflight(ws: Path, title: str, sha: str, *, python: str = sys.executable) -> dict[str, Any]:
     """Decide for the uploader without blocking; start the check in the background when missing."""
     ws = Path(ws).expanduser().resolve()
-    cfg = settings()
+    cfg = _effective_settings()
     if not cfg["configured"]:
         return {"action": "upload", "status": "unconfigured", "reason": HINT}
     doc = read_record(ws, title, sha, cfg)
@@ -230,7 +252,7 @@ def main(argv: list[str] | None = None) -> int:
     elif args.action == "preflight":
         doc = preflight(ws, args.title, args.sha)
     else:
-        doc = read_record(ws, args.title, args.sha) or {"status": "none", **settings()}
+        doc = read_record(ws, args.title, args.sha) or {"status": "none", **_effective_settings()}
     print(json.dumps(doc, ensure_ascii=False))
     return 1 if doc.get("status") == "fail" else 0
 

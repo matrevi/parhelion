@@ -42,6 +42,7 @@ static std::vector<Tensor> tensors(const char* file) {
 
 BATCH_MAIN = r"""
 int main(int argc, char** argv) {
+    if (argc == 2 && std::string(argv[1]) == "--opsb-abi-canary") return 0;
     const char* channel = std::getenv("OPSB_BATCH_FD");
     if (!channel) {
         desc.open("case.desc");
@@ -399,6 +400,28 @@ def emit(event, **values):
     )
 
 
+def verify_prebuilt(cfg, trees):
+    """Resolve the dynamic loader before any ACL session, ticket or device reservation."""
+    keys = ("prebuilt_sample", "prebuilt_base_sample")
+    metrics = cfg.get("prebuilt_build_metrics") or []
+    for index, tree in enumerate(trees):
+        try:
+            sample = Path(cfg.get(keys[index]) or "").resolve()
+            if not sample.is_file() or not os.access(sample, os.X_OK):
+                raise OSError(f"missing executable for {tree.name}")
+            proc = subprocess.run([sample, "--opsb-abi-canary"], env={**os.environ, "LD_BIND_NOW": "1"},
+                                  capture_output=True, text=True, timeout=15)
+            if proc.returncode:
+                raise OSError(proc.stderr.strip() or f"prebuilt sample exited {proc.returncode}")
+        except (OSError, subprocess.SubprocessError) as exc:
+            emit("prebuilt_load_error", tree=tree.name, detail=str(exc)[-1500:])
+            return False
+        cfg[keys[index]] = str(sample)
+    for record in metrics:
+        emit("build_metrics", **record)
+    return True
+
+
 def main():
     repo = Path.cwd()
     cfg = json.loads((repo.parent / "config.json").read_text())
@@ -433,15 +456,15 @@ def main():
                 break
     except (OSError, subprocess.TimeoutExpired):
         pass
+    sdk = next((os.environ[name] for name in ("ASCEND_HOME_PATH", "ASCEND_TOOLKIT_HOME",
+                os.environ.get("OPSB_HOME_ENV") or "TOOLCHAIN_HOME") if os.environ.get(name)), "")
     emit(
         "environment",
         host=platform.node(),
         platform=platform.machine(),
         python=platform.python_version(),
         numpy=np.__version__,
-        sdk=os.path.realpath(
-            os.environ.get(os.environ.get("OPSB_HOME_ENV") or "TOOLCHAIN_HOME") or ""
-        ),
+        sdk=os.path.realpath(sdk) if sdk else "",
         arch=cfg["arch"],
         device=cfg["device"],
         soc=soc,
@@ -463,27 +486,31 @@ def main():
             raise ValueError("the baseline's kernel inputs, outputs or attributes differ from the candidate's")
         (base / "main.asc").write_text(generated)
         trees.append(base)
-    from lanes import compilation_units, compile_lane
-    for index, tree in enumerate(trees):
-        started = time.monotonic()
-        with compile_lane(cfg, units=1):
-            subprocess.run(
-                ["cmake", "-S", ".", "-B", "build-casebench", "-DCMAKE_ASC_RUN_MODE=npu",
-                 "-DCMAKE_EXPORT_COMPILE_COMMANDS=ON", "-DCMAKE_ASC_ARCHITECTURES=" + cfg["arch"]],
-                check=True, timeout=600, cwd=tree,
-            )
-        units = compilation_units(tree / "build-casebench")
-        with compile_lane(cfg, units=units) as jobs:
-            emit("compiling", units=units, jobs=jobs, tree=tree.name)
-            subprocess.run(
-                ["cmake", "--build", "build-casebench", "--parallel", str(jobs)], check=True, timeout=900, cwd=tree,
-            )
-        # 4.3 P24: record the build cost, template count and kernel object size next to the run, so
-        # Stage 1 can show them and scheduler.health can compare them with the board SHA.
-        emit("build_metrics", tree=tree.name, candidate=index == 0,
-             compile_sec=round(time.monotonic() - started, 3),
-             template_instantiations=template_instantiations(tree), template_source="source_scan",
-             **object_bytes(tree))
+    if cfg.get("prebuilt_sample"):
+        if not verify_prebuilt(cfg, trees):
+            raise SystemExit(126)
+    else:
+        from lanes import compilation_units, compile_lane
+        for index, tree in enumerate(trees):
+            started = time.monotonic()
+            with compile_lane(cfg, units=1):
+                subprocess.run(
+                    ["cmake", "-S", ".", "-B", "build-casebench", "-DCMAKE_ASC_RUN_MODE=npu",
+                     "-DCMAKE_EXPORT_COMPILE_COMMANDS=ON", "-DCMAKE_ASC_ARCHITECTURES=" + cfg["arch"]],
+                    check=True, timeout=600, cwd=tree,
+                )
+            units = compilation_units(tree / "build-casebench")
+            with compile_lane(cfg, units=units) as jobs:
+                emit("compiling", units=units, jobs=jobs, tree=tree.name)
+                subprocess.run(
+                    ["cmake", "--build", "build-casebench", "--parallel", str(jobs)], check=True, timeout=900, cwd=tree,
+                )
+            # 4.3 P24: record the build cost, template count and kernel object size next to the run, so
+            # Stage 1 can show them and scheduler.health can compare them with the board SHA.
+            emit("build_metrics", tree=tree.name, candidate=index == 0,
+                 compile_sec=round(time.monotonic() - started, 3),
+                 template_instantiations=template_instantiations(tree), template_source="source_scan",
+                 **object_bytes(tree))
     emit("built")
     from case_batch import run_series
     run_series(repo, cfg, compare_output, emit)

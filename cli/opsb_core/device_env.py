@@ -71,6 +71,7 @@ DEFAULTS: dict[str, Any] = {
     "case_tmp_dir": "",
     # Toolchain the judge compiles with, for the compile-only check before the gate
     # (scheduler/judge_compile.py). Empty root means the check is skipped with a hint.
+    "judge_cpu_auto_check": True,
     "judge_toolchain_root": "",
     "judge_toolchain_env": "",
     "judge_compile_flags": [],

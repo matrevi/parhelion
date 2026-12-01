@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# OPSB_STREAM_PROBE_V6
+# OPSB_STREAM_PROBE_V7
 """Persistent, strictly read-only DCMI ctypes + /proc NPU telemetry stream probe.
 
 Deployed to `~/.opsb/npu_stream_probe.py` on the remote Accel NPU host.
@@ -812,6 +812,7 @@ def _known_lock_inodes() -> tuple[dict[tuple[int, int], str], dict[int, str]]:
         work_root / f"{work_prefix}-device1.lock",
         work_root / f"{work_prefix}-validation.lock",
     ]
+    candidates.extend((pathlib.Path.home() / ".opsb" / "sim_slots").glob("slot-*.lock"))
     for p in candidates:
         try:
             st = os.stat(p)
@@ -1702,9 +1703,16 @@ class StreamProbeSession:
             "slots_per_hr": slots_per_hr,
             "avg_die_hold_sec": avg_hold_sec,
             "parallel_cpu_builds": parallel_cpu_builds,
+            "cpu_sim_slots_active": active_sim_slots(self.opsb_home, locks),
             "die_locks": die_locks_info,
             "tasks": tasks,
         }
+
+
+def active_sim_slots(opsb_home: pathlib.Path, locks: list[dict[str, Any]]) -> int:
+    slots = opsb_home / "sim_slots"
+    return len({lk["path"] for lk in locks if not lk["waiting"] and lk["mode"] == "WRITE"
+                and pathlib.Path(lk["path"]).parent == slots})
 
 
 def _emit_line(payload: dict[str, Any]) -> bool:

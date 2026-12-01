@@ -178,7 +178,7 @@ def execute_case(sample, cfg, plan, update):
 def _execute_lane(repo, cfg, ready):
     """3.6.2 path: this run process takes its own ticket and the device flock."""
     ready = deque(ready)
-    sample = SampleProcess(repo / "build-casebench/sample", cfg)
+    sample = SampleProcess(cfg.get("prebuilt_sample") or repo / "build-casebench/sample", cfg)
     wait = hold = 0.0
     acquisitions = 0
     while ready:
@@ -225,7 +225,7 @@ def broker_job(repo, cfg, ready):
         "client_pid": os.getpid(), "tier": int(tier if tier is not None else 2 if cfg.get("fast") else 1),
         "prio": float(cfg.get("wspt_base", 1.0)), "aging_tau": float(cfg.get("aging_tau", 600)),
         "created": time.time(), "fast": bool(cfg.get("fast")),
-        "executable": str(repo / "build-casebench/sample"), "device": str(cfg["device"]),
+        "executable": str(cfg.get("prebuilt_sample") or repo / "build-casebench/sample"), "device": str(cfg["device"]),
         "reuse_session": bool(cfg.get("reuse_session", True)), "case_timeout": cfg["timeout"],
         # Kernel task time from the device profiler on top of event timing (profiler_capture).
         "profiler": cfg.get("profiler") or None,

@@ -23,7 +23,7 @@ from .. import config as _cfg
 from ..drivers.base import resolve_workspace_state_dir
 from .contest_service import resolve_workspace_meta
 
-LEVELS = ("probe", "smoke", "standard", "final")
+LEVELS = ("sim", "probe", "smoke", "standard", "final")
 PROBE_MAX_CASES = 3
 ACTIVE = ("queued", "running")
 TERMINAL = ("finished", "failed", "cancelled")
@@ -248,6 +248,8 @@ def submit(ws: Path, *, problem: str, sha: str | None = None, level: str | None 
     req_level = str(level or "standard").strip().lower()
     if req_level not in LEVELS:
         raise ValueError(f"level must be one of {'|'.join(LEVELS)}")
+    if req_level == "sim" and (cases or build_only or compare):
+        raise ValueError("level=sim runs the template CPU check without cases, build_only or compare")
     case_ids = _normalize_cases(cases, level=req_level)
     title, full_sha = _problem_commit(ws, problem, str(sha or "HEAD"))
     rec_level = "build" if build_only else req_level
@@ -263,7 +265,7 @@ def submit(ws: Path, *, problem: str, sha: str | None = None, level: str | None 
                 continue
             if rec.get("status") in ACTIVE and _pid_alive(rec.get("pid")):
                 return {**public_view(rec), "joined": True}
-            if (rec_level != "probe" and not remeasure and rec.get("status") == "finished" and rec.get("exit_code") == 0
+            if (rec_level not in ("sim", "probe") and not remeasure and rec.get("status") == "finished" and rec.get("exit_code") == 0
                     and (age := _age_sec(rec.get("finished_at"))) is not None and age <= REUSE_WINDOW_SEC):
                 return {**public_view(rec), "reused": True}
 
@@ -277,7 +279,7 @@ def submit(ws: Path, *, problem: str, sha: str | None = None, level: str | None 
             "progress": None, "joined": None, "reused": None, "deferred": None, "reason": None, "error": None,
             "result_format": "full" if str(result_format).strip().lower() == "full" else "brief",
         }
-        if rec_level == "probe":
+        if rec_level in ("sim", "probe"):
             record["formal"] = False
         _write(ws, record)
         cmd = build_command(ws, title, full_sha, req_level, case_ids, bool(remeasure), bool(build_only), compare)
@@ -371,7 +373,7 @@ def _first_compiler_error(text: str) -> str | None:
 
 
 def _finalize(ws: Path | str, record: dict[str, Any], *, returncode: int | None = None) -> dict[str, Any]:
-    """Settle a run from its log: last JSON line wins; build_only needs exit 0, others allow 0/2."""
+    """Settle a run from its log, including completed simulation reports with failures."""
     request_id = record["request_id"]
     with _flock(_record_path(ws, request_id).with_suffix(".lock")):
         current = _read(ws, request_id) or dict(record)
@@ -382,7 +384,7 @@ def _finalize(ws: Path | str, record: dict[str, Any], *, returncode: int | None 
         fields: dict[str, Any] = {"finished_at": _now_iso()}
         if final is not None:
             fields.update({k: final[k] for k in _FINAL_KEYS if k in final})
-        if current.get("level") == "probe" or current.get("formal") is False:
+        if current.get("level") in ("sim", "probe") or current.get("formal") is False:
             fields["formal"] = False
             if isinstance(fields.get("digest"), dict):
                 digest = {**fields["digest"], "formal": False}
@@ -397,9 +399,12 @@ def _finalize(ws: Path | str, record: dict[str, Any], *, returncode: int | None 
         is_build_only = _is_build_only(current)
         exit_code = fields.get("exit_code", returncode)
         fields["exit_code"] = exit_code
+        is_sim = current.get("level") == "sim"
+        if final is not None and is_sim and final.get("error"):
+            fields["error"] = str(final["error"])
         if current.get("cancel_requested"):
             fields["status"] = "cancelled"
-        elif final is not None and (exit_code == 0 if is_build_only else exit_code in (0, 2)):
+        elif final is not None and (is_sim or exit_code == 0 or (not is_build_only and exit_code == 2)):
             fields["status"] = "finished"
         else:
             fields["status"] = "failed"
@@ -737,6 +742,9 @@ def compact_line(record: dict[str, Any]) -> str:
     """Summarize the run, identifying same-job paired and historical timing evidence separately."""
     digest = record.get("digest") if isinstance(record.get("digest"), dict) else {}
     summary = digest.get("summary") if isinstance(digest.get("summary"), dict) else {}
+    if record.get("level") == "sim" and summary.get("status"):
+        return (f"{record.get('problem')} {str(record.get('sha') or '')[:7]} sim "
+                f"{summary['status']} · {summary['elapsed_sec']:g}s · {summary['host']}")[:LINE_LIMIT]
     is_build_only = _is_build_only(record)
     is_deferred = bool(record.get("deferred")) or record.get("exit_code") == 75
     status_label = "deferred" if (is_deferred and record.get("status") != "finished") else record.get("status")

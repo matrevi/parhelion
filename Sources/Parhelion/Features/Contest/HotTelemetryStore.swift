@@ -5,13 +5,19 @@ import Foundation
 struct DeviceHostState: Identifiable {
     let host: String
     let primary: Bool
+    let hostRole: String
     var streamConnected: Bool
     var lastError: String?
     var npu: NpuTelemetry?
     var history: [TelemetrySample]
     var id: String { host }
 
-    var dieHeld: Bool { npu?.dieLocks.contains { $0.state == "HELD" } ?? false }
+    var isCPU: Bool { hostRole == "cpu" }
+    var dieHeld: Bool { !isCPU && (npu?.dieLocks.contains { $0.state == "HELD" } ?? false) }
+    var cpuBuildCount: Int { npu?.parallelCpuBuilds?.count ?? npu?.tasks.filter { $0.state == "CPU_BUILD" }.count ?? 0 }
+    var isBusy: Bool {
+        streamConnected && (isCPU ? cpuBuildCount > 0 || (npu?.cpuSimSlotsActive ?? 0) > 0 : dieHeld)
+    }
 }
 
 /// High-frequency (@MainActor) telemetry store isolating 1Hz NPU/pipeline SSE updates
@@ -33,6 +39,7 @@ final class HotTelemetryStore: ObservableObject {
     /// Further device hosts of the pool (`npu_hosts` minus the primary), in pool order.
     @Published var extraHosts: [DeviceHostState] = []
     @Published var primaryHostName: String?
+    private var primaryHostRole = "npu"
     /// Host the deck shows; `nil` means the primary.
     @Published var selectedHost: String?
 
@@ -41,6 +48,7 @@ final class HotTelemetryStore: ObservableObject {
         let primary = DeviceHostState(
             host: primaryHostName ?? npu?.sshHost ?? "npu",
             primary: true,
+            hostRole: primaryHostRole,
             streamConnected: streamConnected,
             lastError: npu?.error,
             npu: npu,
@@ -134,6 +142,7 @@ final class HotTelemetryStore: ObservableObject {
         streamConnected = false
         extraHosts = []
         primaryHostName = nil
+        primaryHostRole = "npu"
         selectedHost = nil
     }
 
@@ -145,9 +154,12 @@ final class HotTelemetryStore: ObservableObject {
         guard let rows, !rows.isEmpty else {
             if !extraHosts.isEmpty { extraHosts = [] }
             primaryHostName = nil
+            primaryHostRole = "npu"
             return
         }
-        primaryHostName = rows.first { $0.primary }?.host
+        let primary = rows.first { $0.primary }
+        primaryHostName = primary?.host
+        primaryHostRole = primary?.hostRole ?? "npu"
         var next: [DeviceHostState] = []
         for row in rows where !row.primary {
             let prev = extraHosts.first { $0.host == row.host }
@@ -155,6 +167,7 @@ final class HotTelemetryStore: ObservableObject {
             next.append(DeviceHostState(
                 host: row.host,
                 primary: false,
+                hostRole: row.hostRole ?? "npu",
                 streamConnected: row.streamConnected,
                 lastError: row.lastError,
                 npu: telemetry,

@@ -4,7 +4,7 @@ from __future__ import annotations
 from typing import Any
 
 from ..config import ConfigRepository
-from ..device_hosts import device_hosts
+from ..device_hosts import cpu_hosts, device_hosts
 from . import cannlab_tunnels
 from .cannlab_accounts import _sanitize_account, add_account, remove_account, set_web_token
 from .cannlab_core import (
@@ -44,9 +44,9 @@ def list_environments(account_id: str, *, include_detail_on_error: bool = True) 
     usage = record_runtime_usage(account_id, raw_envs)
     env_usage = usage.get("envs") or {}
     cfg = ConfigRepository.load()
-    ssh_hosts = parse_ssh_hosts(cfg)
+    ssh_hosts = parse_ssh_hosts(cfg)["hosts"]
     active_host = str(cfg.get("npu_ssh_host") or "npu")
-    pool = set(device_hosts(cfg))
+    pool, cpu_pool = set(device_hosts(cfg)), set(cpu_hosts(cfg))
 
     enriched: list[dict[str, Any]] = []
     for raw in raw_envs:
@@ -99,6 +99,7 @@ def list_environments(account_id: str, *, include_detail_on_error: bool = True) 
             "ssh_alias": alias,
             "is_primary": bool(alias and alias == active_host),
             "in_pool": bool(alias and alias in pool),
+            "in_cpu_pool": bool(alias and alias in cpu_pool),
             "observed_hours": float(er.get("observed_hours") or 0.0),
             "running_since": er.get("running_since"),
         })
@@ -193,6 +194,7 @@ def connect_environment(
     local_port: int = 0,
     activate: bool = False,
     pool: bool = False,
+    cpu_pool: bool = False,
     set_primary: bool = False,
     force_npu_bind: bool = False,
     start_if_stopped: bool = False,
@@ -205,6 +207,7 @@ def connect_environment(
         activate=activate or set_primary,
         force_npu_bind=force_npu_bind,
         pool=pool,
+        cpu_pool=cpu_pool,
         start_if_stopped=start_if_stopped,
         runner=run_cannlab,
         port_free_fn=_is_port_free,
@@ -227,7 +230,7 @@ def get_status(account_id: str | None = None, *, include_quota: bool = True) -> 
     cfg = ConfigRepository.load()
     active_host = str(cfg.get("npu_ssh_host") or "npu")
     pool = device_hosts(cfg)
-    all_ssh = parse_ssh_hosts(cfg)
+    all_ssh = parse_ssh_hosts(cfg)["hosts"]
     bound_aliases: set[str] = set()
 
     out_accounts: list[dict[str, Any]] = []
@@ -263,6 +266,7 @@ def get_status(account_id: str | None = None, *, include_quota: bool = True) -> 
         "ok": True,
         "active_host": active_host,
         "pool": pool,
+        "cpu_pool": cpu_hosts(cfg),
         "accounts": out_accounts,
         "polls": list_polls(),
         "external_ssh_hosts": external_hosts,

@@ -18,33 +18,65 @@ from typing import Any
 DEFAULT_HOST = "npu"
 
 
-def device_hosts(cfg: dict[str, Any]) -> list[str]:
-    """Every configured device host without duplicates, in the pool's own order.
+def _primary(cfg: dict[str, Any]) -> str:
+    return str(cfg.get("npu_ssh_host") or DEFAULT_HOST).strip() or DEFAULT_HOST
 
-    The pool order decides the pins, so choosing another primary (the host the app shows first) does
-    not move problems between devices. A primary missing from the pool is put in front of it.
-    """
-    primary = str(cfg.get("npu_ssh_host") or DEFAULT_HOST)
-    hosts: list[str] = []
-    for host in cfg.get("npu_ssh_hosts") or []:
-        alias = str(host or "").strip()
-        if alias and alias not in hosts:
-            hosts.append(alias)
+
+def _unique(hosts: list[str]) -> list[str]:
+    return list(dict.fromkeys(alias for host in hosts if (alias := str(host or "").strip())))
+
+
+def cpu_hosts(cfg: dict[str, Any]) -> list[str]:
+    return [h for h in _unique(cfg.get("cpu_ssh_hosts") or []) if h != _primary(cfg)]
+
+
+def device_hosts(cfg: dict[str, Any]) -> list[str]:
+    """NPU execution hosts in stable pin order; the primary takes precedence over the CPU pool."""
+    primary = _primary(cfg)
+    cpu = set(cpu_hosts(cfg))
+    hosts = [h for h in _unique(cfg.get("npu_ssh_hosts") or []) if h not in cpu]
     return hosts if primary in hosts else [primary, *hosts]
 
 
+def all_hosts(cfg: dict[str, Any]) -> list[dict[str, str]]:
+    return [{"host": h, "role": "npu"} for h in device_hosts(cfg)] + [
+        {"host": h, "role": "cpu"} for h in cpu_hosts(cfg)
+    ]
+
+
+def host_role(cfg: dict[str, Any], alias: str) -> str:
+    return "cpu" if alias in cpu_hosts(cfg) else "npu"
+
+
 def set_pool(cfg: dict[str, Any], hosts: list[str]) -> list[str]:
-    """Write ``hosts`` as the device pool, keeping the primary in it; returns the stored pool."""
-    primary = str(cfg.get("npu_ssh_host") or DEFAULT_HOST)
-    pool: list[str] = []
-    for host in hosts:
-        alias = str(host or "").strip()
-        if alias and alias not in pool:
-            pool.append(alias)
+    """Write the NPU pool, retaining the primary and moving explicitly selected CPU hosts."""
+    primary = _primary(cfg)
+    pool = _unique(hosts)
     if primary not in pool:
         pool.insert(0, primary)
+    cfg["cpu_ssh_hosts"] = [h for h in cpu_hosts(cfg) if h not in pool]
     cfg["npu_ssh_hosts"] = pool if len(pool) > 1 else []
-    return device_hosts(cfg)
+    return pool
+
+
+def set_cpu_pool(cfg: dict[str, Any], hosts: list[str]) -> list[str]:
+    primary = _primary(cfg)
+    pool = [h for h in _unique(hosts) if h != primary]
+    npu = [h for h in device_hosts(cfg) if h not in pool]
+    cfg["npu_ssh_hosts"] = npu if len(npu) > 1 else []
+    cfg["cpu_ssh_hosts"] = pool
+    return pool
+
+
+def cpu_host_for(cfg: dict[str, Any], *, active_counts: dict[str, int] | None = None,
+                 problem: str = "") -> str | None:
+    hosts = cpu_hosts(cfg)
+    if not hosts:
+        return None
+    # Spread ties across the roster without sacrificing deterministic placement.
+    offset = sum(problem.encode()) % len(hosts)
+    counts = active_counts or {}
+    return min(hosts[offset:] + hosts[:offset], key=lambda host: counts.get(host, 0))
 
 
 def _roster(workspace: Path) -> list[str]:

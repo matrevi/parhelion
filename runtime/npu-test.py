@@ -1682,10 +1682,10 @@ def _remote_root_for(workspace: Path, manifest: dict) -> str:
 
 
 def _ssh_command(host: str, script: str) -> list[str]:
-    options = ["-o", "BatchMode=yes"]
+    options = ["-o", "BatchMode=yes", "-o", "ConnectTimeout=15"]
     if os.environ.get("OPSB_SSH_MULTIPLEX") != "0":
         options.extend(["-o", "ControlMaster=auto", "-o", "ControlPersist=120", "-o", "ControlPath=/tmp/opsb-ssh-%C"])
-    return ["ssh", *options, host, "python3 -c " + shlex.quote(script)]
+    return ["ssh", *options, "--", host, "python3 -c " + shlex.quote(script)]
 
 
 def _stream_remote(script: str, cfg: dict, destination: Path, log_basename: str, stream_stdout: bool) -> tuple[int, dict]:
@@ -1743,6 +1743,29 @@ def run_3phase_validation(
         remote = git(repo, "ls-remote", "origin", "refs/heads/main").split()
         if not remote or remote[0] != sha:
             raise RuntimeError("Push local HEAD to origin/main before validation")
+
+    supervisor = Path(__file__).resolve().parents[1]
+    if not (supervisor / "scheduler" / "cpu_build.py").is_file():
+        supervisor = _resolve_parhelion_root()
+    if supervisor and str(supervisor) not in sys.path:
+        sys.path.insert(0, str(supervisor))
+    if supervisor and not sync_only:
+        from cli.opsb_core.config import ConfigRepository
+        from cli.opsb_core.device_hosts import cpu_hosts
+
+        if npu_host in cpu_hosts(ConfigRepository.load()):
+            if not build_only:
+                raise ValueError("NPU timing requires an NPU execution host")
+            from scheduler import cpu_build
+
+            check = re.sub(r"[^a-z0-9-]", "", os.environ.get("OPSB_COMPILE_CHECK", "").lower())
+            result = cpu_build.run(workspace, title, repo, sha, npu_host,
+                                   arch=os.environ.get("NPU_ARCH") or DEVICE.get("arch") or "arch-v1",
+                                   env_script=os.getenv("OPSB_TOOLCHAIN_ENV", ""),
+                                   flags=json.loads(os.environ.get("OPSB_CMAKE_ARGS") or "[]"),
+                                   check=check, stream=stream_stdout)
+            if result is not None:
+                return result
 
     fast_mode = bool(fast or os.environ.get("OPSB_FAST_LANE") == "1")
     cold3_mode = bool(cold3 or os.environ.get("OPSB_COLD3") == "1")
@@ -1822,7 +1845,7 @@ def run_3phase_validation(
             npu_host=npu_host,
             remote_root=_remote_root_for(workspace, manifest_doc),
             lock=(DEVICE.get("work_root") or "/srv/work").rstrip("/") + "/" + (DEVICE.get("work_prefix") or "bench") + "-device0.lock",
-            accel_env=os.environ.get("OPSB_TOOLCHAIN_ENV") or DEVICE.get("toolchain_env") or "",
+            accel_env=os.environ.get("OPSB_TOOLCHAIN_ENV", DEVICE.get("toolchain_env") or ""),
             device_id=str(os.environ.get("OPSB_DEVICE_ID", "0")),
             arch=os.environ.get("NPU_ARCH") or DEVICE.get("arch") or "arch-v1",
             soc=os.environ.get("OPSB_RUNTIME_SOC") or DEVICE.get("soc") or "soc-a",

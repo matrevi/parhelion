@@ -1784,6 +1784,7 @@ def _build_parser() -> argparse.ArgumentParser:
     p_tst.add_argument("--sha", default=None, help="Commit SHA (defaults to repo HEAD)")
     p_tst.add_argument("--fast", action="store_true", help="Route through Q0 fast-lane")
     p_tst.add_argument("--build-only", action="store_true", help="Run Phase A 32-core CPU compile only (0.0s NPU lock)")
+    p_tst.add_argument("--compile-fallback-host", help="Retry a CPU build on this host after an SSH failure")
     p_tst.add_argument("--pmu", action="store_true", help="Enable L1 PipeUtilization AI-Core PMU counters")
     p_tst.add_argument("--dry-run", action="store_true", help="Output 3-phase execution plan without running")
 
@@ -1942,6 +1943,7 @@ def main(argv: list[str] | None = None) -> int:
                 sha=args.sha,
                 fast=args.fast,
                 build_only=args.build_only,
+                compile_fallback_host=args.compile_fallback_host,
                 pmu=getattr(args, "pmu", False),
                 case_options={k:v for k,v in dict(ids=args.case_ids,bucket=args.bucket,
                     profile_path=args.profile,experiment=args.experiment,timing=args.timing,

@@ -184,7 +184,7 @@ def test_v5_schemas_and_byte_budget() -> None:
     worker = {t["name"]: t for t in list_tool_schemas("worker")}
 
     test_props = worker["parhelion_test"]["inputSchema"]["properties"]
-    assert test_props["level"]["enum"] == ["probe", "smoke", "standard", "final"]
+    assert test_props["level"]["enum"] == ["sim", "probe", "smoke", "standard", "final"]
     assert test_props["wait_sec"]["type"] == "number"
     assert test_props["wait_sec"]["maximum"] == 45
 

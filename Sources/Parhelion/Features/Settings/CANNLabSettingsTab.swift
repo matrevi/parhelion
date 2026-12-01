@@ -91,17 +91,12 @@ struct CANNLabSettingsTab: View {
             .listStyle(.bordered(alternatesRowBackgrounds: true))
 
             VStack(alignment: .leading, spacing: 4) {
+                SemanticPill(text: "\(lang.tr("主 NPU", "Main NPU")) · \(store.activeSSHHost)", compact: true)
                 HStack(spacing: 6) {
-                    SemanticPill(text: "\(lang.tr("主", "Main")): \(store.activeSSHHost)", compact: true)
-                    if store.sshPool.count > 1 {
-                        SemanticPill(text: "\(lang.tr("池", "Pool")): \(store.sshPool.count)", compact: true)
-                    }
-                }
-                if store.sshPool.count > 1 {
-                    Text(store.sshPool.joined(separator: " · "))
-                        .font(.system(size: 10, design: .monospaced))
-                        .foregroundStyle(.secondary)
-                        .lineLimit(2)
+                    SemanticPill(text: "\(lang.tr("NPU 池", "NPU Pool")) · \(store.sshPool.count)", compact: true)
+                        .help(store.sshPool.joined(separator: " · "))
+                    SemanticPill(text: "\(lang.tr("CPU 池", "CPU Pool")) · \(store.cpuPool.count)", compact: true)
+                        .help(store.cpuPool.joined(separator: " · "))
                 }
             }
         }

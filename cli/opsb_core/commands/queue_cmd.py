@@ -396,9 +396,28 @@ def _remote_problem_dir(workspace: Path, title: str) -> str:
 def run_test(args: argparse.Namespace) -> int:
     cfg = ConfigRepository.load()
     ws = ConfigRepository.resolve_workspace(args.workspace, cfg)
-    from ..device_hosts import host_for
+    from ..device_hosts import cpu_host_for, host_for
+
+    if getattr(args, "level", None) == "sim":
+        from scheduler import cpu_sim
+
+        if any(getattr(args, key, None) for key in ("build_only", "fast", "pmu", "sync_only", "compare",
+               "case_ids", "suite", "bucket", "profile", "experiment", "timing", "repeats", "runner",
+               "official_only", "cold")):
+            raise SystemExit("level=sim runs the committed template's CPU check without NPU options")
+        if not cpu_host_for(cfg, problem=args.problem):
+            raise SystemExit(cpu_sim.NO_CPU_HOST)
+        prob = next((p for p in resolve_workspace_meta(ws)["problems"] if p["title"].lower() == args.problem.lower()), None)
+        if not prob:
+            raise SystemExit(f"Unknown problem: {args.problem}")
+        report = cpu_sim.run(ws, prob["title"], ws / prob["path"], getattr(args, "sha", None),
+                             cfg=cfg, dry_run=getattr(args, "dry_run", False))
+        print(json.dumps(report, ensure_ascii=False))
+        return report["exit_code"]
 
     host = host_for(cfg, ws, args.problem)  # 4.3.2: each problem is pinned to one device host
+    build_only = getattr(args, "build_only", False)
+    compile_host = (cpu_host_for(cfg, problem=args.problem) if build_only else None) or host
     py_exe = resolve_python_exe(ws)
     bridge_py = CLI_DIR.parent / "scheduler" / "cli_bridge.py"
 
@@ -421,7 +440,7 @@ def run_test(args: argparse.Namespace) -> int:
         b_cmd = [
             py_exe, "-m", "scheduler.cli_bridge", "schedule-test",
             "--workspace", str(ws),
-            "--npu-host", host,
+            "--npu-host", compile_host,
             "--title", args.problem,
         ]
         if getattr(args, "sha", None):
@@ -455,6 +474,8 @@ def run_test(args: argparse.Namespace) -> int:
         if getattr(args, "build_only", False):
             if "--build-only" in help_out:
                 b_cmd.append("--build-only")
+                if compile_host != host and "--compile-fallback-host" in help_out:
+                    b_cmd.extend(["--compile-fallback-host", host])
             else:
                 # Direct lock-free Phase A 32-core CPU build fallback (0s NPU lock)
                 meta = resolve_workspace_meta(ws)
@@ -474,8 +495,13 @@ def run_test(args: argparse.Namespace) -> int:
                     f"JOBS=$(( USABLE / LIVE )); [ \"$JOBS\" -lt 4 ] && JOBS=4; [ \"$JOBS\" -gt 16 ] && JOBS=16; "
                     f"sed 's/COMPUTE_UNIT=.*/COMPUTE_UNIT=\"{soc}\"/' build.sh | bash -s -- -j\"$JOBS\""
                 )
-                return subprocess.call(["ssh", *SSH_CONTROL_OPTS, host, remote_sh])
-        return subprocess.call(b_cmd, cwd=str(CLI_DIR.parent))
+                rc = subprocess.call(["ssh", *SSH_CONTROL_OPTS, compile_host, remote_sh])
+                return subprocess.call(["ssh", *SSH_CONTROL_OPTS, host, remote_sh]) if rc == 255 and compile_host != host else rc
+        rc = subprocess.call(b_cmd, cwd=str(CLI_DIR.parent))
+        if rc == 255 and compile_host != host and "--compile-fallback-host" not in b_cmd:
+            b_cmd[b_cmd.index("--npu-host") + 1] = host
+            return subprocess.call(b_cmd, cwd=str(CLI_DIR.parent))
+        return rc
 
     npu_runner = CLI_DIR.parent / "runtime" / "npu-test.py"
     if not npu_runner.is_file():
@@ -487,5 +513,13 @@ def run_test(args: argparse.Namespace) -> int:
             **({"OPSB_FAST_LANE": "1"} if args.fast else {}),
             **({"OPSB_PMU": "1"} if getattr(args, "pmu", False) else {}),
         }
-        return subprocess.call(cmd, cwd=str(ws), env=env)
+        if build_only:
+            cmd.extend(["--build-only", "--npu-host", compile_host])
+            if getattr(args, "sha", None):
+                cmd.extend(["--sha", args.sha])
+        rc = subprocess.call(cmd, cwd=str(ws), env=env)
+        if rc == 255 and build_only and compile_host != host:
+            cmd[cmd.index("--npu-host") + 1] = host
+            return subprocess.call(cmd, cwd=str(ws), env=env)
+        return rc
     return 1

@@ -19,7 +19,7 @@ from ..services.test_runs import _find_problem, _problem_commit
 
 STATUS_PROBLEM_COLUMNS = ("title", "status", "current_score", "best_score", "leader_score", "rank", "head_sha", "best_sha")
 STATUS_QUEUE_KEYS = ("title", "sha7", "status", "estimated_score", "delta_expected")
-WORKER_LEVEL_ONLY = "Workers select a level (probe|smoke|standard|final); the platform owns the suite"
+WORKER_LEVEL_ONLY = "Workers select a level (sim|probe|smoke|standard|final); the platform owns the suite"
 EXPERIMENT_ARGS = ("profile", "experiment", "timing", "repeats", "bucket")
 
 
@@ -285,7 +285,7 @@ def _plan_level(args: dict[str, Any], mode: str) -> str:
     if args.get("level") is not None:
         level = str(args["level"]).strip().lower()
         if level not in test_runs.LEVELS:
-            raise ValueError("level must be probe, smoke, standard or final")
+            raise ValueError("level must be sim, probe, smoke, standard or final")
         return level
     if args.get("suite") is not None:
         suite = str(args["suite"]).strip().lower()
@@ -309,7 +309,7 @@ def _retest_reply(workspace: Path, title: str, sha: str, level: str, args: dict[
                   agent_id: str | None) -> dict[str, Any] | None:
     """The reply of an exact formal-cache retest, or None to spend the device time (v5 WP2)."""
     from ..ledger import retest
-    if args.get("build_only") or str(level or "").strip().lower() == "probe":
+    if args.get("build_only") or str(level or "").strip().lower() in ("sim", "probe"):
         return None
     reason = str(args.get("reason") or "").strip()
     force = bool(args.get("force_rerun") or args.get("remeasure"))
@@ -324,7 +324,7 @@ def _near_duplicate_advisory(workspace: Path, title: str, sha: str, level: str, 
                              agent_id: str | None) -> dict[str, Any] | None:
     """Non-blocking near-duplicate reminder attached to a queued test reply (v5 WP2)."""
     from ..ledger import auto, retest
-    if args.get("build_only") or str(level or "").strip().lower() == "probe":
+    if args.get("build_only") or str(level or "").strip().lower() in ("sim", "probe"):
         return None
     if str(args.get("reason") or "").strip():
         return None
@@ -467,7 +467,7 @@ def tool_parhelion_test(args: dict[str, Any], workspace: Path) -> dict[str, Any]
     level = str(args.get("level") or "standard").strip().lower()
     result_format = _format(args)  # brief (default) or the full delivered result message
     if level not in test_runs.LEVELS:
-        raise ValueError("level must be probe, smoke, standard or final")
+        raise ValueError("level must be sim, probe, smoke, standard or final")
     test_runs._normalize_cases(args.get("cases"), level=level)
     inline_wait = _parse_inline_wait_sec(args.get("wait_sec"))
     title, sha = _test_commit(workspace, problem, str(args.get("sha") or "HEAD"), agent_id)
@@ -543,6 +543,8 @@ def tool_parhelion_test_plan(args: dict[str, Any], workspace: Path) -> dict[str,
     case_ids = args.get("cases") or []
     if not isinstance(case_ids, list) or not all(isinstance(k, str) and k for k in case_ids):
         raise ValueError("cases must contain nonempty case IDs")
+    if level == "sim" and (mode != "full" or case_ids or experiment_args):
+        raise ValueError("level=sim runs the template CPU check without device options")
     if level == "probe":
         case_ids = test_runs._normalize_cases(case_ids, level=level)
 
@@ -561,6 +563,8 @@ def tool_parhelion_test_plan(args: dict[str, Any], workspace: Path) -> dict[str,
         "fast": {"phase": "Fast validation", "queue": "Q0", "estimated_die_lock_sec": None, "flag": None},
         "full": {"phase": "Full validation", "queue": "Q1", "estimated_die_lock_sec": None, "flag": None},
     }[mode]
+    if level == "sim":
+        lane = {"phase": "CPU simulation", "queue": "CPU", "estimated_die_lock_sec": 0, "flag": None}
     opsb_cmd = [_cfg.resolve_python_exe(workspace), str(_cfg.CLI_DIR / "opsb"), "test", title, "--workspace", str(workspace)]
     if sha and sha != "HEAD":
         opsb_cmd.extend(["--sha", sha])

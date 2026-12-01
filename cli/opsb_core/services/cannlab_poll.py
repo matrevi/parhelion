@@ -104,6 +104,7 @@ def start_poll(
     local_port: int = 0,
     activate: bool = False,
     pool: bool = False,
+    cpu_pool: bool = False,
     force_npu_bind: bool = False,
     recover_on_exception: bool = False,
     background: bool = True,
@@ -132,6 +133,7 @@ def start_poll(
         "local_port": int(local_port),
         "activate": bool(activate),
         "pool": bool(pool),
+        "cpu_pool": bool(cpu_pool),
         "force_npu_bind": force_npu_bind,
         "recover_on_exception": bool(recover_on_exception),
         "background": bool(background),
@@ -222,6 +224,7 @@ def run_poll_loop(job_id: str) -> int:
                     local_port=int(cur.get("local_port") or 0),
                     activate=bool(cur.get("activate")),
                     pool=bool(cur.get("pool")),
+                    cpu_pool=bool(cur.get("cpu_pool")),
                     force_npu_bind=cur.get("force_npu_bind") is True,
                     start_if_stopped=False,
                 )

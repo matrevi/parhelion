@@ -41,6 +41,7 @@ final class ContestStore: ObservableObject {
     @Published var activeSSHHost: String = "npu"
     /// Device pool, primary included (`opsb ssh pool`).
     @Published var sshPool: [String] = []
+    @Published var cpuPool: [String] = []
     @Published var cannlabStatus: CANNLabStatusResponse?
     @Published var isLoadingCANNLab: Bool = false
     @Published var cannlabBusyEnvs: Set<String> = []
@@ -157,6 +158,7 @@ final class ContestStore: ObservableObject {
             sshHosts = res.hosts
             activeSSHHost = res.activeHost
             sshPool = res.pool ?? [res.activeHost]
+            cpuPool = res.cpuPool ?? []
         }
     }
 
@@ -168,6 +170,17 @@ final class ContestStore: ObservableObject {
             bannerMessage = member
                 ? tr("\(alias) 已加入设备池：开始采集遥测，部分题目的测试将在它上面运行", "\(alias) joined the device pool")
                 : tr("\(alias) 已移出设备池", "\(alias) left the device pool")
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    func setCpuPool(_ alias: String, member: Bool) async {
+        do {
+            try await repository.setCpuPool(alias: alias, member: member)
+            await reloadSSHHosts()
+            bannerMessage = member ? tr("\(alias) 已加入 CPU 池", "\(alias) joined the CPU pool")
+                : tr("\(alias) 已移出 CPU 池", "\(alias) left the CPU pool")
         } catch {
             errorMessage = error.localizedDescription
         }

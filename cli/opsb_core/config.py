@@ -132,6 +132,8 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "active_workspace": "",
     "workspaces": [],
     "npu_ssh_host": "npu",
+    "cpu_ssh_hosts": [],
+    "cpu_compile_offload": "auto",
     "npu_ssh_hosts": [],  # 4.3.2: extra device hosts; see opsb_core.device_hosts
     "custom_ssh_hosts": [],
     "scheduler": {

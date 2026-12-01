@@ -264,8 +264,8 @@ def build_parser() -> argparse.ArgumentParser:
                       help="A/B paired run against a baseline commit (or 'board'): both builds alternate in one device job")
     s_ts.add_argument("--cold", action="store_true",
                       help="Run every case in a fresh device session (confirms implausible timings)")
-    s_ts.add_argument("--level", choices=["smoke", "standard", "final"],
-                      help="Suite level: smoke self-check, standard evidence (default) or final candidate run")
+    s_ts.add_argument("--level", choices=["sim", "smoke", "standard", "final"],
+                      help="CPU simulation or NPU suite level (default: standard)")
     s_ts.add_argument("--suite", choices=["adaptive", "all"],
                       help="Deprecated; use --level (adaptive = smoke, all = standard)")
     s_ts.add_argument("--runner", help="Use an experimental Python runner implementing the case event protocol")
@@ -434,6 +434,7 @@ def build_parser() -> argparse.ArgumentParser:
     sh_sel.add_argument("alias")
     sh_sel.set_defaults(func=run_ssh)
     sh_pool = sh_sub.add_parser("pool", help="Show or change the device pool (npu_ssh_hosts); the primary stays in it")
+    sh_pool.add_argument("--cpu", action="store_true", help="Manage the CPU compile and simulation pool")
     sh_pool.add_argument("--add", action="append", default=[], metavar="ALIAS")
     sh_pool.add_argument("--remove", action="append", default=[], metavar="ALIAS")
     sh_pool.add_argument("--set", default=None, metavar="A,B", help="Replace the whole pool, in pin order")

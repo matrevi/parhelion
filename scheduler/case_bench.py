@@ -11,11 +11,9 @@ import json
 import math
 import os
 import re
-import shlex
 import statistics
 import subprocess
 import sys
-import tempfile
 import uuid
 from collections import Counter
 from contextlib import ExitStack, contextmanager
@@ -24,6 +22,7 @@ from pathlib import Path
 from . import case_map, harness_check, hidden_final, pairing, plausibility, receipts, verdicts
 from . import suite as suites
 from . import paired_timing, timing
+from .case_transport import BOOTSTRAP, write_archive
 from .parhelion_paths import (
     atomic_write_json,
     atomic_write_text,
@@ -217,65 +216,6 @@ def load_profile(ws, title, path=None):
     return profile
 
 
-# The source archive contains exactly the named commit. The remote process owns and
-# removes its scratch directory; even concurrent runs of the same SHA never share files.
-BOOTSTRAP = """
-import json, pathlib, subprocess, sys, tarfile, tempfile
-cfg = json.loads(sys.stdin.buffer.readline())
-tmp_parent = cfg.get('case_tmp_dir') or None
-if tmp_parent:
-    pathlib.Path(tmp_parent).mkdir(parents=True, exist_ok=True)
-with tempfile.TemporaryDirectory(prefix='opsb-case-', dir=tmp_parent) as temp:
-    root = pathlib.Path(temp).resolve()
-    repo = root/'repo'
-    repo.mkdir()
-    # A paired run ships both commits, under cand/ (the candidate) and base/ (the baseline).
-    trees = {'cand/': repo, 'base/': root/'base'} if cfg.get('compare') else {'': repo}
-    with tarfile.open(fileobj=sys.stdin.buffer,mode='r|gz') as archive:
-        for member in archive:
-            prefix = next((p for p in trees if member.name.startswith(p) or member.name == p.rstrip('/')), None)
-            if prefix is None:
-                raise ValueError('Unsupported archive member: '+member.name)
-            target = trees[prefix]
-            target.mkdir(exist_ok=True)
-            member.name = member.name[len(prefix):]
-            if not member.name:
-                continue  # the prefix directory itself
-            dest = (target/member.name).resolve()
-            if not dest.is_relative_to(target) or not (member.isdir() or member.isfile()):
-                raise ValueError('Unsupported archive member: '+member.name)
-            archive.extract(member,target)
-    engine = root/'reference_cases.py'
-    engine.write_text(cfg.pop('engine'))
-    for name in ('lanes','case_batch','case_cache','device_broker','profiler_capture','case_pairs','early_abort'):
-        source = cfg.pop(name, None)
-        if source is not None:
-            (root/(name+'.py')).write_text(source)
-    (root/'config.json').write_text(json.dumps(cfg))
-    # 4.3.1: a cancelled run or a dropped link ends the ssh session, and this process is re-parented.
-    # Stop the engine then: closing its broker connection cancels the job and frees the device,
-    # instead of the device finishing every case of a run nobody is waiting for.
-    import os, signal, threading, time
-    parent = os.getppid()
-    proc = subprocess.Popen([sys.executable,'-u',str(engine)],cwd=repo,start_new_session=True)
-    def _watch():
-        while proc.poll() is None:
-            if os.getppid() != parent:
-                for sig, grace in ((signal.SIGTERM, 5.0), (signal.SIGKILL, 0.0)):
-                    try:
-                        os.killpg(proc.pid, sig)
-                    except OSError:
-                        return
-                    end = time.monotonic() + grace
-                    while proc.poll() is None and time.monotonic() < end:
-                        time.sleep(0.1)
-                return
-            time.sleep(1)
-    threading.Thread(target=_watch, daemon=True).start()
-    sys.exit(proc.wait())
-"""
-
-
 def summarize(rows):
     counts = Counter(r["status"] for r in rows)
     return {
@@ -429,6 +369,9 @@ def run(
     `cold` runs every case in a fresh device session; a formal run of a SHA with an
     unconfirmed implausible reading (scheduler.plausibility) runs cold on its own.
     """
+    from .offload_plan import require_execution_host
+
+    require_execution_host(host)
     sha = committed(repo, rev or "HEAD")
     requested = suites.requested_level(level, suite)
     custom = any(v is not None for v in (profile_path, experiment, timing, repeats, runner, bucket, official_only))
@@ -594,21 +537,6 @@ def run(
     return {**shared, "report": str(path)}
 
 
-def write_archive(out, repo, sha, base_sha=None):
-    """``git archive`` of ``sha``; a paired run also carries ``base_sha``, both under a prefix."""
-    if not base_sha:
-        subprocess.run(["git", "-C", repo, "archive", "--format=tar.gz", sha], stdout=out, check=True)
-        return
-    import tarfile
-    with tarfile.open(fileobj=out, mode="w|gz") as merged:
-        for prefix, rev in (("cand/", sha), ("base/", base_sha)):
-            tree = subprocess.run(["git", "-C", repo, "archive", "--format=tar", f"--prefix={prefix}", rev],
-                                  stdout=subprocess.PIPE, check=True).stdout
-            with tarfile.open(fileobj=__import__("io").BytesIO(tree), mode="r:") as part:
-                for member in part:
-                    merged.addfile(member, part.extractfile(member) if member.isfile() else None)
-
-
 def announce(run_id, folder, level, selected):
     """The `OPSB_RUN_STARTED` line of the `opsb test` stdout protocol."""
     print("OPSB_RUN_STARTED " + json.dumps(
@@ -636,7 +564,7 @@ def _execute_run(repo, cfg, report, engine, modules, runner, dest, stream):
     if runner:
         (dest / "runner.py").write_text(engine)
     rows = {r["id"]: {**r, "status": "NOT_RUN"} for r in cases}
-    built, completed = False, set()
+    built = False
     rc = 1
     atomic_write_json(dest / "plan.json", report)
     announce(run_id, dest, report.get("level"), len(report["selected"]))
@@ -655,53 +583,44 @@ def _execute_run(repo, cfg, report, engine, modules, runner, dest, stream):
             events.flush()
 
         event("launch")
+        from . import offload_plan
+        from .case_transport import remote_case_process
+
         try:
-            env_script = os.getenv(
-                "OPSB_TOOLCHAIN_ENV", _dev("toolchain_dir") + "/set_env.sh"
-            )
-            shell = (
-                "source "
-                + shlex.quote(env_script)
-                + " >/dev/null && exec python3 -u -c "
-                + shlex.quote(BOOTSTRAP)
-            )
-            with tempfile.TemporaryFile() as payload:
-                payload.write((json.dumps({**cfg, "engine": engine, **modules}) + "\n").encode())
-                payload.flush()
-                write_archive(payload, repo, sha, cfg.get("compare"))
-                payload.seek(0)
-                multiplex = [] if os.environ.get("OPSB_SSH_MULTIPLEX") == "0" else [
-                    "-o", "ControlMaster=auto", "-o", "ControlPersist=120", "-o", "ControlPath=/tmp/opsb-ssh-%C",
-                ]
-                with subprocess.Popen(
-                    [
-                        "ssh",
-                        "-o",
-                        "BatchMode=yes",
-                        "-o",
-                        "ConnectTimeout=15",
-                        *multiplex,
-                        "--",
-                        host,
-                        "bash -lc " + shlex.quote(shell),
-                    ],
-                    stdin=payload,
-                    stdout=subprocess.PIPE,
-                    stderr=subprocess.STDOUT,
-                    text=True,
-                    errors="replace",
-                ) as proc:
+            offload = offload_plan.prepare(repo, cfg, host) if not runner else {}
+            prebuilt = offload.get("payload") or {}
+            report["compile_host"] = offload.get("host") or host
+            if offload.get("compiler_toolchain"):
+                report["compiler_toolchain"] = offload["compiler_toolchain"]
+            if offload.get("fallback"):
+                report["compile_offload_fallback"] = offload["fallback"]
+            if offload.get("compile_error"):
+                log.write(offload["compile_log"])
+                raise ValueError(offload["compile_error"])
+            toolchain_dir = _dev("toolchain_dir").rstrip("/")
+            env_script = os.getenv("OPSB_TOOLCHAIN_ENV", _dev("toolchain_env") or
+                                   (toolchain_dir + "/set_env.sh" if toolchain_dir else ""))
+            while True:
+                loader = None
+                completed = set()
+                with remote_case_process(repo, sha, host, {**cfg, **prebuilt, "engine": engine, **modules}, env_script) as proc:
                     for line in proc.stdout:
                         log.write(line)
                         log.flush()
                         if stream:
                             print(line, end="", flush=True)
+                        if prebuilt and offload_plan.loader_error(line):
+                            loader = line.strip()
                         if not line.startswith("OPSB_CASE "):
                             continue
                         msg = json.loads(line[len("OPSB_CASE ") :])
                         kind = msg.pop("event")
                         event(kind, **msg)
+                        if kind == "prebuilt_load_error":
+                            loader = str(msg.get("detail") or "prebuilt sample could not start")
                         if kind == "case":
+                            if prebuilt and offload_plan.loader_error(msg.get("detail")):
+                                loader = str(msg["detail"])
                             key = msg.pop("id")
                             if (
                                 key in completed
@@ -740,6 +659,17 @@ def _execute_run(repo, cfg, report, engine, modules, runner, dest, stream):
                         elif kind == "build_metrics":
                             report.setdefault("build_metrics", []).append(dict(msg))
                     rc = proc.wait()
+                if not prebuilt or not (loader or rc in (126, 127)):
+                    break
+                reason = (loader or f"prebuilt sample exited {rc}")[-1500:]
+                offload_plan.cpu.mark_incompatible(offload["host"], host, reason)
+                event("compile_offload_fallback", detail=reason)
+                report.update(compile_host=host, compile_offload_fallback=reason)
+                for field in ("environment", "device_batch", "build_metrics", "compiler_toolchain"):
+                    report.pop(field, None)
+                rows = {r["id"]: {**r, "status": "NOT_RUN"} for r in cases}
+                built = False
+                prebuilt = {}
         except (
             OSError,
             KeyError,
@@ -749,6 +679,9 @@ def _execute_run(repo, cfg, report, engine, modules, runner, dest, stream):
             subprocess.SubprocessError,
         ) as exc:
             report["error"] = str(exc)
+            print(str(exc), file=log)
+            if stream:
+                print(str(exc), flush=True)
             event("error", detail=str(exc))
         hidden_final.settle(rows)
         results = list(rows.values())
@@ -782,6 +715,8 @@ def _execute_run(repo, cfg, report, engine, modules, runner, dest, stream):
             report, rows, list(case_map._reports(folder.parents[2], report["title"])), plausibility.peak_bandwidth())
         report["digest"] = build_digest(folder.parents[2], report, rows, reasons)
         env = report.get("environment", {})
+        if built and env.get("sdk") and "compiler_toolchain" not in report:
+            report["compiler_toolchain"] = env["sdk"]
         if formal and ok and env.get("soc"):
             print("RUNTIME_SOC=" + env["soc"], file=log)
     atomic_write_json(dest / "report.json", report)

@@ -2,6 +2,13 @@
 
 > 设计：[00-OVERVIEW.md](00-OVERVIEW.md) · 详细设计：[10-DETAILED-INDEX.md](10-DETAILED-INDEX.md) · v5.0 Glass Lab：[../v5/00-MASTER-PLAN.md](../v5/00-MASTER-PLAN.md)
 
+## 5.6.0 — NPU 与 CPU 异构调度
+
+- 独立管理 NPU 执行池和 CPU 编译/仿真池。用 `opsb ssh pool --cpu --add <alias>` 加入 CPU 主机。CANNLab 设置和监控同时显示两类主机。
+- `opsb test --level sim` 和 `parhelion_test(level="sim")` 在 CPU 上仿真已提交的 SHA。仿真不占用 NPU 锁，仅提供正确性反馈。正式验证与 A/B 测速继续在真实 NPU 上执行。
+- 模板的 `--build-only` 和判题工具链检查优先使用 CPU 池。参考用例在 ABI 兼容时复用 CPU 编译出的二进制。同一次 A/B 的两个版本使用同一主机编译，传输或加载故障时整组在 NPU 主机重编。用 `cpu_compile_offload: "off"` 可关闭正式验证的跨主机编译。
+- App 版本为 `5.6.0` build `62`。
+
 ## 5.5.0 — 多账号 CANNLab 云主机编排、卡时监控、轮询抢卡与隧道直连
 
 > 取代原设置中的 NPU SSH 配置页；需重启守护进程并重编安装 `Parhelion.app`（`5.5.0` build `61`）。
