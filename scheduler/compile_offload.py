@@ -81,7 +81,7 @@ def _cache(key, cache_dir, verdict=None):
         }
         if verdict is not None:
             existing = records.get(key)
-            # A concurrently observed loader/transport failure takes precedence over a static match.
+            # A concurrently observed loader/ABI failure takes precedence over a static match.
             if existing and existing.get("abi") == verdict[2] and not existing["compatible"] and verdict[0]:
                 return existing
             records[key] = dict(checked_at=time.time(), compatible=verdict[0], reason=verdict[1], abi=verdict[2])

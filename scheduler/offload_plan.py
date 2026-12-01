@@ -67,7 +67,6 @@ def prepare(repo, cfg, npu_host):
                     "compile_log": result.get("log", "")}
         if result.get("infra_error"):
             reason = result.get("error_summary") or "CPU build transport failed"
-            cpu.mark_incompatible(host, npu_host, reason)
             return {"fallback": reason}
 
         if metrics and metrics[0]["compiler_toolchain"] != result["compiler_toolchain"]:

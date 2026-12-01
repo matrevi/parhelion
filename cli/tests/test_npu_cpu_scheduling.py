@@ -281,7 +281,7 @@ def test_paired_offload_is_atomic(tmp_path, monkeypatch, outcome):
         "success": [(True, True)], "transport": [(False, False)],
         "loader": [(True, True), (False, False)],
     }[outcome]
-    assert bool(rejected) is (outcome != "success")
+    assert bool(rejected) is (outcome == "loader")
     assert result["compile_host"] == (CPU if outcome == "success" else NPU)
 
 
