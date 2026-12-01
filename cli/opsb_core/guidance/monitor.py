@@ -20,6 +20,7 @@ from . import cards, dossier, gap as _gap, scout as _scout, settings, stuck
 NON_IMPLEMENTER = frozenset({"bench-author", "bench_calibrator", "recon", "knowledge", "scout"})
 KB_TTL_SEC = 300.0
 _LAST: dict[str, float] = {}
+_LAST_DECAY: dict[str, float] = {}
 _FINGERPRINTS: dict[tuple[str, str], tuple[Any, ...]] = {}
 _KB: dict[str, Any] = {"at": 0.0, "entries": []}
 
@@ -125,10 +126,11 @@ def lead_of(rows: list[dict[str, Any]], agent_id: str) -> dict[str, Any] | None:
 def refresh_dossier(ctx: Context, problem: str, agent_id: str, worktree: Path, triage: dict[str, Any],
                     meta: dict[str, Any], cls: str) -> list[str]:
     from ..ledger import store as lstore
+    from ..memory.crystals import crystals_path
     led = lstore.problem_dir(ctx.ws, problem)
     inputs = (cls, triage.get("focus"), meta.get("sha"), meta.get("observed_at"), tuple(sorted(ctx.scouts)),
               tuple(sorted((p.name, _fp(p)) for p in led.glob("*.jsonl"))) if led.is_dir() else (),
-              _fp(cards.root(ctx.ws) / "cards.jsonl"), round(float(_KB["at"]), 0),
+              _fp(cards.root(ctx.ws) / "cards.jsonl"), _fp(crystals_path(ctx.ws)), round(float(_KB["at"]), 0),
               (_scout.mirror_status() or {}).get("files"))
     key = (str(worktree), problem)
     if _FINGERPRINTS.get(key) == inputs and (dossier.path_of(worktree) / "index.md").is_file():
@@ -148,6 +150,7 @@ def refresh_dossier(ctx: Context, problem: str, agent_id: str, worktree: Path, t
         "prior-art.md": dossier.render_prior_art(problem, dossier.rank_prior(problem, entries, words, tier), tier,
                                                  terms),
         "cards.md": dossier.render_cards(problem, cards.history(ctx.ws, problem)),
+        "collective.md": dossier.render_collective(ctx.ws, problem, triage=triage, rows=rows),
     }
     changed = dossier.write(worktree, files)
     _FINGERPRINTS[key] = inputs
@@ -193,11 +196,69 @@ def follow(ctx: Context, agent_id: str, card: dict[str, Any], own: list[dict[str
             exp_ref = f"{agent_id}/{exp_ref}"
         cards.mark(ctx.ws, agent_id, cid, "adopted", adopted_by=exp_ref)
         status = "adopted"
+        cids = list(card.get("crystal_ids") or [])
+        if cids:
+            try:
+                from ..memory import stigmergy
+                stigmergy.on_outcome(
+                    ctx.ws, agent_id=agent_id, problem=str(card.get("problem") or ""),
+                    crystal_ids=cids, outcome="next_best", speedup=best.get("speedup"),
+                    exp_ref=exp_ref, now=ctx.now,
+                )
+            except Exception as exc:
+                _warn("memory outcome", exc)
     issued = stuck.parse_ts(card.get("issued_at"))
     window = float(ctx.s.get("outcome_window_minutes") or 120) * 60.0
     if issued and (ctx.now - issued).total_seconds() > window and status in ("issued", "delivered"):
         cards.mark(ctx.ws, agent_id, cid, "not_adopted",
                    outcome="no objective progress or card citation in the window")
+        cids = list(card.get("crystal_ids") or [])
+        if cids:
+            try:
+                from ..memory import stigmergy
+                stigmergy.on_outcome(
+                    ctx.ws, agent_id=agent_id, problem=str(card.get("problem") or ""),
+                    crystal_ids=cids, outcome="not_adopted", now=ctx.now,
+                )
+            except Exception as exc:
+                _warn("memory expiry", exc)
+
+
+def follow_whisper(ctx: Context, agent_id: str, problem: str, exps: list[dict[str, Any]]) -> None:
+    """5.3 CTMM: attribute objective next_best speedup (or window expiry) back to active WhisperCard crystals."""
+    try:
+        from ..memory import stigmergy, whisper
+        active = whisper.get_active_whisper(ctx.ws, agent_id)
+        if not active or active.get("attributed"):
+            return
+        since = str(active.get("delivered_at") or "")
+        cids = list(active.get("crystal_ids") or [])
+        wid = str(active.get("whisper_id") or "")
+        if not since or not cids or not wid:
+            return
+        events = [e for e in stuck.progress(exps, ctx.s)["events"] if str(e.get("ts") or "") > since]
+        if events:
+            first = events[0]
+            ref = str(first.get("id") or "")
+            exp_ref = f"{agent_id}/{ref}" if ref and "/" not in ref else ref
+            sp = float(first.get("speedup") or 0.0) or None
+            sha = str(first.get("sha") or "")
+            stigmergy.on_outcome(
+                ctx.ws, agent_id=agent_id, problem=problem or str(active.get("problem") or ""),
+                crystal_ids=cids, outcome="next_best", speedup=sp, sha=sha, exp_ref=exp_ref, now=ctx.now,
+            )
+            whisper.mark_whisper_attributed(ctx.ws, agent_id, wid, outcome="next_best", ref=exp_ref, speedup=sp)
+            return
+        delivered_ts = stuck.parse_ts(since)
+        window = float(ctx.s.get("outcome_window_minutes") or 120) * 60.0
+        if delivered_ts and (ctx.now - delivered_ts).total_seconds() > window:
+            stigmergy.on_outcome(
+                ctx.ws, agent_id=agent_id, problem=problem or str(active.get("problem") or ""),
+                crystal_ids=cids, outcome="not_adopted", now=ctx.now,
+            )
+            whisper.mark_whisper_attributed(ctx.ws, agent_id, wid, outcome="not_adopted")
+    except Exception as exc:
+        _warn("follow_whisper", exc)
 
 
 def deliver(manager: Any, ctx: Context, rec: dict[str, Any], card: dict[str, Any]) -> bool:
@@ -258,6 +319,7 @@ def seat(manager: Any, ctx: Context, rec: dict[str, Any]) -> dict[str, Any]:
         deliver(manager, ctx, rec, card)
         fresh = (cards.read_seats(ctx.ws).get(agent_id) or {}).get("card") or card
         follow(ctx, agent_id, fresh, own, exps)
+    follow_whisper(ctx, agent_id, problem, exps)
     scouting(manager, ctx, rec, found, triage, exps, rows, worktree)
     return {"agent_id": agent_id, "class": cls}
 
@@ -339,6 +401,13 @@ def tick(manager: Any, ws: Path | str, *, force: bool = False, now: datetime.dat
                 refresh_dossier(ctx, problem, str(rec["agent_id"]), tree, triage, meta, "")
         except Exception as exc:
             _warn(f"scout dossier {rec.get('agent_id')}", exc)
+    try:
+        from ..memory import settings as mem_settings, stigmergy
+        if mem_settings().get("enabled", True) and time.monotonic() - _LAST_DECAY.get(str(root), 0.0) >= 3600.0:
+            _LAST_DECAY[str(root)] = time.monotonic()
+            stigmergy.apply_time_decay(root, now=ctx.now)
+    except Exception as exc:
+        _warn("memory decay", exc)
     return {"seats": out}
 
 
@@ -362,18 +431,64 @@ def hot_fields(ws: Path | str) -> dict[str, dict[str, Any]]:
     return out
 
 
+def _agent_context_for_whisper(ws: Path | str, agent_id: str, reply: dict[str, Any]) -> tuple[str, str]:
+    """Resolve ``(problem, model_family)`` for a worker without raising."""
+    seat_doc = cards.read_seats(ws).get(agent_id) or {}
+    problem = str(seat_doc.get("problem") or reply.get("problem") or "").strip()
+    model_family = ""
+    try:
+        from ..agents.bus_store import AgentBusStore
+        rec = AgentBusStore(Path(ws)).get_agent(agent_id) or {}
+        if not problem:
+            problem = str(rec.get("problem") or "").strip()
+        model_family = str(rec.get("driver") or rec.get("model") or "").strip().lower()
+    except Exception:
+        pass
+    if not model_family and "-" in agent_id:
+        prefix = agent_id.split("-", 1)[0].lower()
+        model_family = {"dee": "deepseek", "cod": "codex", "cla": "claude", "ant": "antigravity"}.get(prefix, prefix)
+    return problem, model_family
+
+
 def attach(reply: Any, ws: Path | str, agent_id: str | None) -> Any:
-    """Add the worker's undelivered card to a ``parhelion_test_wait`` reply (a dict); never raises."""
+    """Add the worker's undelivered guide card and/or CTMM WhisperCard to a ``parhelion_test_wait`` reply."""
     if not agent_id or not isinstance(reply, dict):
         return reply
+    out = reply
     try:
-        if not settings().get("cards", True):
-            return reply
-        card = cards.take_for_reply(ws, agent_id)
+        s = settings()
+        if not s.get("enabled", True):
+            return out
+        if s.get("cards", True):
+            card = cards.take_for_reply(ws, agent_id)
+            if card:
+                out = {**out, "guide": card}
     except Exception as exc:
         _warn("attach", exc)
-        return reply
-    return {**reply, "guide": card} if card else reply
+    try:
+        from ..memory import settings as mem_settings, whisper as _whisper
+        ms = mem_settings()
+        if ms.get("enabled", True) and ms.get("whisper_enabled", True):
+            problem, model_family = _agent_context_for_whisper(ws, agent_id, out)
+            if problem:
+                wcard = _whisper.build_whisper_for_worker(
+                    ws, problem, agent_id=agent_id, worker_model=model_family, record_delivery=True,
+                )
+                if wcard:
+                    out = {
+                        **out,
+                        "whisper": {
+                            "id": wcard["whisper_id"],
+                            "crystal_ids": wcard["crystal_ids"],
+                            "text": wcard["text"],
+                            "bytes": wcard["bytes"],
+                            "est_tokens": wcard["est_tokens"],
+                            "dossier": wcard["dossier"],
+                        },
+                    }
+    except Exception as exc:
+        _warn("attach_whisper", exc)
+    return out
 
 
 def seed_line(ws: Path | str, agent_id: str) -> str:

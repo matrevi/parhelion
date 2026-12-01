@@ -517,7 +517,7 @@ def test_tool_arguments_match_the_handlers(contest):
     assert props <= set(handlers_ledger.FIELD_KEYS) | {"type", "id", "problem", "worker"}
     assert {"view", "problem", "worker", "limit", "offset", "cursor"} == set(
         schema["parhelion_ledger"]["inputSchema"]["properties"])
-    assert {"query", "limit", "problem", "worker", "refresh"} == set(
+    assert {"query", "scope", "ids", "limit", "problem", "worker", "refresh"} == set(
         schema["parhelion_recall"]["inputSchema"]["properties"])
     out = call_tool("parhelion_ledger", {"problem": "Op00", "worker": WORKER, "limit": 5}, ws)
     assert out["ok"] is True

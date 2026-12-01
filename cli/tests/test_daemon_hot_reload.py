@@ -126,7 +126,11 @@ class DaemonWhitelistTests(unittest.TestCase):
     def test_daemon_reloads_only_stateless_scheduling_modules(self) -> None:
         reloader = hot_reload.daemon_reloader()
         package = hot_reload._PACKAGE
-        self.assertEqual(reloader.names, (f"{package}.ipc_bridge", f"{package}.daemon.dispatch"))
+        expected = tuple(f"{package}.{name}" for name in hot_reload.HOT_MODULES)
+        self.assertEqual(reloader.names, expected)
+        self.assertIn(f"{package}.ipc_bridge", reloader.names)
+        self.assertIn(f"{package}.daemon.dispatch", reloader.names)
+        self.assertIn(f"{package}.memory.whisper", reloader.names)
         stateful = {f"{package}.{name}" for name in hot_reload.STATEFUL_MODULES}
         self.assertFalse(stateful & set(reloader.names))
         self.assertIsNone(reloader.poll())

@@ -228,6 +228,12 @@ def tool_parhelion_note(args: dict[str, Any], workspace: Path) -> dict[str, Any]
         row = note.write(led, {"type": entry_type, **fields}, source="worker")
     except model.LedgerError as exc:
         return {"ok": False, "error": str(exc), "written": False}
+    if not row.get("duplicate") and entry_type in ("insight", "constraint", "failure"):
+        try:
+            from ..memory import distiller
+            distiller.distill_from_ledger_row(Path(workspace), problem, row, agent_id=owner)
+        except Exception:
+            pass
     return {"ok": True, "problem": problem, "worker": owner, "id": row["id"], "ref": view.ref(row),
             "type": row.get("type"), "status": row.get("status"), "confidence": row.get("confidence"),
             "line": row_line(row, owner), "written": not row.get("duplicate"),
@@ -235,8 +241,26 @@ def tool_parhelion_note(args: dict[str, Any], workspace: Path) -> dict[str, Any]
 
 
 def tool_parhelion_recall(args: dict[str, Any], workspace: Path) -> dict[str, Any]:
-    """Search the ledger, the handoffs and this worker's session log: snippets with ``file#line``."""
+    """Search the ledger, handoffs, session log, or collective ThoughtCrystal mesh (scope='collective')."""
     role, agent_id = _caller(args)
+    recall_scope = str(args.get("scope") or "local").strip().lower()
+    if recall_scope == "collective":
+        from ..memory.projection import recall_collective
+        problem = str(args.get("problem") or "").strip()
+        if role == "worker" and not problem:
+            problem = problem_of(Path(workspace), agent_id)
+        ids_raw = args.get("ids")
+        ids = [str(x).strip() for x in ids_raw if str(x).strip()] if isinstance(ids_raw, list) else None
+        query = str(args.get("query") or "").strip()
+        return recall_collective(
+            Path(workspace),
+            query=query,
+            ids=ids,
+            problem=problem,
+            kind=str(args.get("kind") or "").strip(),
+            include_refuted=bool(args.get("include_refuted", False)),
+            limit=int(args.get("limit") or recall.RESULTS_DEFAULT),
+        )
     problem = str(args.get("problem") or "").strip()
     if role == "worker":
         problem = problem or problem_of(Path(workspace), agent_id)

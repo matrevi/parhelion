@@ -171,6 +171,13 @@ def section_ledger(workspace: Path | str, problem: str, agent_id: str | None = N
         parts.append(state_card.build(ws, problem, agent_id))
     except Exception:
         pass
+    try:  # 5.3 CTMM: <= 450-token cross-problem Collective Seeds sharing Section 5 budget
+        from ..memory.projection import render_startup_seeds
+        seeds = render_startup_seeds(ws, problem, rows=rows)
+        if seeds:
+            parts.append(seeds)
+    except Exception:
+        pass
     return "\n".join(p for p in parts if p)
 
 

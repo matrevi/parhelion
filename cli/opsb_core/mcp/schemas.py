@@ -205,7 +205,7 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
                 "problem": {"type": "string"},
                 "format": {"type": "string", "enum": ["brief", "full"]},
                 "sha": {"type": "string"},
-                "level": {"type": "string", "enum": ["probe", "smoke", "standard", "final"], "description": "probe: 1-3 cases; smoke; standard (default); final"},
+                "level": {"type": "string", "enum": ["probe", "smoke", "standard", "final"]},
                 "cases": {"type": "array", "items": {"type": "string"}},
                 "remeasure": {"type": "boolean"},
                 "force_rerun": {"type": "boolean"},
@@ -384,7 +384,7 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
         "inputSchema": {
             "type": "object",
             "properties": {
-                "view": {"type": "string", "description": "open|unexploited|failures|case:<id>|since:<id>"},
+                "view": {"type": "string"},
                 "problem": {"type": "string"},
                 "worker": {"type": "string"},
                 "limit": {"type": "integer", "minimum": 1, "maximum": 40},
@@ -395,18 +395,19 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
     },
     {
         "name": "parhelion_recall",
-        "description": "Search ledger, handoffs and session log; results carry file#line.",
+        "description": "Search ledger/handoffs/log or collective crystals (scope=collective).",
         "roles": ("orchestrator", "worker"),
         "inputSchema": {
             "type": "object",
             "properties": {
                 "query": {"type": "string"},
+                "scope": {"type": "string", "enum": ["local", "collective"]},
+                "ids": {"type": "array", "items": {"type": "string"}},
                 "limit": {"type": "integer", "minimum": 1, "maximum": 40},
                 "problem": {"type": "string"},
                 "worker": {"type": "string"},
                 "refresh": {"type": "boolean"},
             },
-            "required": ["query"],
         },
     },
     {

@@ -218,8 +218,17 @@ def on_test_settled(ws: Path, record: dict[str, Any], *, hash_fn: Callable[[Path
         return []
     sha = str(record.get("sha") or "")
     repo = gitref.problem_repo(ws, problem)
-    return apply_test(led, record, diff_hash=hash_fn(repo, sha) if repo else "",
-                      subject=subject_fn(repo, sha) if repo else "")
+    written = apply_test(led, record, diff_hash=hash_fn(repo, sha) if repo else "",
+                         subject=subject_fn(repo, sha) if repo else "")
+    for row in written:
+        if row.get("type") == "experiment" and not row.get("duplicate"):
+            try:
+                from ..memory import distiller
+                hist = [r for r in led.rows() if r.get("type") == "experiment" and r.get("id") != row.get("id")]
+                distiller.distill_from_ledger_row(ws, problem, row, agent_id=str(record.get("agent_id") or ""), history=hist)
+            except Exception:
+                pass
+    return written
 
 
 def on_gate_request(ws: Path, problem: str, sha: str, agent_id: Any, *, note: str = "",
@@ -268,4 +277,25 @@ def on_receipt(ws: Path, problem: str, row: dict[str, Any], agent_id: Any = None
     guard(on_judge_noise, ws, problem)  # 4.3 P24: a new verdict can flip the commit's verdict class
     if canon.get("official_score") is None:
         return None
-    return apply_receipt(_ledger(ws, problem, agent_id), canon, gain=gain, prior=prior)
+    res = apply_receipt(_ledger(ws, problem, agent_id), canon, gain=gain, prior=prior)
+    if res and res.get("new"):
+        try:
+            from ..memory import distiller
+            distiller.distill_event(
+                ws,
+                {
+                    "event_type": "receipt",
+                    "problem": problem,
+                    "agent_id": str(agent_id or ""),
+                    "sha": str(canon.get("sha") or ""),
+                    "receipt_id": str(canon.get("submission_id") or ""),
+                    "status": str(canon.get("status") or ""),
+                    "delta_raw": gain,
+                    "claim": f"{problem} receipt {canon.get('status')} score={canon.get('official_score')} gain={gain}",
+                    "evidence_tier": "online_receipt",
+                },
+                event_type="receipt",
+            )
+        except Exception:
+            pass
+    return res

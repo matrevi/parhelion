@@ -115,7 +115,7 @@ def issue(ws: Path | str, agent_id: str, problem: str, cls: str, text: str, meta
         card = {"card_id": cid, "class": cls, "status": "issued", "issued_at": now.isoformat(timespec="seconds"),
                 "text": text, **meta}
         _log(base, {"event": "issued", "card_id": cid, "agent_id": agent_id, "problem": problem, "class": cls,
-                    "text": text, **{k: v for k, v in meta.items() if k in ("targets", "baseline", "sources")}})
+                    "text": text, **{k: v for k, v in meta.items() if k in ("targets", "baseline", "sources", "crystal_ids")}})
         seat["card"] = card
         doc[agent_id] = seat
         _write_seats(base, doc)

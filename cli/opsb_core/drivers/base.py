@@ -58,8 +58,8 @@ def load_parhelion_config() -> dict[str, Any]:
     raw = _cfg.read_json(ph / "config.json")
     if isinstance(raw, dict):
         for k, v in raw.items():
-            if k == "scheduler" and isinstance(v, dict):
-                cfg["scheduler"].update(v)
+            if k in ("scheduler", "collective_memory") and isinstance(v, dict):
+                cfg[k].update(v)
             else:
                 cfg[k] = v
     ws_list = [str(w) for w in (cfg.get("workspaces") or []) if str(w).strip()]

@@ -2,6 +2,22 @@
 
 > 设计：[00-OVERVIEW.md](00-OVERVIEW.md) · 详细设计：[10-DETAILED-INDEX.md](10-DETAILED-INDEX.md) · v5.0 Glass Lab：[../v5/00-MASTER-PLAN.md](../v5/00-MASTER-PLAN.md)
 
+## 5.3.0 — Collective Thought & Memory Mesh (CTMM) Phase-1 MVP（集体思维结晶、7 维跨题瓶颈路由、对比式低语卡与信息素闭环）
+
+- **新增轻量独立子包 `cli/opsb_core/memory/`（零第三方依赖、纯 Python stdlib + 文件锁原子 JSONL、支持热重载）**：
+  - `schema.py` / `crystals.py`：定义 5 类原子 `ThoughtCrystal`（`pivot`、`analog_template`、`near_miss`、`micro_cliff`、`dead_end_boundary`），强制执行 `<= 180 tokens` 叙事预算、4 级证据阶梯（`online_receipt` / `final_msprof` / `probe` / `hypothesis`）、复核 `verify_workspace_evidence()` 防幻觉降级、Mem0 风格 `ADD / UPDATE / REFUTE / NOOP` 去重整合、A-MEM 卡片盒动态联结与 Graphiti 双时态证伪（`status: active|refuted|superseded` + `valid_until` / `refuted_by`）。
+  - `signature.py`：复用 `knowledge/store.py::_BOTTLENECK_KEYWORDS` 构建 7 维 `BottleneckSignature`（`bottlenecks`、`exec_unit_shift`、`regimes`、`dtypes`、`tbest_tier`、`error_class`、`memory_pattern`）与跨题结构同构打分公式（`0.40*sim + 0.25*decayed_pheromone + 0.20*evidence + 0.15*cross_bonus`），使跨题底层硬件瓶颈同构优先于表面同题词面重合。
+  - `distiller.py`：监听 5 类认知拐点（`>=1.15x` 提速跃迁 / `+1.5` 线上增益、Near-Miss 精度/资源边界、连续失败转绿顿悟、显式 `parhelion_note` 洞察/失败、上下文压缩交接），以 `<=25` 行 / `<=3K` 输入 Token 滑动窗口调用 `agents.role_models.knowledge`（默认 `gemini-4-hydrogen-high`）异步蒸馏，并内置 100% 确定性零 LLM 结构化降级通道。
+  - `whisper.py`：构建严格控制在 **`<= 450 tokens / 1620 bytes`** 内的对比三元组 `WhisperCard`（`Working Analog + Dead-End Boundary + Orthogonal Seed`），落实抗盲从与防骚扰护栏：20 分钟每席位冷却、连续提速心流期绝对静默（`speedup >= 1.05x`）、已见晶体与近期账本 Shingle Jaccard `>= 0.75` 新颖性过滤。
+  - `stigmergy.py`：实现信息素贝叶斯更新、指数半衰期衰减 $e^{-\lambda \Delta t}$（$\lambda = 0.03/\text{hr}$）、连续 3 次忽略移入冷检索池、经验性证伪自动派生 `dead_end_boundary` 警示晶体，以及跨 `>=2` 题产生客观 `next_best` 提速时自动晋升至 5-Pillar Triad KB。
+  - `projection.py`：生成 `.parhelion/dossier/collective.md`（`< 1.6 KB` 渐进式披露索引）、`Startup Pack` `Collective Seeds`（共享 Section 5 预算、严格守住 6000-token 总上限）及 `parhelion_recall(scope="collective")` 全量下钻检索。
+- **无缝挂钩与零打断热重载**：
+  - `config.py` / `drivers/base.py` 新增向后兼容 `collective_memory` 配置段（默认启用）；
+  - `guidance/monitor.py` / `dossier.py` / `cards.py` 集成 `collective.md` 刷新、`parhelion_test_wait` 顺风车 `whisper` 投递与 `follow_whisper()` 客观提速归因；
+  - `mcp/handlers_ledger.py` / `mcp/schemas.py` 支持 `parhelion_recall(scope="collective", ids=...)` 并保持 MCP 工具表严格低于 `14,950 B` 上限；`ledger/auto.py` 接入零阻塞确定性拐点蒸馏；
+  - `daemon/hot_reload.py` 将全部无状态 `memory.*` 模块纳入 `HOT_MODULES`，支持 `opsb daemon reload` 零中断原地热更新。
+- **测试与验证**：新增 `cli/tests/test_v5_3_collective_memory.py`，全量 `pytest` 100% 通过（0 失败），并在真实赛场工作区完成突破晶体冷启动与跨题 `WhisperCard` 实测校验。
+
 ## 5.2.0 — 计时与门控系统性修复（周期-2 双峰 `msprof` 振荡、4× 假回退与跨计时源隔离、`probe`/`final` 计时护栏）
 
 - **Bug #1 · 根治 Ascend 910B3 周期-2 双峰 `msprof` 振荡与朴素中位数锁死**：

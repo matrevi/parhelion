@@ -25,7 +25,7 @@ from pathlib import Path
 from typing import Any, Iterable
 
 DIRNAME = Path(".parhelion") / "dossier"
-FILES = ("index.md", "gap.md", "findings.md", "dead-ends.md", "hardware.md", "prior-art.md", "cards.md")
+FILES = ("index.md", "gap.md", "findings.md", "dead-ends.md", "hardware.md", "prior-art.md", "cards.md", "collective.md")
 INDEX_MAX = 1024
 HARDWARE_MAX = 10
 PENDING_MAX = 4
@@ -37,12 +37,13 @@ TIER_CATEGORIES = {
     "tuning": {"hardware-law", "vectorization", "deterministic-sync", "async-pipeline"},
 }
 DESCRIBE = {
-    "gap.md": "per-case ratio to tbest, points, weighted 2x/10x/100x gains, tiers",
-    "findings.md": "worker & scout discoveries (insights, constraints, open hypotheses)",
-    "dead-ends.md": "refuted directions and failure notes from all seats",
-    "hardware.md": "hardware laws & anti-patterns with evidence levels",
-    "prior-art.md": "breakthroughs, community notes & snippets for focus tier",
+    "gap.md": "per-case tbest ratio, points, weighted gains, tiers",
+    "findings.md": "worker & scout insights, constraints, hypotheses",
+    "dead-ends.md": "refuted directions & failures from all seats",
+    "hardware.md": "hardware laws & anti-patterns with evidence",
+    "prior-art.md": "breakthroughs, notes & snippets for focus tier",
     "cards.md": "diagnostic radar cards and outcomes",
+    "collective.md": "cross-problem thought crystals (analogs, guards, seeds)",
 }
 _CAMEL = re.compile(r"[A-Z]+(?=[A-Z][a-z])|[A-Z]?[a-z]+|[A-Z]+|\d+")
 
@@ -256,6 +257,16 @@ def render_cards(problem: str, history: list[dict[str, Any]]) -> str:
     if len(out) == 3:
         out.append("No card yet.")
     return "\n".join(out) + "\n"
+
+
+def render_collective(ws: Path | str, problem: str, *, triage: dict[str, Any] | None = None,
+                      rows: list[dict[str, Any]] | None = None) -> str:
+    """5.3 CTMM collective thought mesh digest (<= 1.6 KB progressive disclosure)."""
+    try:
+        from ..memory.projection import render_collective_md
+        return render_collective_md(ws, problem, triage=triage, rows=rows)
+    except Exception:
+        return f"# Collective Thought Mesh · {problem}\n\nNo collective crystals recorded yet.\n"
 
 
 def render_index(problem: str, gap_line: str, built_at: str, mirror: dict[str, Any] | None = None) -> str:

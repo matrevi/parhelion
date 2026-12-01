@@ -193,6 +193,31 @@ DEFAULT_CONFIG: dict[str, Any] = {
             "min_interval_minutes": 60, "force_unverified": True, "idle_ttl_minutes": 25,
         },
     },
+    # 5.3 Collective Thought & Memory Mesh (CTMM): cross-problem thought crystals,
+    # 7-dim bottleneck routing, contrastive WhisperCards (<=1620 B), stigmergic pheromone loop.
+    "collective_memory": {
+        "enabled": True,
+        "whisper_enabled": True,
+        "whisper_max_bytes": 1620,
+        "whisper_cooldown_min": 20,
+        "whisper_min_score": 0.45,
+        "streak_speedup_guard": 1.05,
+        "novelty_jaccard_max": 0.75,
+        "crystal_max_tokens": 180,
+        "distill_on_events": True,
+        "distill_role": "knowledge",
+        "distill_model": "gemini-4-hydrogen-high",
+        "distill_window_lines": 25,
+        "distill_max_input_tokens": 3000,
+        "distill_max_output_tokens": 300,
+        "speedup_jump_min": 1.15,
+        "receipt_jump_raw_min": 1.5,
+        "pheromone_decay_lambda": 0.03,
+        "cold_delivery_limit": 3,
+        "promote_min_problems": 2,
+        "startup_seed_max_bytes": 1620,
+        "collective_md_max_bytes": 1600,
+    },
 }
 
 
@@ -385,8 +410,8 @@ class ConfigRepository:
         raw = read_json(_resolve_parhelion_home() / "config.json")
         if isinstance(raw, dict):
             for k, v in raw.items():
-                if k == "scheduler" and isinstance(v, dict):
-                    cfg["scheduler"].update(v)
+                if k in ("scheduler", "collective_memory") and isinstance(v, dict):
+                    cfg[k].update(v)
                 else:
                     cfg[k] = v
 

@@ -30,7 +30,18 @@ from typing import Any, Iterable
 _PACKAGE = __name__.rsplit(".daemon.", 1)[0]
 
 #: Reloadable modules, relative to the `opsb_core` package. Never add one that owns live state.
-HOT_MODULES: tuple[str, ...] = ("ipc_bridge", "daemon.dispatch")
+HOT_MODULES: tuple[str, ...] = (
+    "ipc_bridge",
+    "daemon.dispatch",
+    "memory.schema",
+    "memory.signature",
+    "memory.crystals",
+    "memory.distiller",
+    "memory.stigmergy",
+    "memory.whisper",
+    "memory.projection",
+    "memory",
+)
 
 #: Modules holding live objects; the reloader refuses them even if a whitelist names them.
 STATEFUL_MODULES: tuple[str, ...] = (
