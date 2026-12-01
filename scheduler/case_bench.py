@@ -17,6 +17,7 @@ import sys
 import uuid
 from collections import Counter
 from contextlib import ExitStack, contextmanager
+from copy import deepcopy
 from pathlib import Path
 
 from . import case_map, harness_check, hidden_final, pairing, plausibility, receipts, verdicts
@@ -33,6 +34,7 @@ from .parhelion_paths import (
 RUNNER = Path(__file__).resolve().parents[1] / "runtime/npu_runtime/reference_cases.py"
 TIMING_LISTS = ("event_us", "event_cold_us", "profiler_us", "profiler_cold_us")
 STATUSES = {"PASS", "WA", "RE", "TLE", "ERROR", "SKIP", "NOT_RUN"}
+_CATALOG_CACHE: dict[tuple[str, str, str], tuple[str, list[dict]]] = {}
 
 
 def _dev(key: str, default: str = "") -> str:
@@ -100,6 +102,12 @@ def has_reference(repo, rev=None):
 
 
 def catalog(repo, sha, profile):
+    cache_key = None
+    if isinstance(sha, str) and re.fullmatch(r"[0-9a-f]{40}", sha):
+        cache_key = (str(Path(repo).resolve()), sha, json.dumps(profile, sort_keys=True))
+        if cache_key in _CATALOG_CACHE:
+            oracle, rows = _CATALOG_CACHE[cache_key]
+            return oracle, deepcopy(rows)
     ref, sample, main = [
         committed(repo, sha, n) for n in ("reference.py", "sample.py", "main.asc")
     ]
@@ -193,6 +201,8 @@ def catalog(repo, sha, profile):
         raise ValueError(
             "Two case IDs describe the same input; use overlapping buckets instead"
         )
+    if cache_key is not None:
+        _CATALOG_CACHE[cache_key] = (oracle, deepcopy(rows))
     return oracle, rows
 
 

@@ -558,7 +558,7 @@ def propose_variants(
 ) -> dict:
     """Append-only gated calibration variant proposal (v5.1 ``parhelion_suite_propose``).
 
-    Enforces ``local/*`` IDs, immutable suite settings, per-call (<=4) and per-problem (<=20) caps,
+    Enforces ``local/*`` IDs, immutable suite settings, per-call (<=4) and per-origin per-problem (<=20) caps,
     ``origin="bench-calibrator"`` provenance, default ``perf=False``, ``normalize_variant()``
     validation, catalog check, and CPU-only ``reference.py`` oracle sanity check.
     """
@@ -572,7 +572,8 @@ def propose_variants(
         raise ValueError(f"At most {cap_call} variants may be proposed per call (got {len(variants)})")
 
     current_suite = load_suite(ws, title)
-    existing_local = [v for v in current_suite["variants"] if str(v.get("id") or "").startswith("local/")]
+    existing_local = [v for v in current_suite["variants"]
+                      if str(v.get("id") or "").startswith("local/") and str(v.get("origin") or "") == origin]
     cap_total = max(1, int(max_total_local))
     if len(existing_local) + len(variants) > cap_total:
         raise ValueError(

@@ -1,6 +1,7 @@
 """Role separation, lock-free CPU validation and paired Phase A offload."""
 from __future__ import annotations
 
+import importlib.util
 import io
 import json
 import subprocess
@@ -20,7 +21,7 @@ from cli.opsb_core.ledger import retest
 from cli.opsb_core.mcp import call_tool
 from cli.opsb_core.probe.npu_stream_probe import active_sim_slots
 from cli.opsb_core.services import cannlab_service, cannlab_tunnels, test_runs
-from scheduler import case_bench, case_map, case_transport, compile_offload, cpu_sim, judge_compile, offload_plan
+from scheduler import case_bench, case_map, case_transport, compile_offload, cpu_build, cpu_sim, judge_compile, offload_plan
 from scheduler.estimator import ScoreEstimator
 from scheduler.gate import SubmissionGate
 from scheduler.npu_scheduler import _run_test_with_compile_fallback
@@ -146,6 +147,53 @@ def test_build_only_retries_ssh_failure_only(cpu_exit, expected):
     result = _run_test_with_compile_fallback(run, NPU, build_only=True, npu_host=CPU, stream_stdout=False)
     assert called == expected
     assert result["exit_code"] == (0 if cpu_exit == 255 else cpu_exit)
+
+
+@pytest.mark.parametrize("env_override", [None, "", "/opt/override.sh"])
+def test_build_only_fallback_archives_unpushed_sha(committed_tree, monkeypatch, env_override):
+    ws, repo, sha = committed_tree
+    ConfigRepository.save({"npu_ssh_host": NPU, "cpu_ssh_hosts": [CPU]})
+    script = Path(__file__).resolve().parents[2] / "runtime" / "npu-test.py"
+    spec = importlib.util.spec_from_file_location("opsb_npu_test_compile_fallback", script)
+    assert spec and spec.loader
+    runtime = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(runtime)
+
+    origin = "https://git.invalid/test.git"
+    subprocess.run(["git", "-C", repo, "remote", "add", "origin", origin], check=True)
+    monkeypatch.setattr(runtime, "expected_origin_url", lambda *_: origin)
+    monkeypatch.setitem(runtime.DEVICE, "toolchain_env", "/opt/device.sh")
+    if env_override is None:
+        monkeypatch.delenv("OPSB_TOOLCHAIN_ENV", raising=False)
+        expected_envs = ["", "/opt/device.sh"]
+    else:
+        monkeypatch.setenv("OPSB_TOOLCHAIN_ENV", env_override)
+        expected_envs = [env_override, env_override]
+    (repo / "main.asc").write_text("working tree")
+    calls = []
+
+    def build(host, sources, *, env_script, **kwargs):
+        assert kwargs["sha"] == sha and sources["main.asc"] == b"committed"
+        calls.append((host, env_script))
+        return {"infra_error": True, "log": "connection timed out"} if host == CPU else {"build_sec": 1.0}
+
+    monkeypatch.setattr(cpu_build, "build_sample_on_cpu", build)
+    original_check_output = subprocess.check_output
+
+    def check_output(cmd, **kwargs):
+        assert cmd[:2] != ["git", "credential"], "archive builds never check out from origin"
+        return original_check_output(cmd, **kwargs)
+
+    monkeypatch.setattr(runtime.subprocess, "check_output", check_output)
+    with pytest.raises(ValueError, match="NPU timing requires an NPU execution host"):
+        runtime.run_3phase_validation(TITLE, sha_override=sha, npu_host=CPU, workspace=ws)
+
+    result = _run_test_with_compile_fallback(
+        runtime.run_3phase_validation, NPU, title=TITLE, sha_override=sha, build_only=True,
+        npu_host=CPU, workspace=ws, stream_stdout=False,
+    )
+    assert result["exit_code"] == 0 and result["compile_host"] == NPU
+    assert calls == list(zip([CPU, NPU], expected_envs))
 
 
 def test_judge_uses_cpu_login_toolchain(committed_tree, monkeypatch):

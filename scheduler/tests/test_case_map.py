@@ -3,9 +3,11 @@ from __future__ import annotations
 
 import datetime
 import json
+import os
 import pathlib
 import sys
 import types
+from unittest.mock import Mock
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 for path in (str(ROOT), str(ROOT / "cli")):
@@ -26,6 +28,7 @@ def _run(ws, title, sha, run, minima, finished, **extra):
         "suite_version": 0, "finished_at": finished, "run_id": run,
         "cases": [{"id": cid, "source": "official", "status": "PASS", "min_us": us} for cid, us in minima.items()],
         **extra}))
+    return path
 
 
 def _receipt(title, sha, sid, at, times, tbest, score=None):
@@ -83,6 +86,65 @@ def test_map_is_stored_and_only_rewritten_on_new_evidence(tmp_path):
     _ledger(ws, rows)
     changed = case_map.current(ws, "Op")
     assert len(changed["evidence"]) == 3 and json.loads(path.read_text())["built_at"] == changed["built_at"]
+
+
+def test_local_catalog_reads_only_ten_valid_formal_reports(tmp_path, monkeypatch):
+    sha = SHAS["a"]
+    finished_overrides = {0: "2026-11-30", 10: "2026-11-29"}
+    for i in range(12):
+        finished = finished_overrides.get(i, f"2026-11-26T01:{i:02d}:00+00:00")
+        path = _run(tmp_path, "Op", sha, f"r{i}", {f"{i:02d}": 10.0}, finished)
+        os.utime(path, (0, i + 1))
+    informal = _run(tmp_path, "Op", sha, "smoke", {"smoke": 10.0}, "2026-12-01", formal=False)
+    mismatched = _run(tmp_path, "Op", sha, "wrong-sha", {"wrong": 10.0}, "2026-12-01")
+    mismatched.write_text(json.dumps({"formal": True, "sha": SHAS["b"], "finished_at": "2026-12-01"}))
+    os.utime(informal, (0, 20))
+    os.utime(mismatched, (0, 21))
+    read_report = Mock(wraps=case_map._report)
+    monkeypatch.setattr(case_map, "_report", read_report)
+
+    assert case_map.local_catalog(tmp_path, "Op")[1] == ["10"]
+    assert read_report.call_count == 12
+
+
+def test_current_cache_reuses_build_and_isolates_writes_and_returned_maps(tmp_path, monkeypatch):
+    ws = _roster_ws(tmp_path)
+    path = case_map.map_path(ws, "Op")
+    build = Mock(wraps=case_map.build)
+    monkeypatch.setattr(case_map, "build", build)
+
+    view = case_map.current(ws, "Op", write=False)
+    view["pairs"].clear()
+    assert case_map.current(ws, "Op", write=False)["pairs"]
+    assert not path.exists() and build.call_count == 1
+
+    stored = case_map.current(ws, "Op")
+    assert path.is_file() and build.call_count == 2
+    assert case_map.current(ws, "Op") == stored and build.call_count == 2
+
+    rebuilt = case_map.current(ws, "Op", rebuild=True)
+    assert build.call_count == 3
+    assert case_map.current(ws, "Op") == rebuilt and build.call_count == 3
+
+
+def test_current_cache_invalidates_each_evidence_source(tmp_path, monkeypatch):
+    ws = _roster_ws(tmp_path)
+    build = Mock(wraps=case_map.build)
+    monkeypatch.setattr(case_map, "build", build)
+    case_map.current(ws, "Op", write=False)
+
+    report = _run(ws, "Op", SHAS["a"], "historical", {"01": 10.0}, "2026-11-25T01:00:00+00:00")
+    os.utime(report, (0, 0))
+    case_map.current(ws, "Op", write=False)
+    assert build.call_count == 2
+
+    results = ws / "results"
+    for count, path in enumerate((results / "submit-queue-outcome.jsonl", results / "live-board-tbest.json",
+                                  results / "scoring-evidence" / "live-board-tbest.json", case_map.map_path(ws, "Op")), 3):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("{}")
+        case_map.current(ws, "Op", write=False)
+        assert build.call_count == count
 
 
 def test_assignment_needs_two_agreeing_submissions(tmp_path):

@@ -41,6 +41,7 @@ from opsb_core.drivers.brief import (  # noqa: E402
     resolve_board_champion_sha,
 )
 from opsb_core.fast_feedback.elf_guard import evaluate_elf_guard  # noqa: E402
+from scheduler import cpu_build  # noqa: E402
 from scheduler import suite as suites  # noqa: E402
 from scheduler import verdicts  # noqa: E402
 
@@ -230,6 +231,7 @@ def test_npu_test_template_build_only_persists_kernel_o_stats_to_result_build_js
         "top_symbols": [{"symbol": "fft3d_kernel", "bytes": 12000, "file": "kernel.asc.o"}],
         "template_instantiations": 4,
     }
+    monkeypatch.setattr(cpu_build, "run", lambda *args, **kwargs: None)
     monkeypatch.setattr(mod, "_stream_remote", lambda script, cfg, dest, log_base, stream: (0, fake_metrics))
     orig_check_output = subprocess.check_output
     monkeypatch.setattr(

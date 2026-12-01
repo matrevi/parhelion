@@ -170,9 +170,12 @@ CLEAN_S2_CODES = frozenset({"ABOVE_NOISE_FLOOR", "EXPECTED_IMPROVEMENT"})
 
 
 def _clean_pass(cand: dict[str, Any]) -> bool:
+    estimate = cand.get("estimate")
+    delta_expected = estimate.get("delta_expected") if isinstance(estimate, dict) else None
     codes = {str(s.get("stage") or ""): str(s.get("code") or "") for s in cand.get("stages") or []
              if isinstance(s, dict)}
-    return (codes.get("NOISE_FLOOR") in CLEAN_S2_CODES and codes.get("CIRCUIT_BREAKER", "CIRCUIT_CLOSED") == "CIRCUIT_CLOSED"
+    return ((delta_expected is None or float(delta_expected) > 0.0)
+            and codes.get("NOISE_FLOOR") in CLEAN_S2_CODES and codes.get("CIRCUIT_BREAKER", "CIRCUIT_CLOSED") == "CIRCUIT_CLOSED"
             and codes.get("SAFETY") != "ESCAPE_UNREPRODUCED" and str(cand.get("intent") or "exploit") == "exploit")
 
 

@@ -449,6 +449,37 @@ def test_wp3_suite_propose_gates_caps_and_oracle_check(isolated_env: Path, tmp_p
         )
 
 
+def test_wp3_suite_propose_cap_excludes_other_origins(isolated_env: Path, tmp_path: Path) -> None:
+    from scheduler import suite as suites
+
+    ws, _, _ = _make_workspace(tmp_path, with_reference=True)
+    store = AgentBusStore(ws)
+    store.create_agent({"agent_id": "dsh-cal1", "driver": "deepseek", "role_label": "bench_calibrator", "problem": "DemoOp"})
+    manual = [{"id": f"local/manual-{i}", "base": "01", "params": {"n": 100 + i}} for i in range(25)]
+    manual[0]["origin"] = "scaffold"
+    initial = suites.load_suite(ws, "DemoOp")
+    suites.write_suite(ws, "DemoOp", {**initial, "variants": manual})
+    proposed = [{"id": f"local/cal-{i}", "base": "01", "params": {"n": 200 + i}} for i in range(21)]
+
+    for start in range(0, 20, 4):
+        result = call_tool(
+            "parhelion_suite_propose",
+            {"problem": "DemoOp", "rationale": "Expand calibration coverage", "variants": proposed[start:start + 4]},
+            ws, role="bench_calibrator", agent_id="dsh-cal1",
+        )
+        assert result["ok"] and result["count"] == 4
+
+    with pytest.raises(ValueError, match=r"20 existing \+ 1 proposed > 20"):
+        call_tool(
+            "parhelion_suite_propose",
+            {"problem": "DemoOp", "rationale": "Expand calibration coverage", "variants": proposed[20:]},
+            ws, role="bench_calibrator", agent_id="dsh-cal1",
+        )
+    variants = suites.load_suite(ws, "DemoOp")["variants"]
+    assert [v["id"] for v in variants] == [v["id"] for v in manual + proposed[:20]]
+    assert sum(v.get("origin") == "bench-calibrator" for v in variants) == 20
+
+
 def test_wp3_kb_anti_poisoning_quarantine_and_promotion_block(isolated_env: Path, tmp_path: Path) -> None:
     ws, _, real_sha = _make_workspace(tmp_path)
     store = AgentBusStore(ws)

@@ -2,6 +2,21 @@
 
 > 设计：[00-OVERVIEW.md](00-OVERVIEW.md) · 详细设计：[10-DETAILED-INDEX.md](10-DETAILED-INDEX.md) · v5.0 Glass Lab：[../v5/00-MASTER-PLAN.md](../v5/00-MASTER-PLAN.md)
 
+## 5.6.1 — 实战稳定性修复：`cli_bridge` 提速防超时、`build_only` 回退、自动代交护栏与 SIM/登记表优化
+
+- **消除 `cli_bridge status` 30s 超时风暴（`29.9s → 16.8s`）**：
+  - `scheduler/case_map.py`：`local_catalog` 按 `mtime` 降序仅解析最新至多 10 份正式报告（避免全量反序列化数千份历史报告）；`current` 增加基于轻量证据签名的进程内缓存。
+  - `scheduler/case_bench.py`：`catalog` 对不可变 40 位提交 SHA 增加进程内缓存，消除重复 `git show` 子进程。
+  - `cli/opsb_core/ipc_bridge.py`：缓存态桥接超时或失败时增加 15s 退避并回落至 5 分钟内陈旧缓存（`opsb daemon reload` 可热加载生效），避免连续 30s 阻塞守护进程冷刷新。
+- **修复 `build_only` 回退 NPU 编译 `rc=128`**：`runtime/npu-test.py` 对所有模板 `build_only`（含 CPU 失联后回退到 NPU 主机）统一优先走 `cpu_build.run` 本地归档无锁编译，不再依赖远端 `git fetch origin` 检出未推送 SHA。
+- **自动代交护栏与校准席配额修复**：
+  - `scheduler/cli_bridge.py`：`_clean_pass` 要求点估计 `delta_expected > 0`，阻止 120s 无人值守平台自动代交在高 `sigma` 下发出负期望候选（保留 worker 显式提交 `EXPECTED_IMPROVEMENT` 的权限）。
+  - `scheduler/suite.py`：`propose_variants` 的每题 20 条上限按 `origin` 独立计数，不再因预置 `local/*` 变体锁死 `bench-calibrator`。
+- **SIM 防踩坑与测试登记表 UI 修复**：
+  - `cli/opsb_core/services/state_card.py`、`scheduler/cpu_sim.py` 与 `cli/opsb_core/services/test_runs.py`：状态卡改为优先引导 `build_only/probe/smoke/standard/final`，自动识别 TmSim 与 `__schedmode__`/`__mix__`/Zero-TPipe 不兼容并提示勿写 `#ifdef __CCE_KT_TEST__` 垫片。
+  - `Sources/Parhelion/Domain/TestRunModels.swift` 与 `TestRunRegistryView.swift`：`SIM`/`BUILD` 行显示 `PASS`/`OK`/`FAIL` 而非 `0/0 例`，展开区展示状态、主机、耗时、不兼容提示与可复制的 `detail.error`。
+- App 版本为 `5.6.1` build `63`（热重载模块执行 `opsb daemon reload` 即时生效；其余守护进程内变更待下次安全重启生效）。
+
 ## 5.6.0 — NPU 与 CPU 异构调度
 
 - 独立管理 NPU 执行池和 CPU 编译/仿真池。用 `opsb ssh pool --cpu --add <alias>` 加入 CPU 主机。CANNLab 设置和监控同时显示两类主机。

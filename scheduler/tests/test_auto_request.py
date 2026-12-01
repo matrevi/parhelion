@@ -41,10 +41,11 @@ class AutoRequestTest(unittest.TestCase):
     def _validated(self, seconds_ago: float) -> None:
         (self.ws / "results" / "Op" / SHA / "result.json").write_text(json.dumps({"finished_at": _ago(seconds_ago)}))
 
-    def _run(self, approved=True, config=CONFIG, stages=None):
+    def _run(self, approved=True, config=CONFIG, stages=None, *, extra_estimate=None):
         cand = {"title": "Op", "sha": SHA, "approved": approved, "status_tag": "READY", "gate_reason": "ok",
                 "stages": stages if stages is not None else CLEAN,
-                "estimate": {"expected_improvement": 8.9, "estimation_method": "case_bench_paired"}}
+                "estimate": {"expected_improvement": 8.9, "estimation_method": "case_bench_paired",
+                             **(extra_estimate or {})}}
         with mock.patch.object(cli_bridge, "read_parhelion_scheduler_config", return_value=dict(config)):
             self.engine._auto_request([cand])
         return self.engine.held_items.get(f"Op:{SHA}")
@@ -54,6 +55,19 @@ class AutoRequestTest(unittest.TestCase):
         held = self._run()
         self.assertEqual(held["requested_by"], "platform")
         self.assertEqual(self.saved, 1)
+
+    def test_expected_improvement_approval_needs_positive_delta_for_auto_request(self) -> None:
+        self._validated(300)
+        stages = [dict(s) for s in CLEAN]
+        stages[1]["code"] = "EXPECTED_IMPROVEMENT"
+        for delta in (-0.3, 0.0):
+            with self.subTest(delta=delta):
+                self.assertIsNone(self._run(stages=stages, extra_estimate={"delta_expected": delta}))
+        for delta in (0.3, None):
+            with self.subTest(delta=delta):
+                self.engine.held_items.clear()
+                self.assertEqual(self._run(stages=stages, extra_estimate={"delta_expected": delta})["requested_by"],
+                                 "platform")
 
     def test_never_requests_an_explore_approval_on_the_workers_behalf(self) -> None:
         """4.3.2: below-floor EXPLORE approvals are the worker's bet; in the first 4.3 sprint the

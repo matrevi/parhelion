@@ -2,6 +2,7 @@ import json
 import subprocess
 import threading
 from concurrent.futures import ThreadPoolExecutor
+from unittest.mock import Mock
 
 import pytest
 
@@ -38,6 +39,28 @@ def suite(tmp_path, monkeypatch):
         check=True,
     )
     return tmp_path, repo, bench.committed(repo, "HEAD")
+
+
+def test_catalog_caches_immutable_shas_by_profile_and_copies_rows(suite, monkeypatch):
+    _, repo, sha = suite
+    committed = Mock(wraps=bench.committed)
+    monkeypatch.setattr(bench, "committed", committed)
+    profile = {"version": 1, "buckets": {"small": ["01"]}}
+
+    oracle, rows = bench.catalog(repo, sha, profile)
+    rows[0]["params"]["n"] = 99
+    cached_oracle, cached_rows = bench.catalog(repo, sha, dict(reversed(list(profile.items()))))
+    assert committed.call_count == 3
+    assert cached_oracle == oracle and cached_rows[0]["params"]["n"] == 2
+    cached_rows[0]["params"].clear()
+    assert bench.catalog(repo, sha, profile)[1][0]["params"] == {"n": 2}
+    assert committed.call_count == 3
+
+    assert "small" not in bench.catalog(repo, sha, {})[1][0]["buckets"]
+    assert committed.call_count == 6
+    bench.catalog(repo, "HEAD", profile)
+    bench.catalog(repo, "HEAD", profile)
+    assert committed.call_count == 12
 
 
 def test_join_only_overlapping_runs(tmp_path, monkeypatch):

@@ -30,6 +30,8 @@ import math
 import pathlib
 import statistics
 from collections import Counter
+from collections.abc import Iterator
+from copy import deepcopy
 from typing import Any
 
 from . import judge_cases, pairing, plausibility, receipts, timing
@@ -47,6 +49,9 @@ def map_path(workspace: pathlib.Path, title: str) -> pathlib.Path:
 
 
 _REPORTS: dict[str, tuple[tuple[int, int], Any]] = {}
+_FileSig = tuple[int, int] | None
+_EvidenceSig = tuple[tuple[int, int, str], _FileSig, tuple[_FileSig, _FileSig], _FileSig]
+_CURRENT_CACHE: dict[tuple[str, str, bool], tuple[_EvidenceSig, dict[str, Any]]] = {}
 
 
 def _report(path: pathlib.Path) -> Any:
@@ -69,9 +74,24 @@ def _reports(workspace: pathlib.Path, title: str, sha: str = "*"):
             yield doc
 
 
+def _report_stats(workspace: pathlib.Path, title: str) -> Iterator[tuple[int, pathlib.Path]]:
+    for path in (workspace / "results" / title).glob("*/bench-runs/*/report.json"):
+        try:
+            yield path.stat().st_mtime_ns, path
+        except OSError:
+            continue
+
+
 def local_catalog(workspace: pathlib.Path, title: str) -> tuple[Any, list[str]]:
-    """``(pairing key, sorted official IDs)`` of the newest formal run of any SHA (scheduler.pairing)."""
-    newest = max(_reports(workspace, title), key=lambda d: d.get("finished_at") or "", default=None)
+    """``(pairing key, sorted official IDs)`` from the latest ten formal report files."""
+    recent = []
+    for _, path in sorted(_report_stats(workspace, title), reverse=True):
+        doc = _report(path)
+        if isinstance(doc, dict) and doc.get("formal") is True and doc.get("sha") == path.parents[2].name:
+            recent.append(doc)
+            if len(recent) == 10:
+                break
+    newest = max(recent, key=lambda d: d.get("finished_at") or "", default=None)
     if newest is None:
         return None, []
     ids = sorted({c["id"] for c in newest.get("cases") or [] if c.get("source") == "official" and c.get("id")})
@@ -270,19 +290,49 @@ def build(workspace: pathlib.Path, title: str, as_of: datetime.datetime | None =
     return doc
 
 
+def _file_sig(path: pathlib.Path) -> _FileSig:
+    try:
+        stat = path.stat()
+        return stat.st_mtime_ns, stat.st_size
+    except OSError:
+        return None
+
+
+def _evidence_sig(workspace: pathlib.Path, title: str, path: pathlib.Path) -> _EvidenceSig:
+    count = 0
+    newest: tuple[int, str] | None = None
+    for mtime, report in _report_stats(workspace, title):
+        entry = (mtime, str(report))
+        if newest is None or entry > newest:
+            newest = entry
+        count += 1
+    results = workspace / "results"
+    board = (_file_sig(results / "live-board-tbest.json"), _file_sig(results.joinpath(*judge_cases.LIVE_BOARD)))
+    return (count, *(newest or (0, ""))), _file_sig(results / "submit-queue-outcome.jsonl"), board, _file_sig(path)
+
+
 def current(workspace: pathlib.Path, title: str, *, rebuild: bool = False, write: bool = True) -> dict[str, Any]:
     """The stored map, rebuilt when its evidence changed (or on ``rebuild``); written only on change."""
     path = map_path(workspace, title)
+    key = (str(workspace), title, bool(write))
+    signature = _evidence_sig(workspace, title, path)
+    cached = _CURRENT_CACHE.get(key)
+    if not rebuild and cached is not None and cached[0] == signature:
+        return deepcopy(cached[1])
     try:
         stored = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         stored = None
     doc = build(workspace, title)
     if isinstance(stored, dict) and not rebuild and {k: v for k, v in stored.items() if k != "built_at"} == doc:
-        return stored
-    doc["built_at"] = datetime.datetime.now(datetime.timezone.utc).isoformat()
-    if write and (path.parent.is_dir() or rebuild):
-        atomic_write_json(path, doc)
+        doc = stored
+    else:
+        doc["built_at"] = datetime.datetime.now(datetime.timezone.utc).isoformat()
+        if write and (path.parent.is_dir() or rebuild):
+            atomic_write_json(path, doc)
+            # Keep the pre-build evidence signature so concurrent evidence writes trigger a rebuild.
+            signature = (*signature[:-1], _file_sig(path))
+    _CURRENT_CACHE[key] = (signature, deepcopy(doc))
     return doc
 
 

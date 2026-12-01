@@ -5,6 +5,7 @@ import json
 import os
 import subprocess
 import sys
+import time
 from pathlib import Path
 from typing import Any
 
@@ -41,6 +42,7 @@ def _queue_fingerprint(workspace: Path) -> str:
 
 
 DEFAULT_BRIDGE_TIMEOUT_SEC = 30.0
+_FAILURE_BACKOFF: dict[tuple[str, str], float] = {}
 
 
 def _bridge_timeout_sec() -> float:
@@ -68,10 +70,13 @@ def invoke_bridge(workspace: Path, subcmd: str = "status", extra: list[str] | No
         return None
 
     fp = _queue_fingerprint(workspace) if use_cache else ""
+    key = (str(workspace), subcmd)
     if use_cache:
         cached = read_ttl_cache("scheduler_bridge", ttl_sec=15.0, fingerprint=fp)
         if isinstance(cached, dict):
             return cached
+        if time.monotonic() < _FAILURE_BACKOFF.get(key, 0.0):
+            return read_ttl_cache("scheduler_bridge", ttl_sec=300.0)
 
     py_exe = resolve_python_exe(workspace)
     cmd = [py_exe, "-m", "scheduler.cli_bridge", subcmd, "--workspace", str(workspace)]
@@ -80,23 +85,33 @@ def invoke_bridge(workspace: Path, subcmd: str = "status", extra: list[str] | No
     timeout = _bridge_timeout_sec()
     try:
         proc = subprocess.run(cmd, cwd=str(SUPERVISOR_ROOT), capture_output=True, text=True, timeout=timeout)
-        if proc.returncode == 0 and proc.stdout.strip():
+        if proc.returncode != 0:
+            lines = (proc.stderr or proc.stdout or "").strip().splitlines()
+            detail = lines[-1][:200] if lines else "no output"
+            _log_bridge_error(f"{subcmd} exited {proc.returncode}: {detail}")
+        else:
+            _FAILURE_BACKOFF.pop(key, None)
+            if not use_cache:
+                for pending in list(_FAILURE_BACKOFF):
+                    if pending[0] == key[0]:
+                        _FAILURE_BACKOFF.pop(pending, None)
+            if not proc.stdout.strip():
+                _log_bridge_error(f"{subcmd} returned empty stdout")
+                return None
             parsed = json.loads(proc.stdout.strip())
             if use_cache and isinstance(parsed, dict):
                 write_ttl_cache("scheduler_bridge", parsed, fingerprint=fp)
             else:
                 invalidate_ttl_cache("scheduler_bridge")
             return parsed
-        if proc.returncode != 0:
-            lines = (proc.stderr or proc.stdout or "").strip().splitlines()
-            detail = lines[-1][:200] if lines else "no output"
-            _log_bridge_error(f"{subcmd} exited {proc.returncode}: {detail}")
-        else:
-            _log_bridge_error(f"{subcmd} returned empty stdout")
     except subprocess.TimeoutExpired:
         _log_bridge_error(f"{subcmd} timed out after {timeout:g}s (workspace={workspace})")
     except Exception as exc:
         _log_bridge_error(f"{subcmd} failed: {type(exc).__name__}: {str(exc)[:200]}")
+        return None
+    if use_cache:
+        _FAILURE_BACKOFF[key] = time.monotonic() + 15.0
+        return read_ttl_cache("scheduler_bridge", ttl_sec=300.0)
     return None
 
 

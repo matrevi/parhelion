@@ -4,6 +4,7 @@ from __future__ import annotations
 import datetime
 import json
 import os
+import subprocess
 import sys
 import threading
 import time
@@ -18,6 +19,7 @@ for p in (str(CLI_DIR), str(REPO_ROOT)):
     if p not in sys.path:
         sys.path.insert(0, p)
 
+from opsb_core import ipc_bridge  # noqa: E402
 from opsb_core.config import ConfigRepository  # noqa: E402
 from opsb_core.daemon.npu_stream import NpuStreamManager  # noqa: E402
 from opsb_core.daemon.state_cache import WorkspaceStateCache  # noqa: E402
@@ -267,6 +269,51 @@ def test_bridge_transient_timeout_preserves_last_good_candidates(iso_env: Path, 
         # Second recompute where bridge transiently times out (returns None): candidate MUST stay visible!
         cache.invalidate(ws)
         assert any(it["id"] == f"live-ConcatD-{cand_sha[:7]}" for it in ent.cold_payload["submission_queue"])
+
+
+@pytest.mark.parametrize("timed_out", [False, True])
+def test_bridge_failure_uses_stale_cache_and_backs_off(iso_env, tmp_path, monkeypatch, capsys, timed_out):
+    ws = tmp_path / "ws"
+    clock = mock.Mock(return_value=100.0)
+    monkeypatch.setattr(ipc_bridge, "time", mock.Mock(monotonic=clock))
+    monkeypatch.setattr(ipc_bridge, "_FAILURE_BACKOFF", {})
+    run = mock.Mock(return_value=subprocess.CompletedProcess([], 1, "", "bridge unavailable"))
+    if timed_out:
+        run.side_effect = subprocess.TimeoutExpired([], 30)
+    monkeypatch.setattr(ipc_bridge.subprocess, "run", run)
+    stale = {"candidates": ["previous"]}
+    ipc_bridge.write_ttl_cache("scheduler_bridge", stale, fingerprint="older evidence")
+
+    assert ipc_bridge.invoke_bridge(ws, use_cache=True) == stale
+    error = "status timed out" if timed_out else "status exited 1: bridge unavailable"
+    assert error in capsys.readouterr().err
+    clock.return_value = 114.9
+    assert ipc_bridge.invoke_bridge(ws, use_cache=True) == stale
+    ipc_bridge.invalidate_ttl_cache("scheduler_bridge")
+    assert ipc_bridge.invoke_bridge(ws, use_cache=True) is None
+    assert run.call_count == 1
+
+    clock.return_value = 115.0
+    run.side_effect = None
+    run.return_value = subprocess.CompletedProcess([], 0, '{"ok": true}', "")
+    assert ipc_bridge.invoke_bridge(ws, use_cache=True) == {"ok": True}
+    assert ipc_bridge.invoke_bridge(ws, use_cache=True) == {"ok": True}
+    assert run.call_count == 2 and ipc_bridge._FAILURE_BACKOFF == {}
+
+
+def test_uncached_bridge_bypasses_backoff_and_clears_it_on_success(tmp_path, monkeypatch):
+    ws = tmp_path / "ws"
+    other_key = (str(tmp_path / "other"), "status")
+    backoff = {(str(ws), "status"): float("inf"), (str(ws), "evaluate"): float("inf"), other_key: float("inf")}
+    monkeypatch.setattr(ipc_bridge, "_FAILURE_BACKOFF", backoff)
+    run = mock.Mock(side_effect=[subprocess.CompletedProcess([], 1, "", "error"),
+                                 subprocess.CompletedProcess([], 0, '{"ok": true}', "")])
+    monkeypatch.setattr(ipc_bridge.subprocess, "run", run)
+
+    assert ipc_bridge.invoke_bridge(ws, "evaluate") is None
+    assert backoff[(str(ws), "evaluate")] == float("inf")
+    assert ipc_bridge.invoke_bridge(ws, "evaluate") == {"ok": True}
+    assert run.call_count == 2 and backoff == {other_key: float("inf")}
 
 
 def test_quota_exhausted_badge_bridge_sync_and_deterministic_sort(iso_env: Path, tmp_path: Path) -> None:

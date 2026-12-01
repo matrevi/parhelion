@@ -1753,15 +1753,23 @@ def run_3phase_validation(
         from cli.opsb_core.config import ConfigRepository
         from cli.opsb_core.device_hosts import cpu_hosts
 
-        if npu_host in cpu_hosts(ConfigRepository.load()):
-            if not build_only:
-                raise ValueError("NPU timing requires an NPU execution host")
+        on_cpu = npu_host in cpu_hosts(ConfigRepository.load())
+        if on_cpu and not build_only:
+            raise ValueError("NPU timing requires an NPU execution host")
+        is_template = (
+            (repo / "CMakeLists.txt").is_file()
+            and (repo / "run.sh").is_file()
+            and (repo / "kernel.asc").is_file()
+            and not (repo / "build.sh").is_file()
+        )
+        if build_only and (on_cpu or is_template):
             from scheduler import cpu_build
 
             check = re.sub(r"[^a-z0-9-]", "", os.environ.get("OPSB_COMPILE_CHECK", "").lower())
+            env_script = os.getenv("OPSB_TOOLCHAIN_ENV", "" if on_cpu else (DEVICE.get("toolchain_env") or ""))
             result = cpu_build.run(workspace, title, repo, sha, npu_host,
                                    arch=os.environ.get("NPU_ARCH") or DEVICE.get("arch") or "arch-v1",
-                                   env_script=os.getenv("OPSB_TOOLCHAIN_ENV", ""),
+                                   env_script=env_script,
                                    flags=json.loads(os.environ.get("OPSB_CMAKE_ARGS") or "[]"),
                                    check=check, stream=stream_stdout)
             if result is not None:
