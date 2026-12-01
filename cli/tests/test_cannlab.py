@@ -340,3 +340,14 @@ def test_normalize_web_token_variants():
     assert cannlab_quota.normalize_web_token("Bearer eyJabc.def") == "eyJabc.def"
     assert cannlab_quota.normalize_web_token('GITCODE_ACCESS_TOKEN=eyJabc.def; Path=/') == "eyJabc.def"
     assert cannlab_quota.normalize_web_token('"eyJabc.def"') == "eyJabc.def"
+
+
+def test_default_alias_sequential_naming():
+    npu_env = {"compute_type": "NPU", "name": "DevEnvC_Z0PSG"}
+    cpu_env = {"compute_type": "CPU", "name": "DevEnvC_FYgiD"}
+    assert cannlab_tunnels.default_alias({"id": "a1"}, npu_env, used=set()) == "npu"
+    assert cannlab_tunnels.default_alias({"id": "a1"}, npu_env, used={"npu"}) == "npu2"
+    assert cannlab_tunnels.default_alias({"id": "a1"}, npu_env, used={"npu", "npu2"}) == "npu3"
+    assert cannlab_tunnels.default_alias({"id": "a1"}, cpu_env, used=set()) == "cpu"
+    assert cannlab_tunnels.default_alias({"id": "a1"}, cpu_env, used={"cpu"}) == "cpu2"
+    assert cannlab_tunnels.default_alias({"id": "a1"}, cpu_env, used={"cpu", "cpu2"}) == "cpu3"

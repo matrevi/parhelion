@@ -31,12 +31,27 @@ struct CANNLabServerCardView: View {
                     if inPool { SemanticPill(text: lang.tr("设备池", "POOL"), compact: true).fixedSize() }
                 }
 
-                if !env.desc.isEmpty {
-                    Text(env.desc)
-                        .font(.system(size: 11, design: .monospaced))
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                        .truncationMode(.tail)
+                if !env.desc.isEmpty || env.tunnel?.localPort != nil {
+                    HStack(spacing: 8) {
+                        if !env.desc.isEmpty {
+                            Text(env.desc)
+                                .font(.system(size: 11, design: .monospaced))
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                                .truncationMode(.tail)
+                        }
+                        Spacer(minLength: 6)
+                        if let port = env.tunnel?.localPort {
+                            Text("127.0.0.1:\(String(port)) → \(env.sshAlias ?? "—")")
+                                .font(.system(size: 10.5, weight: .medium, design: .monospaced))
+                                .foregroundStyle(.secondary)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background(RoundedRectangle(cornerRadius: 4).fill(Color.primary.opacity(0.05)))
+                                .lineLimit(1)
+                                .fixedSize()
+                        }
+                    }
                 }
 
                 if let msg = env.errorMessage, !msg.isEmpty {
@@ -104,65 +119,62 @@ struct CANNLabServerCardView: View {
 
     @ViewBuilder
     private func tunnelControls(busy: Bool) -> some View {
-        if let fw = env.tunnel, let port = fw.localPort {
-            Text("127.0.0.1:\(port) → \(env.sshAlias ?? "—")")
-                .font(.system(size: 10.5, design: .monospaced)).foregroundStyle(.secondary)
+        if let fw = env.tunnel, fw.localPort != nil {
             if let alias = env.sshAlias {
-                if env.isNPU {
-                    Button(lang.tr("设为主 NPU", "Set as Main NPU")) {
-                        Task { await store.selectSSHHost(alias) }
-                    }.controlSize(.small).disabled(isPrimary)
-                    Toggle(lang.tr("加入设备池", "Join Device Pool"), isOn: Binding(
-                        get: { inPool },
-                        set: { m in Task { await store.setDevicePool(alias, member: m) } }
-                    )).toggleStyle(.checkbox).controlSize(.mini).disabled(isPrimary)
-                }
+                Button(lang.tr("设为主机", "Set Main")) {
+                    Task { await store.selectSSHHost(alias) }
+                }.controlSize(.small).fixedSize().disabled(isPrimary)
+                Toggle(lang.tr("设备池", "Pool"), isOn: Binding(
+                    get: { inPool },
+                    set: { m in Task { await store.setDevicePool(alias, member: m) } }
+                )).toggleStyle(.checkbox).controlSize(.mini).fixedSize().disabled(isPrimary)
                 Button(lang.tr("测连", "Test")) {
                     isTestingSSH = true
                     Task {
                         store.cannlabTestResult = try? await store.repository.testSSH(alias)
                         isTestingSSH = false
                     }
-                }.controlSize(.small).disabled(isTestingSSH)
-                if env.isNPU {
-                    Button(lang.tr("部署探针", "Probe")) {
-                        isDeployingProbe = true
-                        Task {
-                            try? await store.repository.deployNpuProbe(alias)
-                            isDeployingProbe = false
-                            await store.refreshNpu(silent: false)
-                        }
-                    }.controlSize(.small).disabled(isDeployingProbe)
-                }
+                }.controlSize(.small).fixedSize().disabled(isTestingSSH)
+                Button(lang.tr("部署探针", "Probe")) {
+                    isDeployingProbe = true
+                    Task {
+                        try? await store.repository.deployNpuProbe(alias)
+                        isDeployingProbe = false
+                        await store.refreshNpu(silent: false)
+                    }
+                }.controlSize(.small).fixedSize().disabled(isDeployingProbe)
             } else {
                 connectControls(busy: busy)
             }
             Button(lang.tr("断隧道", "Disconnect")) {
                 Task { await store.disconnectCANNLabEnv(accountId: accountId, envId: env.id) }
-            }.controlSize(.small)
+            }.controlSize(.small).fixedSize()
         } else {
             connectControls(busy: busy)
         }
     }
 
     private func connectControls(busy: Bool) -> some View {
-        Group {
-            if env.isNPU {
-                Menu(lang.tr("建隧道", "Connect Tunnel")) {
-                    Button(lang.tr("仅建隧道", "Tunnel Only")) { connect() }
-                    Button(lang.tr("设为主 NPU", "Set as Main NPU")) { connect(activate: true, pool: true) }
-                    Button(lang.tr("加入设备池", "Join Device Pool")) { connect(pool: true) }
-                }
-                .fixedSize()
-            } else {
-                Button(lang.tr("连接 SSH (CPU)", "Connect SSH (CPU)")) { connect() }
-                    .fixedSize()
-            }
-        }.buttonStyle(.bordered).controlSize(.small).disabled(busy)
+        Menu(lang.tr("建隧道", "Connect Tunnel")) {
+            Button(lang.tr("仅建隧道", "Tunnel Only")) { connect() }
+            Button(lang.tr("设为主机", "Set as Main")) { connect(activate: true, pool: true) }
+            Button(lang.tr("加入设备池", "Join Device Pool")) { connect(pool: true) }
+        }
+        .fixedSize()
+        .buttonStyle(.bordered).controlSize(.small).disabled(busy)
     }
 
     private func connect(activate: Bool = false, pool: Bool = false) {
-        Task { await store.connectCANNLabEnv(accountId: accountId, envId: env.id, activate: activate, pool: pool) }
+        let forceBind = !env.isNPU && (activate || pool)
+        Task {
+            await store.connectCANNLabEnv(
+                accountId: accountId,
+                envId: env.id,
+                activate: activate,
+                pool: pool,
+                forceNpuBind: forceBind
+            )
+        }
     }
 
     private func statusColor(_ st: String) -> Color {

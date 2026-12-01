@@ -83,6 +83,7 @@ extension OpsRepository {
         localPort: Int = 0,
         activate: Bool = false,
         pool: Bool = false,
+        forceNpuBind: Bool = false,
         startIfStopped: Bool = false
     ) async throws -> [String: Any] {
         var args = ["cannlab", "connect", envId, "--account", accountId, "--json"]
@@ -90,6 +91,7 @@ extension OpsRepository {
         if localPort > 0 { args += ["--local-port", "\(localPort)"] }
         if activate { args.append("--activate") }
         if pool { args.append("--pool") }
+        if forceNpuBind { args.append("--force-npu-bind") }
         if startIfStopped { args.append("--start") }
         return try await executeJSONObject(args, timeout: startIfStopped ? 340.0 : 35.0)
     }
@@ -109,7 +111,8 @@ extension OpsRepository {
         alias: String,
         localPort: Int,
         activate: Bool,
-        pool: Bool
+        pool: Bool,
+        forceNpuBind: Bool = false
     ) async throws -> [String: Any] {
         var args = [
             "cannlab", "poll", "start", envId,
@@ -126,6 +129,7 @@ extension OpsRepository {
         if localPort > 0 { args += ["--local-port", "\(localPort)"] }
         if activate { args.append("--activate") }
         if pool { args.append("--pool") }
+        if forceNpuBind { args.append("--force-npu-bind") }
         return try await executeJSONObject(args, timeout: 20.0)
     }
 

@@ -170,7 +170,8 @@ extension ContestStore {
         alias: String = "",
         localPort: Int = 0,
         activate: Bool = false,
-        pool: Bool = false
+        pool: Bool = false,
+        forceNpuBind: Bool = false
     ) async {
         cannlabBusyEnvs.insert(envId)
         defer { cannlabBusyEnvs.remove(envId) }
@@ -183,6 +184,7 @@ extension ContestStore {
                 localPort: localPort,
                 activate: activate,
                 pool: pool,
+                forceNpuBind: forceNpuBind,
                 startIfStopped: false
             )
             if (res["ok"] as? Bool) == true {
@@ -224,7 +226,8 @@ extension ContestStore {
         alias: String,
         localPort: Int,
         activate: Bool,
-        pool: Bool
+        pool: Bool,
+        forceNpuBind: Bool = false
     ) async {
         cannlabError = nil
         do {
@@ -239,7 +242,8 @@ extension ContestStore {
                 alias: alias,
                 localPort: localPort,
                 activate: activate,
-                pool: pool
+                pool: pool,
+                forceNpuBind: forceNpuBind
             )
             if (res["ok"] as? Bool) == true {
                 bannerMessage = tr("已开启轮询抢卡: \(envName)（每 \(intervalSec)s 重试）", "Polling start active for \(envName) (every \(intervalSec)s)")

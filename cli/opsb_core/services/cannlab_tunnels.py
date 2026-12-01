@@ -106,12 +106,20 @@ def ensure_account_key_symlink(account: dict[str, Any]) -> str:
         return str(target)
 
 
-def default_alias(account: dict[str, Any], env_info: dict[str, Any]) -> str:
+def _next_numbered_alias(prefix: str, used: set[str], *, start_number: int) -> str:
+    if prefix not in used:
+        return prefix
+    number = start_number
+    while f"{prefix}{number}" in used:
+        number += 1
+    return f"{prefix}{number}"
+
+
+def default_alias(account: dict[str, Any], env_info: dict[str, Any], used: set[str] | None = None) -> str:
     ctype, _, _ = environment_compute_spec(env_info)
+    taken = {name.lower() for name in (used or set())}
     prefix = "npu" if ctype == "NPU" else "cpu"
-    acct_part = "" if account.get("use_system_home") else f"-{account['id']}"
-    name_part = re.sub(r"[^a-zA-Z0-9_-]+", "", str(env_info.get("name") or "")).lower()[-5:]
-    return f"cl-{prefix}{acct_part}-{name_part}" if name_part else f"cl-{prefix}{acct_part}"
+    return _next_numbered_alias(prefix, taken, start_number=2)
 
 
 def flush_ssh_control_master(host_alias: str) -> bool:
@@ -124,15 +132,6 @@ def flush_ssh_control_master(host_alias: str) -> bool:
         return result.returncode == 0
     except (OSError, subprocess.TimeoutExpired):
         return False
-
-
-def _next_cpu_alias(used: set[str]) -> str:
-    alias = "cpu"
-    number = 1
-    while alias in used:
-        number += 1
-        alias = f"cpu{number}"
-    return alias
 
 
 def _write_tunnel_host(
@@ -232,10 +231,8 @@ def connect_environment(
             if host_alias.lower() in protected:
                 host_alias = ""
         if not host_alias:
-            if compute_type == "CPU":
-                host_alias = _next_cpu_alias(protected | {h["alias"].lower() for h in existing_hosts})
-            else:
-                host_alias = default_alias(acct, env_info)
+            used_aliases = protected | {h["alias"].lower() for h in existing_hosts}
+            host_alias = default_alias(acct, env_info, used=used_aliases)
         user_name = str(env_info.get("username") or "developer")
         _write_tunnel_host(host_alias, chosen_port, user_name, key_ref, existing_hosts)
 
