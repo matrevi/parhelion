@@ -395,6 +395,16 @@ def _make_handler(runtime: OpsbDaemonRuntime, stop_event: threading.Event):
             path, q = self._parse_query()
             ws = runtime.resolve_ws(q.get("workspace"))
 
+            if path == "/v1/memory/overview":
+                from ..memory import api
+                try:
+                    limit = int(q.get("limit", "30"))
+                except ValueError:
+                    self._send_json(400, {"ok": False, "error": "limit must be an integer"})
+                    return
+                self._memory_response(api.build_memory_overview, ws, limit=limit)
+                return
+
             if path == "/v1/health":
                 st = runtime.stream_mgr.stats()
                 cold_etag, cold_ms = runtime.state_cache.get_cold_meta(ws)
@@ -536,6 +546,19 @@ def _make_handler(runtime: OpsbDaemonRuntime, stop_event: threading.Event):
 
             ws = worker_ws or runtime.resolve_ws(body_obj.get("workspace") or q.get("workspace"))
 
+            if path == "/v1/memory/crystals" or path == "/v1/memory/decay" or (
+                path.startswith("/v1/memory/crystals/") and path.endswith("/refute")
+            ):
+                from ..memory import api
+                if path == "/v1/memory/decay":
+                    self._memory_response(api.decay, ws)
+                elif path == "/v1/memory/crystals":
+                    self._memory_response(api.add_crystal, ws, body_obj)
+                else:
+                    crystal_id = urllib.parse.unquote(path[len("/v1/memory/crystals/"):-len("/refute")])
+                    self._memory_response(api.refute, ws, crystal_id, body_obj)
+                return
+
             if path in ("/v1/mcp", "/mcp", "/v1/mcp/orchestrator") or path.startswith("/v1/mcp/worker/"):
                 from ..mcp.server import handle_mcp_http_request
 
@@ -590,6 +613,20 @@ def _make_handler(runtime: OpsbDaemonRuntime, stop_event: threading.Event):
                 return
 
             self._send_json(404, {"ok": False, "error": f"not found: {path}"})
+
+        def _memory_response(self, fn, *args, **kwargs) -> None:
+            import sqlite3
+            try:
+                result = fn(*args, **kwargs)
+            except (TypeError, ValueError) as exc:
+                self._send_json(400, {"ok": False, "error": str(exc)})
+            except (OSError, sqlite3.Error) as exc:
+                self._send_json(503, {"ok": False, "error": f"memory store unavailable: {exc}"})
+            else:
+                if result is None:
+                    self._send_json(404, {"ok": False, "error": "crystal not found"})
+                else:
+                    self._send_json(200, result)
 
     return DaemonHandler
 

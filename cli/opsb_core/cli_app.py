@@ -11,6 +11,7 @@ from .commands.driver_mcp_cmd import register_driver_and_mcp_subcommands
 from .commands.doctor_cmd import register_doctor_subcommands
 from .commands.docs_cmd import register_docs_subcommands
 from .commands.kb_cmd import register_kb_subcommands
+from .commands.memory_cmd import register_memory_subcommands
 from .commands.npu_cmd import run_npu
 from .commands.queue_cmd import run_queue, run_submit, run_test
 from .commands.replay_cmd import register_replay_subcommands
@@ -532,6 +533,7 @@ def build_parser() -> argparse.ArgumentParser:
     dm_rl.set_defaults(func=run_daemon)
 
     register_kb_subcommands(sub)
+    register_memory_subcommands(sub)
     register_replay_subcommands(sub)
     register_close_subcommands(sub)
 

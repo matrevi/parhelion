@@ -280,7 +280,8 @@ def decayed_pheromone_value(
     now: datetime.datetime | None = None,
     decay_lambda: float = 0.03,
 ) -> float:
-    ref_ts = crystal.utility_stats.last_reinforced_at or crystal.temporal.updated_at or crystal.temporal.created_at
+    ref_ts = max(crystal.utility_stats.last_reinforced_at, crystal.utility_stats.last_decayed_at)
+    ref_ts = ref_ts or crystal.temporal.updated_at or crystal.temporal.created_at
     parsed = _cfg.parse_iso(ref_ts)
     if parsed is None:
         return round(float(crystal.pheromone_weight), 4)
@@ -302,6 +303,7 @@ def score_crystal_for_worker(
     worker_model: str = "",
     now: datetime.datetime | None = None,
     decay_lambda: float = 0.03,
+    bandit_bonus: float | None = None,
 ) -> dict[str, Any]:
     """Score a crystal for a worker using the RFC §3.3 Graph + Stigmergy + Evidence + Cross bonus formula."""
     sim = signature_similarity(crystal.signature, worker_sig)
@@ -325,7 +327,8 @@ def score_crystal_for_worker(
     else:
         cross_bonus = 0.0
 
-    total = round(0.40 * sim + 0.25 * pher + 0.20 * ev_w + 0.15 * cross_bonus, 4)
+    bonus = min(0.20, max(0.0, bandit_bonus)) if bandit_bonus is not None else 0.0
+    total = round(min(1.0, 0.40 * sim + 0.25 * pher + 0.20 * ev_w + 0.15 * cross_bonus + bonus), 4)
     return {
         "score": total,
         "sim": sim,

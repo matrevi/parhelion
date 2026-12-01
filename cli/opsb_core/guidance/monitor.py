@@ -11,16 +11,21 @@ from __future__ import annotations
 
 import datetime
 import sys
+import threading
 import time
 from pathlib import Path
 from typing import Any
 
+from ..ledger.auto import guard
 from . import cards, dossier, gap as _gap, scout as _scout, settings, stuck
 
 NON_IMPLEMENTER = frozenset({"bench-author", "bench_calibrator", "recon", "knowledge", "scout"})
 KB_TTL_SEC = 300.0
 _LAST: dict[str, float] = {}
 _LAST_DECAY: dict[str, float] = {}
+_LAST_DISTILL: dict[str, float] = {}
+_MEMORY_RUNNING: set[Path] = set()
+_MEMORY_LOCK = threading.Lock()
 _FINGERPRINTS: dict[tuple[str, str], tuple[Any, ...]] = {}
 _KB: dict[str, Any] = {"at": 0.0, "entries": []}
 
@@ -180,6 +185,9 @@ def follow(ctx: Context, agent_id: str, card: dict[str, Any], own: list[dict[str
         if found:
             cards.mark(ctx.ws, agent_id, cid, found[0], adopted_by=found[1])
             status = found[0]
+            if status in ("adopted", "declined") and card.get("memory_seed"):
+                guard(_guide_memory_outcome, ctx, agent_id, card,
+                      "adopted" if status == "adopted" else "not_adopted")
     since = str(card.get("delivered_at") or "")
     best = card.get("next_best")
     if since and not best:
@@ -196,32 +204,42 @@ def follow(ctx: Context, agent_id: str, card: dict[str, Any], own: list[dict[str
             exp_ref = f"{agent_id}/{exp_ref}"
         cards.mark(ctx.ws, agent_id, cid, "adopted", adopted_by=exp_ref)
         status = "adopted"
-        cids = list(card.get("crystal_ids") or [])
-        if cids:
-            try:
-                from ..memory import stigmergy
-                stigmergy.on_outcome(
-                    ctx.ws, agent_id=agent_id, problem=str(card.get("problem") or ""),
-                    crystal_ids=cids, outcome="next_best", speedup=best.get("speedup"),
-                    exp_ref=exp_ref, now=ctx.now,
-                )
-            except Exception as exc:
-                _warn("memory outcome", exc)
+        if card.get("crystal_ids") and not card.get("memory_seed"):
+            from ..memory import stigmergy
+            guard(stigmergy.on_outcome, ctx.ws, agent_id=agent_id, problem=str(card.get("problem") or ""),
+                  crystal_ids=card["crystal_ids"], outcome="next_best", speedup=best.get("speedup"),
+                  exp_ref=exp_ref, now=ctx.now)
+    if status == "adopted" and best and card.get("memory_seed"):
+        guard(_guide_memory_outcome, ctx, agent_id, card, "next_best", best)
     issued = stuck.parse_ts(card.get("issued_at"))
     window = float(ctx.s.get("outcome_window_minutes") or 120) * 60.0
     if issued and (ctx.now - issued).total_seconds() > window and status in ("issued", "delivered"):
         cards.mark(ctx.ws, agent_id, cid, "not_adopted",
                    outcome="no objective progress or card citation in the window")
-        cids = list(card.get("crystal_ids") or [])
-        if cids:
-            try:
-                from ..memory import stigmergy
-                stigmergy.on_outcome(
-                    ctx.ws, agent_id=agent_id, problem=str(card.get("problem") or ""),
-                    crystal_ids=cids, outcome="not_adopted", now=ctx.now,
-                )
-            except Exception as exc:
-                _warn("memory expiry", exc)
+        if since and card.get("memory_seed"):
+            guard(_guide_memory_outcome, ctx, agent_id, card, "not_adopted")
+        elif card.get("crystal_ids") and not card.get("memory_seed"):
+            from ..memory import stigmergy
+            guard(stigmergy.on_outcome, ctx.ws, agent_id=agent_id, problem=str(card.get("problem") or ""),
+                  crystal_ids=card["crystal_ids"], outcome="not_adopted", now=ctx.now)
+
+
+def _guide_memory_outcome(ctx, agent_id, card, outcome, best=None) -> None:
+    from ..memory import graph_store, stigmergy
+    best = best or {}
+    speedup = best.get("speedup")
+    if not graph_store.attribute_delivery(
+        ctx.ws, agent_id, card["card_id"], outcome=outcome, speedup=speedup,
+        attributed_at=ctx.now.isoformat(timespec="seconds"),
+    ) or outcome == "adopted":
+        return
+    exp_ref = str(best.get("ref") or "")
+    if exp_ref and "/" not in exp_ref:
+        exp_ref = f"{agent_id}/{exp_ref}"
+    stigmergy.on_outcome(
+        ctx.ws, agent_id=agent_id, problem=str(card.get("problem") or ""),
+        crystal_ids=card["crystal_ids"], outcome=outcome, speedup=speedup, exp_ref=exp_ref, now=ctx.now,
+    )
 
 
 def follow_whisper(ctx: Context, agent_id: str, problem: str, exps: list[dict[str, Any]]) -> None:
@@ -247,7 +265,8 @@ def follow_whisper(ctx: Context, agent_id: str, problem: str, exps: list[dict[st
                 ctx.ws, agent_id=agent_id, problem=problem or str(active.get("problem") or ""),
                 crystal_ids=cids, outcome="next_best", speedup=sp, sha=sha, exp_ref=exp_ref, now=ctx.now,
             )
-            whisper.mark_whisper_attributed(ctx.ws, agent_id, wid, outcome="next_best", ref=exp_ref, speedup=sp)
+            whisper.mark_whisper_attributed(ctx.ws, agent_id, wid, outcome="next_best", ref=exp_ref,
+                                            speedup=sp, now=ctx.now)
             return
         delivered_ts = stuck.parse_ts(since)
         window = float(ctx.s.get("outcome_window_minutes") or 120) * 60.0
@@ -256,7 +275,7 @@ def follow_whisper(ctx: Context, agent_id: str, problem: str, exps: list[dict[st
                 ctx.ws, agent_id=agent_id, problem=problem or str(active.get("problem") or ""),
                 crystal_ids=cids, outcome="not_adopted", now=ctx.now,
             )
-            whisper.mark_whisper_attributed(ctx.ws, agent_id, wid, outcome="not_adopted")
+            whisper.mark_whisper_attributed(ctx.ws, agent_id, wid, outcome="not_adopted", now=ctx.now)
     except Exception as exc:
         _warn("follow_whisper", exc)
 
@@ -308,10 +327,18 @@ def seat(manager: Any, ctx: Context, rec: dict[str, Any]) -> dict[str, Any]:
     if found and ctx.s.get("cards", True) and not scout_live and (
             not card or card.get("class") != cls or card.get("status") not in cards.LIVE):
         tier = "algorithm" if cls == "scale_mismatch" else str(triage.get("focus") or "")
+        limit = int(ctx.s.get("card_max_bytes") or 800)
+        seed = guard(_orthogonal_teaser, ctx, rec, found, triage, rows, exps, limit) if (
+            cls in ("plateau", "scale_mismatch")
+        ) else None
+        teaser, memory_meta = seed or ("", {})
+        # Leave room for the sequence number that cards.issue inserts into the rendered header.
+        base_limit = limit - len(teaser.encode("utf-8")) - 12 if seed else limit
         text, meta_card = cards.build(cls, problem, found, triage, lead=lead_of(rows, agent_id),
-                                      kb=kb_refs(ctx, problem, tier), limit=int(ctx.s.get("card_max_bytes") or 800))
-        made = cards.issue(ctx.ws, agent_id, problem, cls, text, meta_card,
-                           repeat_sec=float(ctx.s.get("repeat_minutes") or 30) * 60.0)
+                                      kb=kb_refs(ctx, problem, tier), limit=base_limit)
+        made = cards.issue(ctx.ws, agent_id, problem, cls, text + teaser,
+                           {**meta_card, **memory_meta, "problem": problem},
+                           repeat_sec=float(ctx.s.get("repeat_minutes") or 30) * 60.0, max_bytes=limit)
         card = made or card
         if made and worktree is not None:
             _FINGERPRINTS.pop((str(worktree), problem), None)  # cards.md shows the new card next tick
@@ -322,6 +349,39 @@ def seat(manager: Any, ctx: Context, rec: dict[str, Any]) -> dict[str, Any]:
     follow_whisper(ctx, agent_id, problem, exps)
     scouting(manager, ctx, rec, found, triage, exps, rows, worktree)
     return {"agent_id": agent_id, "class": cls}
+
+
+def _orthogonal_teaser(ctx, rec, stuck_info, triage, rows, exps, limit):
+    from ..memory import crystals, schema, whisper
+
+    if limit < 320:
+        return None
+    worker_model = str(rec.get("driver") or rec.get("model") or "")
+    preview = whisper.build_whisper_for_worker(
+        ctx.ws, rec["problem"], agent_id=rec["agent_id"], worker_model=worker_model,
+        stuck_info=stuck_info, triage=triage, rows=rows, exps=exps, now=ctx.now,
+    )
+    if not preview:
+        return None
+    shift = preview["signature"]["exec_unit_shift"]
+    seed = None
+    for slot in ("orthogonal_seed", "working_analog"):
+        cid = preview["slots"].get(slot)
+        candidate = crystals.get_crystal(ctx.ws, cid) if cid else None
+        if candidate and (
+            (candidate.origin.model_family and candidate.origin.model_family != worker_model.lower())
+            or (shift and candidate.signature.exec_unit_shift and candidate.signature.exec_unit_shift != shift)
+        ):
+            seed = candidate
+            break
+    if seed is None:
+        return None
+    teaser = "\nOrthogonal seed " + seed.crystal_id + ": " + schema.clip_utf8(seed.thought_template, 88)
+    if len(teaser.encode("utf-8")) > limit // 3:
+        return None
+    return teaser, {"crystal_ids": [seed.crystal_id], "memory_seed": {
+        "worker_model": worker_model, "tokens_est": schema.estimate_tokens(teaser),
+    }}
 
 
 def _scout_evidence(found_rows: list[dict[str, Any]], reason: Any) -> dict[str, Any]:
@@ -366,17 +426,56 @@ def scouting(manager: Any, ctx: Context, rec: dict[str, Any], found: dict[str, A
     return made
 
 
+def memory_housekeeping(ctx: Context) -> None:
+    """Run both CTMM maintenance schedules on a background thread."""
+    from ..memory import async_distiller, graph_store, settings as mem_settings, stigmergy
+
+    cfg = mem_settings()
+    if not cfg.get("enabled"):
+        return
+    key, stamp = str(ctx.ws), time.monotonic()
+    if stamp - _LAST_DECAY.get(key, float("-inf")) >= float(cfg["decay_interval_sec"]):
+        _LAST_DECAY[key] = stamp
+        guard(graph_store.migrate, ctx.ws)
+        guard(stigmergy.apply_time_decay, ctx.ws, now=ctx.now)
+    if cfg.get("distill_on_events") and stamp - _LAST_DISTILL.get(key, float("-inf")) >= float(cfg["distill_poll_sec"]):
+        _LAST_DISTILL[key] = stamp
+        guard(async_distiller.drain_distill_queue, ctx.ws, max_jobs=2, now=ctx.now)
+
+
+def _schedule_memory_housekeeping(ctx: Context) -> None:
+    def run() -> None:
+        try:
+            guard(memory_housekeeping, ctx)
+        finally:
+            with _MEMORY_LOCK:
+                _MEMORY_RUNNING.discard(ctx.ws)
+
+    with _MEMORY_LOCK:
+        if ctx.ws in _MEMORY_RUNNING:
+            return
+        _MEMORY_RUNNING.add(ctx.ws)
+    try:
+        threading.Thread(target=run, name="ctmm-housekeeping", daemon=True).start()
+    except Exception:
+        with _MEMORY_LOCK:
+            _MEMORY_RUNNING.discard(ctx.ws)
+        raise
+
+
 def tick(manager: Any, ws: Path | str, *, force: bool = False, now: datetime.datetime | None = None) -> dict[str, Any]:
     """One guidance pass over the live seats (throttled to ``guidance.tick_sec``; never raises)."""
     try:
         s = settings()
-        if not s.get("enabled", True):
-            return {"skipped": "guidance.enabled is off"}
         root = Path(ws).expanduser().resolve()
+        ctx = Context(root, s, now or datetime.datetime.now(datetime.timezone.utc))
+        if not s.get("enabled", True):
+            guard(_schedule_memory_housekeeping, ctx)
+            return {"skipped": "guidance.enabled is off"}
         if not force and time.monotonic() - _LAST.get(str(root), 0.0) < float(s.get("tick_sec") or 30):
             return {"skipped": "throttled"}
         _LAST[str(root)] = time.monotonic()
-        ctx = Context(root, s, now or datetime.datetime.now(datetime.timezone.utc))
+        guard(_schedule_memory_housekeeping, ctx)
         every = manager._store(root).list_agents(include_stopped=False, limit=-1)
         recs = [r for r in every if r.get("problem") and r.get("role_label") not in NON_IMPLEMENTER]
         ctx.scouts = {str(r["agent_id"]) for r in manager._store(root).list_agents(limit=-1)
@@ -401,13 +500,6 @@ def tick(manager: Any, ws: Path | str, *, force: bool = False, now: datetime.dat
                 refresh_dossier(ctx, problem, str(rec["agent_id"]), tree, triage, meta, "")
         except Exception as exc:
             _warn(f"scout dossier {rec.get('agent_id')}", exc)
-    try:
-        from ..memory import settings as mem_settings, stigmergy
-        if mem_settings().get("enabled", True) and time.monotonic() - _LAST_DECAY.get(str(root), 0.0) >= 3600.0:
-            _LAST_DECAY[str(root)] = time.monotonic()
-            stigmergy.apply_time_decay(root, now=ctx.now)
-    except Exception as exc:
-        _warn("memory decay", exc)
     return {"seats": out}
 
 
@@ -473,6 +565,7 @@ def attach(reply: Any, ws: Path | str, agent_id: str | None) -> Any:
             if problem:
                 wcard = _whisper.build_whisper_for_worker(
                     ws, problem, agent_id=agent_id, worker_model=model_family, record_delivery=True,
+                    stuck_info=cards.read_seats(ws).get(agent_id),
                 )
                 if wcard:
                     out = {

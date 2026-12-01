@@ -229,11 +229,9 @@ def tool_parhelion_note(args: dict[str, Any], workspace: Path) -> dict[str, Any]
     except model.LedgerError as exc:
         return {"ok": False, "error": str(exc), "written": False}
     if not row.get("duplicate") and entry_type in ("insight", "constraint", "failure"):
-        try:
-            from ..memory import distiller
-            distiller.distill_from_ledger_row(Path(workspace), problem, row, agent_id=owner)
-        except Exception:
-            pass
+        from ..memory import async_distiller
+        auto.guard(async_distiller.submit_hook, async_distiller.enqueue_ledger_row,
+                   Path(workspace), problem, row, agent_id=owner)
     return {"ok": True, "problem": problem, "worker": owner, "id": row["id"], "ref": view.ref(row),
             "type": row.get("type"), "status": row.get("status"), "confidence": row.get("confidence"),
             "line": row_line(row, owner), "written": not row.get("duplicate"),

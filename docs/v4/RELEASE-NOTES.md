@@ -2,6 +2,13 @@
 
 > 设计：[00-OVERVIEW.md](00-OVERVIEW.md) · 详细设计：[10-DETAILED-INDEX.md](10-DETAILED-INDEX.md) · v5.0 Glass Lab：[../v5/00-MASTER-PLAN.md](../v5/00-MASTER-PLAN.md)
 
+## 5.3.1 — Collective Thought & Memory Mesh (CTMM) Phase 2
+
+- 本地实验、线上回执与交接摘要进入持久化去重队列，默认每 180 秒后台蒸馏一批、每小时衰减信息素。默认使用确定性蒸馏。可在 `collective_memory` 启用 `llm_distill_enabled` 并设置 `llm_distill_endpoint`（完整的 OpenAI 兼容 chat completions URL）及可选 `llm_distill_api_key_env`，模型请求超时后走确定性路径。
+- 晶体继续保存为 JSONL，并同步到 `agent_bus.db` 的 WAL 图。历史边保留生效与失效时间，新发现的边界给相似模板补充 caveat，低语卡优先配对相连的边界。
+- 已归因的低语卡驱动跨模型与执行单元路由。停滞或规模失配时，指导卡可附正交种子。低语卡上限仍为 1,620 字节。
+- `opsb memory status|list|graph|roi` 支持只读检查及 `--json`，`distill` 和 `decay` 显式运行维护。守护进程提供 `/v1/memory/overview`、`/v1/memory/crystals`、`/v1/memory/crystals/<id>/refute` 和 `/v1/memory/decay`，Phase 2 内存模块纳入热重载。
+
 ## 5.3.0 — Collective Thought & Memory Mesh (CTMM) Phase-1 MVP（集体思维结晶、7 维跨题瓶颈路由、对比式低语卡与信息素闭环）
 
 - **新增轻量独立子包 `cli/opsb_core/memory/`（零第三方依赖、纯 Python stdlib + 文件锁原子 JSONL、支持热重载）**：

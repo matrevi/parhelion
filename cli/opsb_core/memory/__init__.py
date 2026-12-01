@@ -1,10 +1,14 @@
-"""Parhelion v5.3 Collective Thought & Memory Mesh (CTMM) — Phase 1 MVP.
+"""Parhelion v5.3 Collective Thought & Memory Mesh (CTMM).
 
-Submodules (all pure stdlib + file-locked JSONL, hot-reload safe):
+Submodules (stdlib, hot-reload safe):
 - ``schema``      ThoughtCrystal & 7-dim BottleneckSignature dataclasses + <=180-token cap;
 - ``crystals``    Atomic JSONL store + Mem0 consolidation (ADD/UPDATE/REFUTE/NOOP) + Graphiti bi-temporal refutation;
 - ``signature``   7-dim BottleneckSignature extraction & cross-problem structural similarity scoring;
-- ``distiller``   5-trigger inflection detector + <=25-line slicer + Hydrogen/deterministic distiller;
+- ``distiller``   Inflection detection and bounded model/deterministic extraction;
+- ``async_distiller``  Persistent event queue and background execution;
+- ``graph_store``  SQLite WAL temporal graph and card outcomes;
+- ``bandit``      Cross-model and execution-unit routing from resolved deliveries;
+- ``api``         Shared CLI/HTTP views and crystal mutations;
 - ``whisper``     Contrastive Triad WhisperCard builder (<=450 tokens / 1620 B) + cooldown/streak/novelty guards;
 - ``stigmergy``   Pheromone updates, exponential decay, refutation->dead_end derivation, >=2-problem KB promotion;
 - ``projection``  ``.parhelion/dossier/collective.md``, Startup Pack seeds, and ``parhelion_recall(scope="collective")``.

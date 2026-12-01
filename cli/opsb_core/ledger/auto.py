@@ -222,12 +222,9 @@ def on_test_settled(ws: Path, record: dict[str, Any], *, hash_fn: Callable[[Path
                          subject=subject_fn(repo, sha) if repo else "")
     for row in written:
         if row.get("type") == "experiment" and not row.get("duplicate"):
-            try:
-                from ..memory import distiller
-                hist = [r for r in led.rows() if r.get("type") == "experiment" and r.get("id") != row.get("id")]
-                distiller.distill_from_ledger_row(ws, problem, row, agent_id=str(record.get("agent_id") or ""), history=hist)
-            except Exception:
-                pass
+            from ..memory import async_distiller
+            guard(async_distiller.submit_hook, async_distiller.enqueue_ledger_row, ws, problem, row,
+                  agent_id=str(record.get("agent_id") or ""), ledger=led)
     return written
 
 
@@ -278,24 +275,6 @@ def on_receipt(ws: Path, problem: str, row: dict[str, Any], agent_id: Any = None
     if canon.get("official_score") is None:
         return None
     res = apply_receipt(_ledger(ws, problem, agent_id), canon, gain=gain, prior=prior)
-    if res and res.get("new"):
-        try:
-            from ..memory import distiller
-            distiller.distill_event(
-                ws,
-                {
-                    "event_type": "receipt",
-                    "problem": problem,
-                    "agent_id": str(agent_id or ""),
-                    "sha": str(canon.get("sha") or ""),
-                    "receipt_id": str(canon.get("submission_id") or ""),
-                    "status": str(canon.get("status") or ""),
-                    "delta_raw": gain,
-                    "claim": f"{problem} receipt {canon.get('status')} score={canon.get('official_score')} gain={gain}",
-                    "evidence_tier": "online_receipt",
-                },
-                event_type="receipt",
-            )
-        except Exception:
-            pass
+    from ..memory import async_distiller
+    guard(async_distiller.submit_hook, async_distiller.enqueue_receipt, ws, problem, canon, agent_id, gain)
     return res

@@ -6,7 +6,7 @@ from pathlib import Path
 from typing import Any
 
 from .. import config as _cfg
-from .crystals import get_crystal, load_crystals, locked, refute_crystal, update_crystal, _read_all_unlocked, _write_all_unlocked
+from .crystals import get_crystal, load_crystals, locked, refute_crystal, update_crystal, _persist, _read_all_unlocked
 from .schema import CrystalOrigin, ThoughtCrystal
 from .signature import decayed_pheromone_value
 
@@ -282,6 +282,7 @@ def apply_time_decay(
     s = _memory_settings()
     lam = float(decay_lambda if decay_lambda is not None else s.get("pheromone_decay_lambda") or 0.03)
     decayed_count = 0
+    ts = (now or _cfg.utc_now()).isoformat(timespec="seconds")
     with locked(ws) as base:
         path = base / "crystals.jsonl"
         items = _read_all_unlocked(path)
@@ -291,9 +292,10 @@ def apply_time_decay(
             new_val = decayed_pheromone_value(c, now=now, decay_lambda=lam)
             if abs(new_val - c.pheromone_weight) >= 1e-4:
                 c.pheromone_weight = new_val
+                c.utility_stats.last_decayed_at = ts
                 decayed_count += 1
         if decayed_count:
-            _write_all_unlocked(path, items)
+            _persist(ws, path, items)
     return {"ok": True, "decayed": decayed_count, "total": len(items), "decay_lambda": lam}
 
 

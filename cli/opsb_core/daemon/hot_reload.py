@@ -36,10 +36,14 @@ HOT_MODULES: tuple[str, ...] = (
     "memory.schema",
     "memory.signature",
     "memory.crystals",
+    "memory.graph_store",
     "memory.distiller",
+    "memory.async_distiller",
     "memory.stigmergy",
+    "memory.bandit",
     "memory.whisper",
     "memory.projection",
+    "memory.api",
     "memory",
 )
 

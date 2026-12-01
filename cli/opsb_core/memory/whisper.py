@@ -10,6 +10,8 @@ from pathlib import Path
 from typing import Any
 
 from .. import config as _cfg
+from ..ledger.auto import guard
+from . import bandit, graph_store
 from .crystals import load_crystals, locked, memory_root, text_similarity
 from .schema import (
     WHISPER_MAX_BYTES,
@@ -152,16 +154,21 @@ def select_contrastive_triad(
     jaccard_max: float = 0.75,
     decay_lambda: float = 0.03,
     now: datetime.datetime | None = None,
+    stuck_class: str = "",
+    ws: Path | str | None = None,
 ) -> dict[str, Any]:
     """Select the 3 contrastive slots: Working Analog + Dead-End Boundary + Orthogonal Seed."""
     seen = set(seen_ids or ())
     recent_txt = list(recent_ledger_texts or ())
+    bonuses = bandit.routing_bonuses(guard(bandit.summarize_bandit_arms, ws) or []) if ws is not None else {}
 
     scored_pool: list[tuple[dict[str, Any], ThoughtCrystal]] = []
     for c in crystals:
         if not c.is_active:
             continue
-        if c.utility_stats.cold_pool and c.kind != "dead_end_boundary":
+        if c.utility_stats.cold_pool and c.kind != "dead_end_boundary" and (
+            ws is None or c.kind != "micro_cliff"
+        ):
             continue
         if not _is_novel_for_worker(c, seen_ids=seen, recent_ledger_texts=recent_txt, jaccard_max=jaccard_max):
             continue
@@ -172,6 +179,8 @@ def select_contrastive_triad(
             worker_model=worker_model,
             now=now,
             decay_lambda=decay_lambda,
+            bandit_bonus=bandit.score_bonus(bonuses, c, worker_model=worker_model, stuck_class=stuck_class)
+            if bonuses else None,
         )
         scored_pool.append((meta, c))
 
@@ -196,9 +205,15 @@ def select_contrastive_triad(
         (m, c) for m, c in scored_pool
         if c.crystal_id not in used_ids
         and c.kind in ("dead_end_boundary", "micro_cliff")
+        and (c.kind == "dead_end_boundary" or not c.utility_stats.cold_pool)
         and m["score"] >= max(0.25, min_score - 0.10)
     ]
-    dead_end_boundary = boundary_candidates[0] if boundary_candidates else None
+    nearby = guard(graph_store.safety_neighbors, ws, working_analog[1].crystal_id) if (
+        ws is not None and working_analog
+    ) else set()
+    linked = [(m, c) for m, c in scored_pool
+              if c.crystal_id in (nearby or ()) and c.kind in ("dead_end_boundary", "micro_cliff")]
+    dead_end_boundary = next(iter(linked or boundary_candidates), None)
     if dead_end_boundary:
         used_ids.add(dead_end_boundary[1].crystal_id)
 
@@ -207,17 +222,25 @@ def select_contrastive_triad(
     analog_shift = working_analog[1].signature.exec_unit_shift if working_analog else ""
     analog_prob = working_analog[1].origin.problem.lower() if working_analog else ""
 
-    def _orthogonality_key(pair: tuple[dict[str, Any], ThoughtCrystal]) -> tuple[int, int, int, float]:
+    escalate = stuck_class in ("plateau", "scale_mismatch")
+
+    def _orthogonality_key(pair: tuple[dict[str, Any], ThoughtCrystal]) -> tuple:
         m, c = pair
         diff_model = int(bool(c.origin.model_family) and c.origin.model_family != (worker_model or "").lower()
                          and c.origin.model_family != analog_model)
         diff_shift = int(bool(c.signature.exec_unit_shift) and c.signature.exec_unit_shift != analog_shift)
         diff_prob = int(bool(c.origin.problem) and c.origin.problem.lower() != analog_prob)
+        if escalate:
+            diff_model = int(bool(c.origin.model_family) and c.origin.model_family != worker_model.lower())
+            diff_shift = int(bool(c.signature.exec_unit_shift)
+                             and c.signature.exec_unit_shift != (worker_sig.exec_unit_shift or analog_shift))
+            return (diff_model + diff_shift, diff_shift, diff_model, diff_prob, m["score"])
         return (diff_model, diff_shift, diff_prob, m["score"])
 
     ortho_pool = [
         (m, c) for m, c in scored_pool
         if c.crystal_id not in used_ids and m["score"] >= max(0.25, min_score - 0.12)
+        and (c.kind == "dead_end_boundary" or not c.utility_stats.cold_pool)
     ]
     ortho_pool.sort(key=_orthogonality_key, reverse=True)
     orthogonal_seed = ortho_pool[0] if ortho_pool else None
@@ -379,7 +402,7 @@ def build_whisper_for_worker(
     sig = worker_sig or extract_worker_signature(
         ws, problem, agent_id=agent_id, triage=triage, rows=rows, stuck_info=stuck_info
     )
-    crystals = load_crystals(ws, status="active", include_cold=False)
+    crystals = load_crystals(ws, status="active")
     if not crystals:
         return None
 
@@ -400,19 +423,16 @@ def build_whisper_for_worker(
         jaccard_max=float(s.get("novelty_jaccard_max") or 0.75),
         decay_lambda=float(s.get("pheromone_decay_lambda") or 0.03),
         now=cur_now,
+        stuck_class=str((stuck_info or {}).get("class") or ""),
+        ws=ws,
     )
     if not any(triad.get(k) for k in ("working_analog", "dead_end_boundary", "orthogonal_seed")):
         return None
 
     next_num = int(state.get("_seq") or 0) + 1
     whisper_id = f"W-{next_num}"
-    card = format_whisper_card(
-        whisper_id,
-        problem,
-        sig,
-        triad,
-        max_bytes=int(s.get("whisper_max_bytes") or WHISPER_MAX_BYTES),
-    )
+    max_bytes = int(s.get("whisper_max_bytes") or WHISPER_MAX_BYTES)
+    card = format_whisper_card(whisper_id, problem, sig, triad, max_bytes=max_bytes)
     if card is None:
         return None
 
@@ -422,12 +442,12 @@ def build_whisper_for_worker(
             doc = read_whisper_state(ws)
             seq = int(doc.get("_seq") or 0) + 1
             wid = f"W-{seq}"
-            card["whisper_id"] = wid
-            card["text"] = card["text"].replace(f"[whisper {whisper_id} ", f"[whisper {wid} ", 1)
-            card["bytes"] = len(card["text"].encode("utf-8"))
-            card["est_tokens"] = estimate_tokens(card["text"])
-            doc["_seq"] = seq
             cur_seat = dict(doc.get(agent_id) or {})
+            if not ignore_cooldown and _in_cooldown(cur_seat, cooldown_min=cooldown_min, now=cur_now):
+                return None
+            if wid != whisper_id:
+                card = format_whisper_card(wid, problem, sig, triad, max_bytes=max_bytes)
+            doc["_seq"] = seq
             seen_list = list(dict.fromkeys([*(cur_seat.get("seen_crystal_ids") or []), *card["crystal_ids"]]))[-60:]
             cur_seat["last_delivered_at"] = ts
             cur_seat["seen_crystal_ids"] = seen_list
@@ -450,7 +470,10 @@ def build_whisper_for_worker(
                 "bytes": card["bytes"],
                 "top_score": card["top_score"],
             })
-        on_delivery(ws, card["crystal_ids"], agent_id=agent_id, problem=problem, now=cur_now)
+        guard(graph_store.record_delivery, ws, whisper_id=wid, agent_id=agent_id, problem=problem,
+              worker_model=worker_model, stuck_class=str((stuck_info or {}).get("class") or ""),
+              crystal_ids=card["crystal_ids"], tokens_est=card["est_tokens"], delivered_at=ts, crystals=crystals)
+        guard(on_delivery, ws, card["crystal_ids"], agent_id=agent_id, problem=problem, now=cur_now)
 
     return card
 
@@ -465,6 +488,19 @@ def get_active_whisper(ws: Path | str, agent_id: str) -> dict[str, Any] | None:
     return dict(active) if isinstance(active, dict) else None
 
 
+def record_guide_delivery(ws: Path | str, agent_id: str, problem: str, card: dict[str, Any]) -> None:
+    """Account for a stuck guide's memory teaser when it actually reaches the worker."""
+    seed = card["memory_seed"]
+    ids = card["crystal_ids"]
+    inserted = graph_store.record_delivery(
+        ws, whisper_id=card["card_id"], agent_id=agent_id, problem=problem,
+        worker_model=seed["worker_model"], stuck_class=card["class"], crystal_ids=ids,
+        tokens_est=seed["tokens_est"], delivered_at=card["delivered_at"], crystals=load_crystals(ws),
+    )
+    if inserted:
+        guard(on_delivery, ws, ids, agent_id=agent_id, problem=problem)
+
+
 def mark_whisper_attributed(
     ws: Path | str,
     agent_id: str,
@@ -473,6 +509,7 @@ def mark_whisper_attributed(
     outcome: str,
     ref: str = "",
     speedup: float | None = None,
+    now: datetime.datetime | None = None,
 ) -> None:
     if not agent_id or not whisper_id:
         return
@@ -502,6 +539,8 @@ def mark_whisper_attributed(
             "ref": ref,
             "speedup": speedup,
         })
+        guard(graph_store.attribute_delivery, ws, agent_id, whisper_id, outcome=outcome, speedup=speedup,
+              attributed_at=(now or _cfg.utc_now()).isoformat(timespec="seconds"))
 
 
 __all__ = [

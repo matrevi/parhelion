@@ -1,4 +1,4 @@
-"""Event-triggered async/deterministic ThoughtCrystal distiller (5 inflection triggers, <=25-line slice)."""
+"""Event-triggered ThoughtCrystal distiller with a deterministic fallback and a bounded context slice."""
 from __future__ import annotations
 
 import datetime
@@ -25,6 +25,8 @@ from .signature import extract_signature_from_text
 TRIGGER_KINDS: tuple[str, ...] = (
     "speedup_jump",
     "near_miss_crash",
+    "micro_cliff",
+    "dead_end_boundary",
     "consecutive_fail_pivot",
     "explicit_insight",
     "handoff_compaction",
@@ -137,7 +139,7 @@ def detect_inflection(
     history: list[dict[str, Any]] | None = None,
     settings: dict[str, Any] | None = None,
 ) -> dict[str, Any] | None:
-    """Detect whether an event matches one of the 5 CTMM inflection triggers (RFC §3.6)."""
+    """Detect a local, receipt or handoff inflection."""
     s = settings if settings is not None else _memory_settings()
     ev = str(event_type or "").strip().lower()
     speedup_min = float(s.get("speedup_jump_min") or DEFAULT_SPEEDUP_JUMP_MIN)
@@ -174,16 +176,24 @@ def detect_inflection(
         if delta_raw is None:
             delta_raw = payload.get("gain")
         status = str(payload.get("status") or "").strip()
-        if status.lower() == "pass" and isinstance(delta_raw, (int, float)) and float(delta_raw) >= receipt_min:
+        if (status.lower() in ("pass", "accepted") and payload.get("beat_board") is True
+                and isinstance(delta_raw, (int, float)) and float(delta_raw) >= max(1.5, receipt_min)):
             return {
                 "trigger": "speedup_jump",
                 "suggested_kind": "analog_template",
                 "reason": f"online receipt delta=+{float(delta_raw):.2f} raw pts",
             }
-        if status in ("Runtime Error", "Wrong Answer", "RE", "WA"):
+        failures = {
+            "Runtime Error": ("near_miss_crash", "near_miss"),
+            "Wrong Answer": ("micro_cliff", "micro_cliff"),
+            "Time Limit Exceeded": ("dead_end_boundary", "dead_end_boundary"),
+        }
+        status = {"RE": "Runtime Error", "WA": "Wrong Answer", "TLE": "Time Limit Exceeded"}.get(status, status)
+        if status in failures:
+            trigger, kind = failures[status]
             return {
-                "trigger": "near_miss_crash",
-                "suggested_kind": "dead_end_boundary",
+                "trigger": trigger,
+                "suggested_kind": kind,
                 "reason": f"online {status} boundary",
             }
         return None
@@ -269,19 +279,22 @@ def build_distill_prompt(
         "Rules: abstract away problem-specific variable names into transferable hardware/dataflow causality; "
         "do NOT paste raw kernel code; include explicit boundary/pitfall."
     )
+    max_bytes = int(DEFAULT_MAX_INPUT_TOKENS * BYTES_PER_TOKEN)
     event_json = json.dumps(
-        {k: v for k, v in event.items() if k not in ("log_lines", "raw_logs")},
+        {k: v for k, v in event.items() if k not in ("log_lines", "raw_logs", "history")},
         ensure_ascii=False,
         default=str,
     )
     existing_json = json.dumps((existing_summaries or [])[:5], ensure_ascii=False)
-    prompt = f"{header}\n\nEvent:\n{event_json}\n"
+    prompt = f"{header}\n\nEvent:\n{clip_utf8(event_json, max_bytes // 3)}\n"
     if existing_summaries:
-        prompt += f"\nRelated existing crystals:\n{existing_json}\n"
+        prompt += f"\nRelated existing crystals:\n{clip_utf8(existing_json, max_bytes // 6)}\n"
     if context_slice:
-        prompt += f"\nContext slice (<=25 lines):\n{context_slice}\n"
-    max_bytes = int(DEFAULT_MAX_INPUT_TOKENS * BYTES_PER_TOKEN)
-    return clip_utf8(prompt, max_bytes) if len(prompt.encode("utf-8")) > max_bytes else prompt
+        prompt += "\nContext slice (<=25 lines):\n"
+        remaining = max(0, max_bytes - len(prompt.encode("utf-8")))
+        if remaining:
+            prompt += context_slice.encode("utf-8")[-remaining:].decode("utf-8", "ignore")
+    return prompt.encode("utf-8")[:max_bytes].decode("utf-8", "ignore")
 
 
 def parse_distill_response(raw: str) -> dict[str, Any] | None:
@@ -473,7 +486,7 @@ def distill_event(
         log_lines if log_lines is not None else event.get("log_lines") or "",
         anchor_idx=anchor_idx,
         max_lines=int(s.get("distill_window_lines") or DEFAULT_DISTILL_WINDOW_LINES),
-        max_input_tokens=int(s.get("distill_max_input_tokens") or DEFAULT_MAX_INPUT_TOKENS),
+        max_input_tokens=min(DEFAULT_MAX_INPUT_TOKENS, int(s.get("distill_max_input_tokens") or DEFAULT_MAX_INPUT_TOKENS)),
     )
 
     mode = "deterministic"

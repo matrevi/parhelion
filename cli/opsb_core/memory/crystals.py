@@ -13,7 +13,9 @@ from typing import Any, Callable, Iterator
 
 from .. import config as _cfg
 from ..drivers.base import resolve_workspace_state_dir
+from ..ledger.auto import guard
 from .schema import (
+    BYTES_PER_TOKEN,
     CRYSTAL_MAX_TOKENS,
     EVIDENCE_RANK,
     BottleneckSignature,
@@ -21,7 +23,7 @@ from .schema import (
     CrystalOrigin,
     CrystalTemporal,
     ThoughtCrystal,
-    utc_iso,
+    clip_utf8,
 )
 from .signature import signature_similarity
 
@@ -73,6 +75,12 @@ def _write_all_unlocked(path: Path, crystals: list[ThoughtCrystal]) -> None:
     lines = [json.dumps(c.to_dict(), ensure_ascii=False, separators=(",", ":")) for c in crystals]
     tmp.write_text(("\n".join(lines) + "\n") if lines else "", encoding="utf-8")
     os.replace(tmp, path)
+
+
+def _persist(ws: Path | str, path: Path, items: list[ThoughtCrystal]) -> None:
+    _write_all_unlocked(path, items)
+    from . import graph_store
+    guard(graph_store.mirror_crystals, ws, items)
 
 
 def _shingles(text: str, k: int = 3) -> set[str]:
@@ -192,7 +200,7 @@ def save_crystal(
                 break
         if not replaced:
             items.append(crystal)
-        _write_all_unlocked(path, items)
+        _persist(ws, path, items)
         return crystal
 
 
@@ -211,6 +219,32 @@ def _auto_link(new_crystal: ThoughtCrystal, existing: list[ThoughtCrystal], max_
             new_crystal.links.append(other.crystal_id)
         if new_crystal.crystal_id not in other.links:
             other.links.append(new_crystal.crystal_id)
+
+
+def _specialize(candidate: ThoughtCrystal, existing: list[ThoughtCrystal], max_tokens: int) -> None:
+    if candidate.kind not in ("micro_cliff", "dead_end_boundary"):
+        return
+    scored = [(signature_similarity(candidate.signature, c.signature), c) for c in existing
+              if c.is_active and c.kind == "analog_template"]
+    scored.sort(key=lambda item: (-item[0], item[1].crystal_id))
+    for similarity, analog in scored[:3]:
+        if similarity < 0.45:
+            break
+        candidate.relations.setdefault("specializes", []).append(analog.crystal_id)
+        caveat = f"[Caveat via {candidate.crystal_id}]: " + clip_utf8(
+            candidate.boundary_and_pitfall or candidate.thought_template, 85,
+        )
+        budget = min(max_tokens, CRYSTAL_MAX_TOKENS)
+        previous = analog.boundary_and_pitfall
+        analog.boundary_and_pitfall = caveat
+        analog.enforce_token_cap(budget)
+        caveat = analog.boundary_and_pitfall
+        analog.boundary_and_pitfall = ""
+        remaining = int(budget * BYTES_PER_TOKEN) - len(analog.narrative_text().encode("utf-8")) - 3
+        prefix = clip_utf8(previous, remaining - len(caveat.encode("utf-8")) - 1)
+        analog.boundary_and_pitfall = " ".join(filter(None, (prefix, caveat)))
+        analog.temporal.updated_at = candidate.temporal.updated_at
+        analog.content_hash = analog.compute_content_hash()
 
 
 def _derive_dead_end_crystal(
@@ -251,6 +285,7 @@ def _derive_dead_end_crystal(
         ),
         temporal=CrystalTemporal(status="active", created_at=ts, updated_at=ts),
         links=[refuted.crystal_id],
+        relations={"refutes": [refuted.crystal_id]},
         pheromone_weight=0.78,
         tags=list(dict.fromkeys([*refuted.tags, "refuted-derived", "dead-end"])),
     )
@@ -294,11 +329,13 @@ def consolidate_crystal(
                 candidate.kind = "dead_end_boundary"
                 if target.crystal_id not in candidate.links:
                     candidate.links.append(target.crystal_id)
+                candidate.relations["refutes"] = [target.crystal_id]
                 candidate.temporal.created_at = candidate.temporal.created_at or ts
                 candidate.temporal.updated_at = ts
                 _auto_link(candidate, items)
+                _specialize(candidate, items, max_tokens)
                 items.append(candidate)
-                _write_all_unlocked(path, items)
+                _persist(ws, path, items)
                 return "REFUTE", candidate
 
         # 2. Check existing active crystals for dedup / update
@@ -344,7 +381,7 @@ def consolidate_crystal(
             best_match.temporal.updated_at = ts
             best_match.pheromone_weight = round(min(1.0, max(best_match.pheromone_weight, candidate.pheromone_weight) + 0.03), 4)
             best_match.enforce_token_cap(max_tokens=max_tokens)
-            _write_all_unlocked(path, items)
+            _persist(ws, path, items)
             return "UPDATE", best_match
 
         # 3. ADD new crystal + dynamic Zettelkasten links
@@ -353,8 +390,9 @@ def consolidate_crystal(
         candidate.temporal.created_at = candidate.temporal.created_at or ts
         candidate.temporal.updated_at = ts
         _auto_link(candidate, items)
+        _specialize(candidate, items, max_tokens)
         items.append(candidate)
-        _write_all_unlocked(path, items)
+        _persist(ws, path, items)
         return "ADD", candidate
 
 
@@ -376,11 +414,19 @@ def refute_crystal(
         target = next((c for c in items if c.crystal_id.lower() == str(crystal_id).strip().lower()), None)
         if target is None:
             return None, None
+        refuted_by = str(refuted_by or "empirical_refutation")
+        reason = str(reason or "").strip()
+        if (target.temporal.status == "refuted" and target.temporal.refuted_by == refuted_by
+                and target.temporal.refutation_reason == reason):
+            previous = next((c for c in reversed(items)
+                             if target.crystal_id in c.relations.get("refutes", [])
+                             and c.temporal.created_at == target.temporal.valid_until), None)
+            return target, previous if auto_derive_dead_end else None
         target.temporal.status = "refuted"
         target.temporal.valid_until = ts
         target.temporal.updated_at = ts
-        target.temporal.refuted_by = str(refuted_by or "empirical_refutation")
-        target.temporal.refutation_reason = str(reason or "").strip()
+        target.temporal.refuted_by = refuted_by
+        target.temporal.refutation_reason = reason
         target.utility_stats.refutations += 1
         target.pheromone_weight = round(max(0.05, target.pheromone_weight * 0.35), 4)
         derived: ThoughtCrystal | None = None
@@ -390,7 +436,7 @@ def refute_crystal(
             )
             _auto_link(derived, items)
             items.append(derived)
-        _write_all_unlocked(path, items)
+        _persist(ws, path, items)
         return target, derived
 
 
@@ -411,7 +457,7 @@ def update_crystal(
             return None
         mutator(target)
         target.temporal.updated_at = ts
-        _write_all_unlocked(path, items)
+        _persist(ws, path, items)
         return target
 
 

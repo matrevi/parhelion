@@ -92,7 +92,7 @@ def update_seat(ws: Path | str, agent_id: str, fields: dict[str, Any]) -> dict[s
 
 
 def issue(ws: Path | str, agent_id: str, problem: str, cls: str, text: str, meta: dict[str, Any],
-          *, repeat_sec: float) -> dict[str, Any] | None:
+          *, repeat_sec: float, max_bytes: int | None = None) -> dict[str, Any] | None:
     """Make ``text`` the seat's active card; None when this seat got a card of ``cls`` within ``repeat_sec``
     (stuck-guidance §5: one class is not repeated inside the window, even after another card replaced it)."""
     now = _cfg.utc_now()
@@ -108,7 +108,9 @@ def issue(ws: Path | str, agent_id: str, problem: str, cls: str, text: str, meta
                 return None
         number = 1 + sum(1 for r in log if r.get("event") == "issued")
         cid = f"G-{number}"
-        text = text.replace("G-?", cid)
+        text = text.replace("G-?", cid, 1)
+        if max_bytes is not None:
+            text = text.encode("utf-8")[:max_bytes].decode("utf-8", "ignore")
         if old and old.get("status") in LIVE:
             _log(base, {"event": "closed", "card_id": old["card_id"], "agent_id": agent_id, "status": "superseded",
                         "outcome": f"superseded by {cid}" + (" (adopted)" if old.get("status") == "adopted" else "")})
@@ -130,12 +132,17 @@ def mark(ws: Path | str, agent_id: str, card_id: str, status: str, **extra: Any)
         card = seat.get("card") if isinstance(seat.get("card"), dict) else None
         if not card or card.get("card_id") != card_id:
             return None
+        first_delivery = card.get("status") == "issued" and status == "delivered"
         card.update({"status": status, **extra})
         _log(base, {"event": "delivered" if status == "delivered" else "status", "card_id": card_id,
                     "agent_id": agent_id, "status": status, **extra})
         doc[agent_id] = seat
         _write_seats(base, doc)
-        return card
+    if first_delivery and card.get("memory_seed"):
+        from ..ledger.auto import guard
+        from ..memory.whisper import record_guide_delivery
+        guard(record_guide_delivery, ws, agent_id, seat.get("problem") or "", card)
+    return card
 
 
 def set_next_best(ws: Path | str, agent_id: str, card_id: str, best: dict[str, Any]) -> None:
@@ -159,7 +166,8 @@ def take_for_reply(ws: Path | str, agent_id: str) -> dict[str, Any] | None:
     done = mark(ws, agent_id, card["card_id"], "delivered", via="test_wait",
                 delivered_at=_cfg.utc_now().isoformat(timespec="seconds"))
     return {"id": card["card_id"], "class": card.get("class"), "text": card.get("text"),
-            "dossier": f"{DOSSIER}/index.md"} if done else None
+            "dossier": f"{DOSSIER}/index.md",
+            **({"crystal_ids": card["crystal_ids"]} if card.get("crystal_ids") else {})} if done else None
 
 
 def seed_line(ws: Path | str, agent_id: str) -> str:

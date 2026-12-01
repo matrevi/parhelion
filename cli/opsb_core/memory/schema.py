@@ -316,6 +316,7 @@ class UtilityStats:
     last_reinforced_at: str = ""
     cold_pool: bool = False
     promoted_kb_id: str = ""
+    last_decayed_at: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -327,6 +328,7 @@ class UtilityStats:
             "last_reinforced_at": self.last_reinforced_at,
             "cold_pool": bool(self.cold_pool),
             "promoted_kb_id": self.promoted_kb_id,
+            **({"last_decayed_at": self.last_decayed_at} if self.last_decayed_at else {}),
         }
 
     @classmethod
@@ -344,6 +346,7 @@ class UtilityStats:
             last_reinforced_at=str(data.get("last_reinforced_at") or "").strip(),
             cold_pool=bool(data.get("cold_pool", False)),
             promoted_kb_id=str(data.get("promoted_kb_id") or "").strip(),
+            last_decayed_at=str(data.get("last_decayed_at") or ""),
         )
 
 
@@ -366,6 +369,7 @@ class ThoughtCrystal:
     utility_stats: UtilityStats = field(default_factory=UtilityStats)
     tags: list[str] = field(default_factory=list)
     content_hash: str = ""
+    relations: dict[str, list[str]] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         self.kind = normalize_kind(self.kind)
@@ -375,6 +379,11 @@ class ThoughtCrystal:
         self.temporal = CrystalTemporal.from_dict(self.temporal)
         self.utility_stats = UtilityStats.from_dict(self.utility_stats)
         self.links = list(_dedup_strs(self.links))
+        self.relations = {
+            kind: list(_dedup_strs(ids)) for kind, ids in self.relations.items()
+            if kind in ("specializes", "refutes", "derived_from", "co_adopted")
+            and isinstance(ids, (str, list, tuple))
+        }
         self.tags = list(_dedup_strs(self.tags, lower=True))
         self.title = " ".join(str(self.title or "").split())
         self.thought_template = " ".join(str(self.thought_template or "").split())
@@ -456,6 +465,7 @@ class ThoughtCrystal:
             "utility_stats": self.utility_stats.to_dict(),
             "tags": list(self.tags),
             "content_hash": self.content_hash,
+            **({"relations": self.relations} if self.relations else {}),
         }
 
     @classmethod
@@ -482,4 +492,5 @@ class ThoughtCrystal:
             utility_stats=UtilityStats.from_dict(util_raw),
             tags=list(_dedup_strs(data.get("tags"), lower=True)),
             content_hash=str(data.get("content_hash") or "").strip(),
+            relations=data["relations"] if isinstance(data.get("relations"), dict) else {},
         )

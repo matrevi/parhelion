@@ -230,7 +230,17 @@ class HandoffSession:
             with self.log_path.open("a", encoding="utf-8") as fh:
                 fh.write(json.dumps(row, ensure_ascii=False) + "\n")
         except OSError:
-            pass
+            return
+        if final.strip():
+            from .auto import guard
+            from ..memory import async_distiller
+
+            event = {
+                "problem": self.problem, "agent_id": self.agent_id, "model_family": self.driver,
+                "narrative_final": final, "source_ref": f"{self.log_path}#{row['ts']}",
+            }
+            guard(async_distiller.submit_hook, async_distiller.enqueue_distill_job,
+                  self.workspace, event, event_type="handoff_compaction", log_path=self.log_path)
 
     # ---- the four checks
     def _validated(self, narrative: str, repair: Callable[[str], str] | None) -> tuple[str, str, dict[str, Any]]:
