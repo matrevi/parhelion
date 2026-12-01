@@ -26,14 +26,17 @@ while ((SECONDS < deadline)); do
         exec 9>"$slots/slot-$index.lock"
         if flock -n 9; then
             cd "$work"
-            timeout -k 2s "$((deadline - SECONDS + 1))s" bash -lc 'BUILD_JOBS=8 bash run.sh cpu'
-            exit $?
+            rc=0
+            BUILD_JOBS=8 timeout -k 2s "$((deadline - SECONDS + 1))s" bash run.sh cpu || rc=$?
+            set +e
+            exit "$rc"
         fi
         exec 9>&-
     done
     sleep 0.2
 done
 echo 'Timed out waiting for a CPU simulation slot' >&2
+set +e
 exit 124
 """
 _MISMATCH = re.compile(r"\b(?:[1-9]\d*\s+mismatches?\b|mismatch(?:es)?\s*[:=]\s*[1-9]\d*\b|"
