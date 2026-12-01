@@ -1,7 +1,7 @@
 {
   "version": 1,
   "created_at": "2026-11-26T02:13:09Z",
-  "updated_at": "2026-12-01T18:20:20Z",
+  "updated_at": "2026-12-01T19:04:21Z",
   "files": {
     ".gitattributes": {
       "role": "index",
@@ -533,9 +533,9 @@
     },
     "aoci.code.txt": {
       "role": "index",
-      "sha256": "2e7c958505f270630935ca1353f16095a9dc87bf765ecd10a8cf80b616dcda04",
-      "size": 241791,
-      "normalized_sha256": "2e7c958505f270630935ca1353f16095a9dc87bf765ecd10a8cf80b616dcda04"
+      "sha256": "00f96d72522aca096e92acfa92dc67f0f6376c32076db9bb3554444507fdc406",
+      "size": 241935,
+      "normalized_sha256": "00f96d72522aca096e92acfa92dc67f0f6376c32076db9bb3554444507fdc406"
     },
     "aoci.meta.txt": {
       "role": "index",
@@ -557,9 +557,9 @@
     },
     "cli/opsb_core/__init__.py": {
       "role": "index",
-      "sha256": "90cd3c20e0a5f322ab58e3cf67314c00b4fae046ae74bed416ad33c821094f5c",
+      "sha256": "5acbfe957b05495cdc367c55ff70c5b2cadebaf7b5a8220d337f449a232f8f6e",
       "size": 109,
-      "normalized_sha256": "90cd3c20e0a5f322ab58e3cf67314c00b4fae046ae74bed416ad33c821094f5c"
+      "normalized_sha256": "5acbfe957b05495cdc367c55ff70c5b2cadebaf7b5a8220d337f449a232f8f6e"
     },
     "cli/opsb_core/agents/__init__.py": {
       "role": "index",
@@ -569,9 +569,9 @@
     },
     "cli/opsb_core/agents/adapters.py": {
       "role": "index",
-      "sha256": "ad7182c292583e1aa60c654f8bdfa990f65a605d81b75364c029cc1c6d7abbae",
-      "size": 32214,
-      "normalized_sha256": "ad7182c292583e1aa60c654f8bdfa990f65a605d81b75364c029cc1c6d7abbae"
+      "sha256": "8006f7ef8b5f8819509ec94690f6122fc685ae25c661f57b322edd5e8ae8c4ce",
+      "size": 33551,
+      "normalized_sha256": "8006f7ef8b5f8819509ec94690f6122fc685ae25c661f57b322edd5e8ae8c4ce"
     },
     "cli/opsb_core/agents/bus_store.py": {
       "role": "index",
@@ -1019,9 +1019,9 @@
     },
     "cli/opsb_core/guidance/monitor.py": {
       "role": "index",
-      "sha256": "3fa044ea32a27f95045f65ff563abc33cbc3d1a8e2a3d367d192672a474afade",
-      "size": 31370,
-      "normalized_sha256": "3fa044ea32a27f95045f65ff563abc33cbc3d1a8e2a3d367d192672a474afade"
+      "sha256": "7f7211a82eb4161b0f70932c67539a92ff3de0db701e9fc9977c346f72bec0a8",
+      "size": 31430,
+      "normalized_sha256": "7f7211a82eb4161b0f70932c67539a92ff3de0db701e9fc9977c346f72bec0a8"
     },
     "cli/opsb_core/guidance/scout.py": {
       "role": "index",
@@ -2045,9 +2045,9 @@
     },
     "cli/tests/test_ledger_handoff.py": {
       "role": "observe",
-      "sha256": "604a8d6c77f70c3c22f9e6d35a49ac80fbe1baf66b3c8c3f0aa0ff10f8080f4b",
-      "size": 17207,
-      "normalized_sha256": "604a8d6c77f70c3c22f9e6d35a49ac80fbe1baf66b3c8c3f0aa0ff10f8080f4b"
+      "sha256": "18e4fea056f8cdcfe6889b036ab8aee25d9f35d34ebc7785739ed56cacd97edf",
+      "size": 19647,
+      "normalized_sha256": "18e4fea056f8cdcfe6889b036ab8aee25d9f35d34ebc7785739ed56cacd97edf"
     },
     "cli/tests/test_ledger_replay.py": {
       "role": "observe",
@@ -2285,9 +2285,9 @@
     },
     "cli/tests/test_v5_3_1_ctmm_phase2.py": {
       "role": "observe",
-      "sha256": "0cd95d27613b995c5cedd2a18e7a74695f1cfde386840fe166edeebc6d61c046",
-      "size": 34116,
-      "normalized_sha256": "0cd95d27613b995c5cedd2a18e7a74695f1cfde386840fe166edeebc6d61c046"
+      "sha256": "355b3dc8db25b78e61a16e478279863cccb06cc96842e1be36c876aa72e9c652",
+      "size": 34380,
+      "normalized_sha256": "355b3dc8db25b78e61a16e478279863cccb06cc96842e1be36c876aa72e9c652"
     },
     "cli/tests/test_v5_3_collective_memory.py": {
       "role": "observe",
@@ -3041,9 +3041,9 @@
     },
     "docs/v4/RELEASE-NOTES.md": {
       "role": "index",
-      "sha256": "88d6c0ac89c86238420f5537c1393b3dbe14fc4c9baafd4f1d7b8d760f456894",
-      "size": 103996,
-      "normalized_sha256": "88d6c0ac89c86238420f5537c1393b3dbe14fc4c9baafd4f1d7b8d760f456894"
+      "sha256": "a7ad360590a37164fdd393731384a94427c0b7f07841bfe0350da85ef4a3b53e",
+      "size": 105532,
+      "normalized_sha256": "a7ad360590a37164fdd393731384a94427c0b7f07841bfe0350da85ef4a3b53e"
     },
     "docs/v4/RUN-LOG-2026-11-26.md": {
       "role": "index",
@@ -3287,9 +3287,9 @@
     },
     "scheduler/case_map.py": {
       "role": "index",
-      "sha256": "484205729c69a05d12cd77101e87e607600326662d0406a3dc25f8bc34253062",
-      "size": 17609,
-      "normalized_sha256": "484205729c69a05d12cd77101e87e607600326662d0406a3dc25f8bc34253062"
+      "sha256": "80f2133aa2fe796ea5c43e6c55fc9042980b9039fa78d1f7593a08093feae2b7",
+      "size": 18079,
+      "normalized_sha256": "80f2133aa2fe796ea5c43e6c55fc9042980b9039fa78d1f7593a08093feae2b7"
     },
     "scheduler/case_transport.py": {
       "role": "index",
@@ -3299,9 +3299,9 @@
     },
     "scheduler/cli_bridge.py": {
       "role": "index",
-      "sha256": "68a9307a36f6b52f22834742c987d3a7bedfc7f53a4569ac60c2293845bb10de",
-      "size": 98418,
-      "normalized_sha256": "68a9307a36f6b52f22834742c987d3a7bedfc7f53a4569ac60c2293845bb10de"
+      "sha256": "ab7e9477fc1a8682b4a461e8551090e42ea1cd0aae1d2af597b0d240496af97f",
+      "size": 105509,
+      "normalized_sha256": "ab7e9477fc1a8682b4a461e8551090e42ea1cd0aae1d2af597b0d240496af97f"
     },
     "scheduler/close_sweep.py": {
       "role": "index",
@@ -3521,9 +3521,9 @@
     },
     "scheduler/tests/test_case_map.py": {
       "role": "observe",
-      "sha256": "5a2affa85252820ed420b27e73977554c62d7e83519bd4b98256e9d88f7d6f26",
-      "size": 12985,
-      "normalized_sha256": "5a2affa85252820ed420b27e73977554c62d7e83519bd4b98256e9d88f7d6f26"
+      "sha256": "7c12db1046ee96213d8bf737c0bacc5cde47786354bcddc51274c015600414a0",
+      "size": 15109,
+      "normalized_sha256": "7c12db1046ee96213d8bf737c0bacc5cde47786354bcddc51274c015600414a0"
     },
     "scheduler/tests/test_close_sweep.py": {
       "role": "observe",
@@ -3623,9 +3623,9 @@
     },
     "scheduler/tests/test_stability_and_contracts.py": {
       "role": "observe",
-      "sha256": "69906f28fa25ee3a9bb50d46cd330092bcbd07ff78d84289c02928dbad74a901",
-      "size": 29607,
-      "normalized_sha256": "69906f28fa25ee3a9bb50d46cd330092bcbd07ff78d84289c02928dbad74a901"
+      "sha256": "1dd55d36468775c45e27e094f9393d279bbe14b14fb1db70efdc0ad6b1db89ce",
+      "size": 33628,
+      "normalized_sha256": "1dd55d36468775c45e27e094f9393d279bbe14b14fb1db70efdc0ad6b1db89ce"
     },
     "scheduler/tests/test_state_config_merge.py": {
       "role": "observe",
@@ -3713,9 +3713,9 @@
     },
     "scripts/bundle_app.sh": {
       "role": "index",
-      "sha256": "f64c810ee6ee0dbed2d70435360d26084c8d7e084f67bc641f4b047269192277",
+      "sha256": "9285c6e31a894063b6d2f78dec49e1f6f0afd8803f8deaae3e4c9cdfcfbcecb3",
       "size": 5102,
-      "normalized_sha256": "f64c810ee6ee0dbed2d70435360d26084c8d7e084f67bc641f4b047269192277"
+      "normalized_sha256": "9285c6e31a894063b6d2f78dec49e1f6f0afd8803f8deaae3e4c9cdfcfbcecb3"
     },
     "scripts/generate_icon.swift": {
       "role": "index",
