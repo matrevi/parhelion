@@ -2,6 +2,25 @@
 
 > 设计：[00-OVERVIEW.md](00-OVERVIEW.md) · 详细设计：[10-DETAILED-INDEX.md](10-DETAILED-INDEX.md) · v5.0 Glass Lab：[../v5/00-MASTER-PLAN.md](../v5/00-MASTER-PLAN.md)
 
+## 5.4.0 — 全量提交审计驱动的“快·好·省”提交引擎升级与 CTMM 生产加固
+
+> 需重启守护进程生效；建议同步重编安装 `Parhelion.app`（`5.4.0` build `59`）。
+
+- **Track A · CTMM 生产加固与反投毒闭环**：
+  - **KB 反投毒对齐 `v5.1.0`**：`memory/schema.py` 在 `UtilityStats` 新增向后兼容 `win_records`；`memory/stigmergy.py` 的 `promote_to_kb()` 不再伪造 `"a1b2c3d"` SHA、不再编造 `1.15` 加速比、不再把单题 SHA 复制为跨题 `paired` 证据，且强制 `force_unverified=True` 与 `author_role="ctmm_auto"` 隔离为待核验草稿。
+  - **截断空心回执噪声蒸馏**：`memory/async_distiller.py` 的 `enqueue_receipt()` 先从工作区账本、git commit subject 与判题错误提取真实机制；`memory/distiller.py` 在确定性模式下拒绝将裸 `"<Problem> receipt Pass score=..."` 写入 `crystals.jsonl`（返回 `NOOP`）；`drain_distill_queue()` 将已完成队列行封顶保留最近 2,000 条；`build_default_llm_adapter()` 严校 `http://`/`https://` scheme。
+  - **热重载安全与 SQLite 图隔离**：将持后台线程与队列的 `memory.async_distiller` 从 `HOT_MODULES` 移入 `STATEFUL_MODULES` 并在热重载请求中显式拒绝；`memory/graph_store.py` 将 CTMM WAL 投影拆至独立 `state/memory/graph.db`（迁移时无损导入旧 `agent_bus.db` 的 `whisper_deliveries`），彻底移除有并发撕裂风险的 `immutable=1`（空闲只读走临时快照，macOS `cp -c` 跨卷失败自动回落普通 `cp`）。
+- **Track B · 基于 754 发历史回执审计的提交引擎与标定修复**：
+  - **`Compile Error` 纳入逃逸锁与 `escape_zero`**：`scheduler/calibration.py` 与 `agents/manager.py` 将线上 `Compile Error` 纳入逃逸判定，阻断本地/线上工具链差异导致的连续 CE 空烧。
+  - **`ESCAPE_ENV_MISMATCH` 连败熔断**：`scheduler/wa_repro.py`、`scheduler/gate.py`、`services/gate_view.py` 新增 `max_unrepro_streak`（默认 `2`，可经 `opsb queue config --gate` 调节，`0` 关闭），连续 `>=2` 次未复现线上失败且无新 Pass 时暂停自动放行（单次未复现仍保留原 `ESCAPE_UNREPRODUCED` 出口）。
+  - **消除停滞告警回填重放风暴与回执时序倒置**：`agents/judge_feedback.py` 先规范去重并将全部终态付费发数计入 6 发窗口，`agents/manager.py` 对早于本题最新回执 24 小时以上的历史停滞不重发告警；`scheduler/receipts.py` `placed()` 对全部覆盖行（含 `judge-reconcile`/`judge-history`）一律保回首个日志槽位。
+  - **`best` 榜不因失败/旧快照清零基线分**：`scheduler/estimator.py` 在 `best` 赛制下保留最高 Pass 与 `replayed_best`，避免 `current_score=0.0` 造成虚假正增益。
+  - **19 vs 15 逐对边际共识用例映射**：`scheduler/case_map.py` 新增 `assignment_consensus` 映射模式，在整组全排列无法一致时按逐对投票恢复稳定映射。
+- **Track C · “快·好·省”进攻型刷分架构升级**：
+  - **快（NPU 防饥饿 + SSH 复用）**：`runtime/npu_runtime/device_broker.py` 将 `STARVATION_SEC` 从 `1800s` 降至默认 `90s`（`OPSB_STARVATION_SEC` 可配），防止大量投机 `probe` 饿死 `final` 验证；`scheduler/case_bench.py` 与 `runtime/npu-test.py` 接入共享 `ControlMaster=auto / ControlPersist=120 / ControlPath=/tmp/opsb-ssh-%C`（`OPSB_SSH_MULTIPLEX=0` 可关），消除并发 `kex_exchange` 断连并省去逐次握手延迟。
+  - **好（去 `event_warm` 赢家诅咒）**：`scheduler/timing.py` 新增 `best_minima(..., stat, across_runs)` 与 `minima_by_regime(..., event_robust=True)`；`scheduler/receipt_predict.py` 对事件计时改用“单次下模中位数 + 跨次中位数”，消除多跑取 `min()` 带来的正向噪声偏置（`profiler` 仍沿用精确最小值）。
+  - **省（Frontier Top-5 空间 ROI 调度与雷达）**：`scheduler/gate.py` 新增 `headroom_roi_weighting` 开关（默认开，按 `frontier_top5 - current_score` 加权队列排序，不改变 S1–S3 门禁门槛）；`parhelion_report(view="sweep", metric="roi")` 输出按 Top-5 加权空间排序的全场 ROI 雷达（严守 4KB 与 MCP 工具表字节预算）。
+
 ## 5.3.1 — Collective Thought & Memory Mesh (CTMM) Phase 2
 
 - 本地实验、线上回执与交接摘要进入持久化去重队列，默认每 180 秒后台蒸馏一批、每小时衰减信息素。默认使用确定性蒸馏。可在 `collective_memory` 启用 `llm_distill_enabled` 并设置 `llm_distill_endpoint`（完整的 OpenAI 兼容 chat completions URL）及可选 `llm_distill_api_key_env`，模型请求超时后走确定性路径。

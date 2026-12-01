@@ -670,6 +670,9 @@ def _execute_run(repo, cfg, report, engine, modules, runner, dest, stream):
                 payload.flush()
                 write_archive(payload, repo, sha, cfg.get("compare"))
                 payload.seek(0)
+                multiplex = [] if os.environ.get("OPSB_SSH_MULTIPLEX") == "0" else [
+                    "-o", "ControlMaster=auto", "-o", "ControlPersist=120", "-o", "ControlPath=/tmp/opsb-ssh-%C",
+                ]
                 with subprocess.Popen(
                     [
                         "ssh",
@@ -677,6 +680,7 @@ def _execute_run(repo, cfg, report, engine, modules, runner, dest, stream):
                         "BatchMode=yes",
                         "-o",
                         "ConnectTimeout=15",
+                        *multiplex,
                         "--",
                         host,
                         "bash -lc " + shlex.quote(shell),

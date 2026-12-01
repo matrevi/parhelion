@@ -38,7 +38,6 @@ HOT_MODULES: tuple[str, ...] = (
     "memory.crystals",
     "memory.graph_store",
     "memory.distiller",
-    "memory.async_distiller",
     "memory.stigmergy",
     "memory.bandit",
     "memory.whisper",
@@ -51,6 +50,7 @@ HOT_MODULES: tuple[str, ...] = (
 STATEFUL_MODULES: tuple[str, ...] = (
     "agents.manager", "agents.bus_store", "agents.adapters", "daemon.server", "daemon.state_cache",
     "daemon.npu_stream", "daemon.agent_routes", "daemon.hot_reload", "mcp.handlers_agents", "config",
+    "memory.async_distiller",
 )
 
 
@@ -97,7 +97,8 @@ class ModuleReloader:
 
     def __init__(self, names: Iterable[str], *, protected: Iterable[str] = ()) -> None:
         self.names = tuple(names)
-        refused = sorted(set(self.names) & set(protected))
+        self.protected = frozenset(protected)
+        refused = sorted(set(self.names) & self.protected)
         if refused:
             raise ValueError(f"refusing to hot-reload stateful modules: {', '.join(refused)}")
         self._lock = threading.Lock()
@@ -127,7 +128,12 @@ class ModuleReloader:
         """Reload `names` (default: the whole whitelist); a failing module keeps its old code."""
         targets = list(names) if names is not None else list(self.names)
         with self._lock:
-            results = [self._reload_one(name) for name in targets if name in self.names]
+            results = []
+            for name in targets:
+                if name in self.protected:
+                    results.append({"module": name, "ok": False, "skipped": True, "error": "stateful module"})
+                elif name in self.names:
+                    results.append(self._reload_one(name))
         return {"ok": all(r["ok"] for r in results), "modules": results}
 
     def status(self) -> dict[str, Any]:

@@ -46,7 +46,7 @@ from ..services.git_fast import read_head_fast
 from .adapters import BaseWorkerAdapter, create_worker_adapter, worker_runtime_dir
 from .bus_store import AgentBusStore
 from .event_hub import EventHub, inbox_predicate
-from .judge_feedback import calibration_evidence, epoch_gains, judge_feedback
+from .judge_feedback import calibration_evidence, epoch_gains, judge_feedback, receipt_stamp
 from .ownership import claim_runner, owned_groups, reap_groups
 from . import peer
 
@@ -732,9 +732,14 @@ class AgentMeshManager:
             cal = _cfg.read_json(ws / "results" / title / "calibration.json", {})
             gamma = float(cal.get("decay_factor_gamma") or 1.0)
             results = list(judge_feedback(rows, threshold, gamma))
+            if not results:
+                continue
+            latest_stamp = receipt_stamp(results[-1][0])  # canonical terminal receipts, oldest first
             gains = ledger_auto.guard(epoch_gains, rows, gamma) or {}
             calibration_seqs = []
             for row, events in results:
+                if events and (latest_stamp - receipt_stamp(row)).total_seconds() > 86400:
+                    events = [(kind, message) for kind, message in events if kind != "stagnation"]
                 sha, sid = row.get("sha") or "", row["submission_id"]
                 agent = row.get("agent_id") or requests.get((title, sha, row.get("queued_at")))
                 if (title, sid) not in self._ledger_receipts:  # the ledger write is idempotent; this skips the I/O
@@ -752,7 +757,7 @@ class AgentMeshManager:
                                                    problem=title, commit_sha=sha, event_key=key)
                         if msg:
                             calibration_seqs.append(msg["seq"])
-                if row["status"] in ("Wrong Answer", "Time Limit Exceeded", "Runtime Error"):
+                if row["status"] in ("Wrong Answer", "Time Limit Exceeded", "Runtime Error", "Compile Error"):
                     from ..services.queue_service import check_commit_safety_gate
                     if sha and check_commit_safety_gate(ws, title, sha):
                         events.append(("escape_zero", "Review the local/online divergence, add a regression case, and assign an independent KB review."))

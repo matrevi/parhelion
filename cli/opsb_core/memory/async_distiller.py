@@ -10,16 +10,19 @@ import os
 import queue
 import sqlite3
 import threading
+import urllib.parse
 import urllib.request
 from pathlib import Path
 from typing import Any
 
 from .. import config as _cfg
+from ..ledger import gitref, store
 from ..ledger.auto import guard
+from ..ledger.view import sha_match
 from .crystals import load_crystals, memory_root
 from .distiller import (
     DEFAULT_DISTILL_WINDOW_LINES, DEFAULT_MAX_INPUT_TOKENS, detect_inflection,
-    distill_event, resolve_distiller_target, slice_context_window,
+    _is_hollow_receipt_text, distill_event, resolve_distiller_target, slice_context_window,
 )
 from .schema import BYTES_PER_TOKEN
 
@@ -131,6 +134,12 @@ def build_default_llm_adapter(cfg: dict[str, Any]):
     endpoint = str(s.get("llm_distill_endpoint") or "").strip()
     if not s.get("llm_distill_enabled") or not endpoint:
         return None
+    try:
+        parsed = urllib.parse.urlparse(endpoint)
+    except ValueError:
+        return None
+    if parsed.scheme.lower() not in ("http", "https") or not parsed.netloc:
+        return None
     target = resolve_distiller_target(cfg)
     timeout = max(0.1, float(s["llm_distill_timeout_sec"]))
     output_tokens = min(300, max(1, int(s["distill_max_output_tokens"])))
@@ -207,6 +216,13 @@ def drain_distill_queue(ws, *, llm_fn=None, max_jobs: int = 4, now=None) -> dict
                 result["ok"] = False
                 result["failed"] += 1
                 result["results"].append({"event_key": key, "error": str(exc)})
+        with _connect(path) as db:
+            db.execute("""
+                DELETE FROM distill_jobs WHERE job_id IN (
+                    SELECT job_id FROM distill_jobs WHERE completed_at IS NOT NULL
+                    ORDER BY completed_at DESC, job_id DESC LIMIT -1 OFFSET 2000
+                )
+            """)
     return result
 
 
@@ -227,6 +243,35 @@ def enqueue_ledger_row(ws, problem, row, *, agent_id="", ledger=None) -> None:
         enqueue_distill_job(ws, event, event_type=kind, event_key=f"ledger:{problem}:{ref}")
 
 
+def _enrich_receipt_context(ws, problem, sha, receipt) -> dict[str, Any]:
+    """Recover a mechanism from the candidate's worker notes, commit or judge diagnostics."""
+    def mechanism(value):
+        return value.strip() if isinstance(value, str) and not _is_hollow_receipt_text(value) else ""
+
+    claim = why = ""
+    sha = str(sha or "").strip().lower()
+    if gitref.valid_sha(sha):
+        for row in reversed(guard(store.read_problem, Path(ws), problem) or []):
+            if not isinstance(row, dict) or row.get("source") == "platform" or not sha_match(sha, row.get("sha")):
+                continue
+            claim = next((text for k in ("claim", "approach", "actionable_next")
+                          if (text := mechanism(row.get(k)))), "")
+            why = mechanism(row.get("why")) or mechanism(row.get("why_failed"))
+            if claim or why:
+                break
+        if not claim:
+            repo = guard(gitref.problem_repo, Path(ws), problem)
+            subject = mechanism(guard(gitref.subject, repo, sha)) if repo else ""
+            if not subject.lower().startswith("merge "):
+                claim = subject
+    if receipt.get("status") in ("Runtime Error", "Wrong Answer", "Time Limit Exceeded"):
+        detail = next((text for k in ("judge_message", "detail", "error_summary")
+                       if (text := mechanism(receipt.get(k))) and text != receipt["status"]), "")
+        if detail:
+            why = " ".join(dict.fromkeys(filter(None, (why, detail))))
+    return {"claim": claim or why, **({"why": why} if why else {}), "mechanism_enriched": bool(claim or why)}
+
+
 def enqueue_receipt(ws, problem, receipt, agent_id, gain) -> None:
     """Capture canonical board improvements and locally passing candidates that escaped online."""
     from . import settings
@@ -235,7 +280,7 @@ def enqueue_receipt(ws, problem, receipt, agent_id, gain) -> None:
     s = settings()
     if not s.get("enabled") or not s.get("distill_on_events"):
         return
-    status, sha = str(receipt.get("status") or ""), str(receipt.get("sha") or "")
+    status, sha = str(receipt.get("status") or ""), str(receipt.get("sha") or "").strip()
     sid = str(receipt.get("submission_id") or "")
     if not sid:
         return
@@ -252,7 +297,8 @@ def enqueue_receipt(ws, problem, receipt, agent_id, gain) -> None:
     event = {
         "problem": problem, "agent_id": str(agent_id or ""), "sha": sha, "receipt_id": sid,
         "status": status, "delta_raw": gain, "beat_board": receipt.get("beat_board"),
-        "claim": f"{problem} receipt {status} score={receipt.get('official_score')} gain={gain}",
+        "metric": f"{status} score={receipt.get('official_score')} gain={gain}",
+        **_enrich_receipt_context(ws, problem, sha, receipt),
         "evidence_tier": "online_receipt", "source_ref": f"receipt:{sid}",
         "model_family": (seat or {}).get("driver") or (seat or {}).get("model") or "",
         "error_class": {"Runtime Error": "re", "Wrong Answer": "wa", "Time Limit Exceeded": "tle"}.get(status, ""),

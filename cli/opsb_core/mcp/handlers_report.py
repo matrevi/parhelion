@@ -118,12 +118,10 @@ HELP: dict[str, dict[str, Any]] = {
                  "contest table has title, mode, cases, sigma_hat and fetched_at; <=2KB.",
         "close": "closing reconciliation (4.3 P25): per-problem board vs best scores plus restore/merge/tag "
                  "flags; board replayed as of the close (the G5 gap); merge lists branches, never merges; <=3KB",
-        "sweep": "cross-problem metric sweep for the orchestrator, one row per problem: board_sha and board_score "
-                 "are the receipt the board shows, run_sha/basis name the newest formal run (basis=latest when the "
-                 "metric only exists on another stored run), the metric column is size_bytes (kernel .o sum), "
-                 "compile_sec (build wall seconds), cold_tax_us (3-run cold tax) or pmu (dominant pipe and its percent; "
-                 "dominant pipe), and public_us lists the online public-case times of that board receipt (absent "
-                 "without one). Read from stored reports and cards only, never a device run; <=4KB",
+        "sweep": "Orchestrator cross-problem sweep, <=4KB. size_bytes, compile_sec, cold_tax_us and pmu use stored "
+                 "runs. run_sha/basis identifies the newest formal run or latest available card. board_sha, "
+                 "board_score and public_us describe the board receipt. roi ranks the cached gap to fifth place "
+                 "times problem weight, with judged shots, pass percentage and consecutive failures.",
         "env": "platform version and root, daemon liveness, workspace/results/state dirs and free disk, <=1KB; "
                "no account, session or credential field",
     },

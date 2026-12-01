@@ -339,7 +339,7 @@ def status(ws, title, sid, bad_sha, cand_sha=None, as_of=None,
 
 
 def escalation(view: dict[str, Any], sha: str, *, release: bool = True, fix_releases: bool = True,
-               online_status: str = "") -> dict[str, Any]:
+               online_status: str = "", consecutive_escapes: int = 1, max_unrepro_streak: int = 2) -> dict[str, Any]:
     """What S1 should do about the escape lock for candidate ``sha`` (4.3 P24).
 
     ``action`` is ``pass`` (a proven fix), ``release`` (the online verdict did not reproduce: S1
@@ -364,6 +364,17 @@ def escalation(view: dict[str, Any], sha: str, *, release: bool = True, fix_rele
                                "commit that passed."),
                     "metrics": {**metrics, "unreproduced_runs": runs,
                                 "next_step": "change the kernel, or restore a proven Pass SHA"}}
+        if 0 < max_unrepro_streak <= consecutive_escapes:
+            return {"action": "hold", "code": "ESCAPE_ENV_MISMATCH",
+                    "reason": (f"ESCAPE_LOCK held for {sha[:7]}: {consecutive_escapes} consecutive online failures "
+                               f"(latest {bad[:7]} {online_status or 'WA/RE/CE'}, submission {sid}) did not reproduce locally "
+                               f"in {runs} formal final run(s) — likely local vs judge environment/ABI divergence "
+                               "(e.g., CANN version, __cube__/mix runtime, or unrepresented hidden shapes). "
+                               "Auto-release suspended; verify environment parity or clear via verify-escape / reviewed trial."),
+                    "metrics": {**metrics, "unreproduced_runs": runs, "consecutive_escapes": consecutive_escapes,
+                                "max_unrepro_streak": max_unrepro_streak,
+                                "next_step": "audit local vs judge env/ABI divergence (CANN version, hidden shapes) "
+                                             "and clear via verify-escape or reviewed trial"}}
         return {"action": "release", "code": "ESCAPE_UNREPRODUCED",
                 "reason": (f"ESCAPE LOCK released for {sha[:7]}: {bad[:7]} failed online "
                            f"({online_status or 'WA/RE'}, submission {sid}) but the failure did not reproduce in "

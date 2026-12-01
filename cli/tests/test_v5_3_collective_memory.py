@@ -39,6 +39,7 @@ from opsb_core.memory import (  # noqa: E402
     CrystalEvidence,
     CrystalOrigin,
     ThoughtCrystal,
+    UtilityStats,
     apply_time_decay,
     build_whisper_for_worker,
     consolidate_crystal,
@@ -51,6 +52,7 @@ from opsb_core.memory import (  # noqa: E402
     load_crystals,
     on_delivery,
     on_outcome,
+    promote_to_kb,
     recall_collective,
     refute_crystal,
     render_collective_md,
@@ -489,8 +491,22 @@ def test_stigmergic_decay_cold_pool_and_two_problem_kb_promotion(ws):
     assert kb_id
     after2 = get_crystal(ws, c.crystal_id)
     assert after2 is not None and after2.utility_stats.promoted_kb_id == kb_id
-    kb_ids = {e["id"] for e in list_kb_entries(auto_seed=False).get("entries") or []}
-    assert kb_id in kb_ids
+    entry = next(e for e in list_kb_entries(auto_seed=False)["entries"] if e["id"] == kb_id)
+    assert entry["status"] == "unverified"
+    assert entry["author_role"] == "ctmm_auto"
+    assert [(r["problem"], r["sha"], r.get("speedup"), r["evidence_class"]) for r in entry["evidence"]] == [
+        ("QuantScaleCalib", "3d8bc8b57f", None, "local"),
+        ("FFT3DBatchComplex", "c1852c69d5", 1.25, "local"),
+        ("MeshEdgeMessagePassing", "5cb24c7e9e", 1.31, "local"),
+    ]
+    assert "speedup" not in entry["evidence"][0]
+
+    on_outcome(ws, agent_id="w-2", problem="MeshEdgeMessagePassing", crystal_ids=[c.crystal_id],
+               outcome="win", sha=" 5cb24c7e9e ", exp_ref="w-2/L-0003", now=NOW)
+    records = get_crystal(ws, c.crystal_id).utility_stats.win_records
+    assert len(records) == 2
+    assert records[-1] == {"problem": "MeshEdgeMessagePassing", "sha": "5cb24c7e9e", "speedup": 1.31,
+                           "exp_ref": "w-2/L-0003", "ts": NOW.isoformat()}
 
     # Exponential time decay after 48 hours strictly reduces pheromone_weight
     before_decay = after2.pheromone_weight
@@ -498,6 +514,32 @@ def test_stigmergic_decay_cold_pool_and_two_problem_kb_promotion(ws):
     assert dec["decayed"] >= 1
     after_decay = get_crystal(ws, c.crystal_id)
     assert after_decay is not None and after_decay.pheromone_weight < before_decay
+
+
+def test_kb_promotion_without_valid_sha_skips_before_writing(ws):
+    c = ThoughtCrystal("legacy", "pivot", "Stage each input tile once.",
+                       origin=CrystalOrigin(problem="Op", sha="abcdef"))
+    c.utility_stats = UtilityStats.from_dict({"win_problems": ["Op", "Other"]})
+    assert c.utility_stats.win_records == []
+    c.utility_stats.win_records.append({"problem": "Other", "sha": "not-a-sha", "speedup": 1.3})
+    home = ws / "empty-kb"
+    assert promote_to_kb(ws, c, parhelion_home=home) == {
+        "ok": False, "skipped": True, "reason": "no real SHA evidence for KB promotion",
+    }
+    assert not home.exists()
+
+
+@pytest.mark.parametrize(("verified", "evidence_class"), [(False, "local"), (True, "online_receipt")])
+def test_kb_promotion_keeps_receipt_verification_scoped_to_origin(ws, verified, evidence_class):
+    crystal = ThoughtCrystal("source", "pivot", "Reuse the resident tile.",
+                             origin=CrystalOrigin(problem="Origin", sha="daaf00d"),
+                             evidence=CrystalEvidence(tier="online_receipt", metric="Pass 54.5", verified=verified))
+    result = promote_to_kb(ws, crystal, problem="Target", sha="badd00d", speedup=1.28)
+    entry = next(e for e in list_kb_entries(auto_seed=False)["entries"] if e["id"] == result["kb_id"])
+    assert entry["status"] == "unverified"
+    assert [(r["problem"], r["sha"], r["evidence_class"], r.get("speedup")) for r in entry["evidence"]] == [
+        ("Origin", "daaf00d", evidence_class, None), ("Target", "badd00d", "local", 1.28),
+    ]
 
 
 # ---------------------------------------------------------------- 7 & 8. Recall, Monitor Attach & Follow, Dossier, Startup Pack

@@ -199,7 +199,7 @@ class BenchmarkCalibrator:
         self._full_tel_cache: dict[tuple[str, str, str | None, bool], dict[str, Any]] = {}
         self._regime_cache: dict[tuple[str, str, str | None], str] = {}
         self._cal_cache: dict[tuple[str, str], dict[str, Any]] = {}
-        self._esc_cache: dict[tuple[str, str], dict[str, Any]] = {}
+        self._esc_cache: dict[tuple[str, str, bool], dict[str, Any]] = {}
         # 4.2.1: a TLE is a timing verdict no local correctness reproducer can clear, so it no longer
         # arms the escape lock (GateConfig.tle_arms_escape_lock restores the old behaviour).
         self.tle_arms_escape_lock = False
@@ -859,8 +859,8 @@ class BenchmarkCalibrator:
         title: str,
         as_of: datetime.datetime | None = None,
     ) -> dict[str, Any]:
-        """Detect historical & active online escapes (`WA`/`TLE`/`RE` after local `EXTENDED_PASSED`)."""
-        e_key = (title, as_of.isoformat() if as_of else "LIVE")
+        """Detect historical online escapes and the current unresolved failure streak."""
+        e_key = (title, as_of.isoformat() if as_of else "LIVE", self.tle_arms_escape_lock)
         if e_key in self._esc_cache:
             return self._esc_cache[e_key]
         rows = self.estimator._filtered_outcomes(title, as_of=as_of)
@@ -872,10 +872,11 @@ class BenchmarkCalibrator:
 
         escaped_commits: list[dict[str, Any]] = []
         seen_esc: set[str] = set()
+        escape_statuses = ("Wrong Answer", "Time Limit Exceeded", "Runtime Error", "Compile Error")
         for r in live_rows:
             st = str(r.get("status", ""))
             csha = str(r.get("canonical_sha") or r.get("sha") or "")
-            if st in ("Wrong Answer", "Time Limit Exceeded", "Runtime Error") and csha:
+            if st in escape_statuses and csha:
                 vlog = self.workspace / "results" / title / csha / "validation.log"
                 local_passed = vlog.is_file() and "EXTENDED_PASSED" in vlog.read_text(errors="replace")
                 if not local_passed:
@@ -894,7 +895,7 @@ class BenchmarkCalibrator:
                         "verified_good_sha": ver_rec.get("good_sha") if ver_rec else None,
                     })
 
-        # Escape lock stays active after an unverified online WA/TLE/RE even if an OLD
+        # Escape lock stays active after an unverified online failure even if an OLD
         # already-passing SHA is rolled back / restored to recover board score. Only a
         # `verify-escape` entry OR a genuinely NEW non-restore passing SHA disarms it!
         prior_pass_before: list[set[str]] = []
@@ -906,7 +907,7 @@ class BenchmarkCalibrator:
             if st == "Pass" and csha and (receipts.official_score(r) or 0.0) > 0:
                 acc_pass.add(csha)
 
-        escape_lock = False
+        consecutive_escapes = 0
         escape_sha = None
         escape_status = None
         escape_row = {}
@@ -916,7 +917,7 @@ class BenchmarkCalibrator:
             st = str(r.get("status", ""))
             csha = str(r.get("canonical_sha") or r.get("sha") or "")
             note_low = str(r.get("note") or "").strip().lower()
-            is_restore_row = (csha in prior_pass_before[idx]) or any(
+            is_restore_row = r.get("intent") == "restore" or (csha in prior_pass_before[idx]) or any(
                 note_low.startswith(pfx) for pfx in ("restore", "rollback", "board is 0", "closing restore")
             )
             if st == "Pass":
@@ -930,21 +931,23 @@ class BenchmarkCalibrator:
                 if not tle_row:
                     tle_row = r
                 continue
-            if st in ("Wrong Answer", "Time Limit Exceeded", "Runtime Error"):
+            if st in escape_statuses:
                 ver_rec = self.verified_escapes.get(f"{title}:{csha}") or self.verified_escapes.get(f"{title}:{csha[:7]}")
                 sid = r.get("submission_id")
                 if not ver_rec and sid:
                     ver_rec = next((rec for key, rec in self.verified_escapes.items()
                                     if key.startswith(f"{title}:") and sid in rec.get("submission_ids", [])), None)
-                if not ver_rec:
-                    escape_lock = True
+                if ver_rec:
+                    break
+                if not consecutive_escapes:
                     escape_sha = csha
                     escape_status = st
                     escape_row = r
-                break
+                consecutive_escapes += 1
 
         esc_out = {
-            "escape_lock": escape_lock,
+            "escape_lock": consecutive_escapes > 0,
+            "consecutive_escapes": consecutive_escapes,
             "escape_sha": escape_sha,
             "escape_short_sha": escape_sha[:7] if escape_sha else None,
             "escape_status": escape_status,

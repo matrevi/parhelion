@@ -1681,12 +1681,19 @@ def _remote_root_for(workspace: Path, manifest: dict) -> str:
     return str(root).rstrip("/") + f"/{name}"
 
 
+def _ssh_command(host: str, script: str) -> list[str]:
+    options = ["-o", "BatchMode=yes"]
+    if os.environ.get("OPSB_SSH_MULTIPLEX") != "0":
+        options.extend(["-o", "ControlMaster=auto", "-o", "ControlPersist=120", "-o", "ControlPath=/tmp/opsb-ssh-%C"])
+    return ["ssh", *options, host, "python3 -c " + shlex.quote(script)]
+
+
 def _stream_remote(script: str, cfg: dict, destination: Path, log_basename: str, stream_stdout: bool) -> tuple[int, dict]:
     """Run the remote helper over ssh, teeing its log and capturing OPSB_PHASE_METRICS."""
     remote_metrics: dict = {}
     with (destination / (log_basename + ".log")).open("w", encoding="utf-8") as log:
         proc = subprocess.Popen(
-            ["ssh", "-o", "BatchMode=yes", cfg["npu_host"], "python3 -c " + shlex.quote(script)],
+            _ssh_command(cfg["npu_host"], script),
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
         )
         assert proc.stdin is not None and proc.stdout is not None
@@ -1854,7 +1861,7 @@ def run_3phase_validation(
     remote_metrics: dict = {}
     with (destination / (log_basename + ".log")).open("w", encoding="utf-8") as log:
         proc = subprocess.Popen(
-            ["ssh", "-o", "BatchMode=yes", npu_host, "python3 -c " + shlex.quote(REMOTE_3PHASE)],
+            _ssh_command(npu_host, REMOTE_3PHASE),
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,

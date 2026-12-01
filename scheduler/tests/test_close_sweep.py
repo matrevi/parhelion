@@ -105,8 +105,8 @@ def test_a_best_board_never_lists_a_restore(tmp_path: pathlib.Path) -> None:
     doc = _sweep(ws)
     assert doc["board_mode"] == {"best": 1}
     assert doc["restore"] == [] and doc["totals"]["restore"] == 0
-    row = doc["problems"][0]  # the gap itself is still reported, it just is not actionable
-    assert row["gap"] == 5.0 and row["mode"] == "best"
+    row = doc["problems"][0]  # best board keeps the 60.0 peak across a lower Pass, so gap is 0.0
+    assert row["gap"] == 0.0 and row["board_score"] == 60.0 and row["mode"] == "best"
 
 
 def test_a_zero_or_failed_board_is_a_critical_restore(tmp_path: pathlib.Path) -> None:

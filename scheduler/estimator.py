@@ -894,7 +894,9 @@ class ScoreEstimator:
 
     def _load_snapshot(self) -> dict[str, dict[str, Any]]:
         from cli.opsb_core.services.board_refresh_service import current_board
-        return current_board(self.workspace, self.problems_meta)[0]
+        snap, _matched, scope = current_board(self.workspace, self.problems_meta)
+        self._board_scope = scope
+        return snap
 
     def _filtered_outcomes(self, title: str, as_of: datetime.datetime | None = None) -> list[dict[str, Any]]:
         rows: list[dict[str, Any]] = []
@@ -1038,7 +1040,9 @@ class ScoreEstimator:
         override_board_score: float | None = None,
         override_board_status: str | None = None,
     ) -> ProblemLedger:
-        diff = int(self.problems_meta.get(title, {}).get("difficulty", PROBLEM_DIFFICULTY.get(title, 2)))
+        meta = self.problems_meta.get(title) or {}
+        diff = int(meta.get("difficulty", PROBLEM_DIFFICULTY.get(title, 2)))
+        board_mode = str(meta.get("board_mode") or meta.get("ranking_submission_mode") or "best").strip().lower()
         top1, top5 = self.frontier.get(title, (80.0, 65.0))
         rows = self._filtered_outcomes(title, as_of=as_of)
         ref_now = as_of or datetime.datetime.now(datetime.timezone.utc)
@@ -1047,6 +1051,7 @@ class ScoreEstimator:
         draws_by_sha: dict[str, list[tuple[datetime.datetime | None, float]]] = {}
         replayed_score: float = 0.0
         replayed_status: str = "no-submission"
+        replayed_best = None
 
         for r in rows:
             st = str(r.get("status", ""))
@@ -1059,16 +1064,23 @@ class ScoreEstimator:
                 draws_by_sha.setdefault(csha, []).append((ts, sc))
             if st == "Pass" and receipts.beat_board(r) is False:
                 continue  # judged below the board: the replayed board keeps its entry
+            if board_mode == "best":
+                if replayed_status == "Pass" and (st != "Pass" or sc < replayed_score):
+                    continue
+                if st == "Pass" and sc > 0:
+                    replayed_best = (csha, sc, ts)
             replayed_status = st
             replayed_score = sc if st == "Pass" else 0.0
 
         # Determine live vs replayed board score
+        active_from_replay = None
         if override_board_score is not None:
             current_score = float(override_board_score)
             board_status = override_board_status or ("Pass" if current_score > 0 else "no-submission")
         elif as_of is not None:
             current_score = replayed_score
             board_status = replayed_status
+            active_from_replay = replayed_best
         else:
             snap_row = self.snapshot.get(title) or {}
             board_status = str(snap_row.get("status") or "board-unknown")
@@ -1076,9 +1088,14 @@ class ScoreEstimator:
             if raw_sc is None and board_status != "unranked":
                 board_status = "board-unknown"
             current_score = float(raw_sc) if isinstance(raw_sc, (int, float)) and board_status == "Pass" else 0.0
+            if (board_mode == "best" and current_score == 0.0 and replayed_score > 0.0
+                    and not getattr(self, "_board_scope", None) and "listed" not in snap_row):
+                current_score = replayed_score
+                board_status = "Pass"
+                active_from_replay = replayed_best
 
         # Match active board submission and compute observed decay factor gamma_p
-        active_sha, active_judged_sc, active_ts = self._match_active_submission(
+        active_sha, active_judged_sc, active_ts = active_from_replay or self._match_active_submission(
             title, rows, as_of=as_of, current_score=current_score
         )
         if current_score > 0.0 and active_judged_sc is not None and active_judged_sc > 0.0:
@@ -1149,7 +1166,8 @@ class ScoreEstimator:
 
         # Decompose public vs hidden score
         pub_tbest = self.public_tbest.get(title, [4.0] * 5)
-        snap_times = (self.snapshot.get(title) or {}).get("public_times_us") if as_of is None else None
+        snap_times = ((self.snapshot.get(title) or {}).get("public_times_us")
+                      if as_of is None and active_from_replay is None else None)
         public_r_list: list[float] = []
         if current_score > 0 and isinstance(snap_times, list) and len(snap_times) == 5:
             for b_us, t_us in zip(pub_tbest, snap_times):

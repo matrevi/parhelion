@@ -4,10 +4,14 @@ from __future__ import annotations
 import contextlib
 import json
 import sqlite3
+import subprocess
+import sys
+import tempfile
+import time
 from pathlib import Path
 
-from ..agents.bus_store import agent_bus_db_path
 from ..drivers.base import resolve_workspace_state_dir
+from .crystals import memory_root
 from .schema import ThoughtCrystal, utc_iso
 
 _SCHEMA = """
@@ -38,9 +42,14 @@ CREATE INDEX IF NOT EXISTS idx_whisper_delivered ON whisper_deliveries (delivere
 """
 
 
+def graph_db_path(ws: Path | str) -> Path:
+    return memory_root(ws) / "graph.db"
+
+
 @contextlib.contextmanager
 def _writer(ws):
-    path = agent_bus_db_path(Path(ws))
+    path = graph_db_path(ws)
+    path.parent.mkdir(parents=True, exist_ok=True)
     with contextlib.closing(sqlite3.connect(path, timeout=5.0)) as db:
         db.execute("PRAGMA busy_timeout=5000")
         db.execute("PRAGMA synchronous=NORMAL")
@@ -53,28 +62,76 @@ def _writer(ws):
             yield db
 
 
+def _file_stamp(path: Path) -> tuple[int, int, int] | None:
+    try:
+        stat = path.stat()
+    except FileNotFoundError:
+        return None
+    return stat.st_ino, stat.st_size, stat.st_ctime_ns
+
+
+def _wal_in_use(shm: Path) -> bool:
+    # SQLite holds a POSIX lock on the WAL index while it is in use. Probe from
+    # a child: closing a raw descriptor here could drop our own SQLite locks.
+    probe = """import os, sys
+try:
+    with open(sys.argv[1], 'rb') as shm:
+        os.lockf(shm.fileno(), os.F_TEST, 0)
+except BlockingIOError:
+    sys.exit(75)
+except FileNotFoundError:
+    pass
+"""
+    return subprocess.run([sys.executable, "-I", "-S", "-B", "-c", probe, shm]).returncode == 75
+
+
+@contextlib.contextmanager
+def _read_path(path: Path):
+    wal = path.with_name(path.name + "-wal")
+    shm = path.with_name(path.name + "-shm")
+    journal = path.with_name(path.name + "-journal")
+    # Opening an idle WAL database with mode=ro creates sidecars or rewrites
+    # an abandoned WAL index. Let SQLite build that index on a private copy.
+    # An active WAL stays on SQLite's ordinary locked, read-only path.
+    deadline = time.monotonic() + 5
+    while not journal.exists() and not (shm.is_file() and _wal_in_use(shm)):
+        with tempfile.TemporaryDirectory() as temp:
+            copy = ["cp", "-c"] if sys.platform == "darwin" else ["cp"]
+            before = (_file_stamp(path), _file_stamp(wal))
+            sources = [path, wal] if before[1] else [path]
+            copied = subprocess.run([*copy, *sources, temp], capture_output=True)
+            if copied.returncode and sys.platform == "darwin":
+                copied = subprocess.run(["cp", *sources, temp], capture_output=True)
+            if before == (_file_stamp(path), _file_stamp(wal)) and not journal.exists():
+                if copied.returncode:
+                    raise OSError(copied.stderr.decode(errors="replace").strip())
+                yield Path(temp) / path.name
+                return
+        if time.monotonic() >= deadline:
+            raise sqlite3.OperationalError("database changed while taking a read-only snapshot")
+    yield path
+
+
+@contextlib.contextmanager
+def _read_only(path: Path):
+    with _read_path(path) as source:
+        uri = f"{source.as_uri()}?mode=ro"
+        with contextlib.closing(sqlite3.connect(uri, uri=True, timeout=5.0)) as db:
+            db.execute("PRAGMA busy_timeout=5000")
+            db.row_factory = sqlite3.Row
+            yield db
+
+
 @contextlib.contextmanager
 def reader(ws):
-    """Open the existing bus without creating a state directory or migrating its contents."""
-    path = resolve_workspace_state_dir(ws) / "agent_bus.db"
+    """Prefer the graph projection and fall back to a legacy bus before migration."""
+    path = graph_db_path(ws)
+    if not path.is_file():
+        path = resolve_workspace_state_dir(ws) / "agent_bus.db"
     if not path.is_file():
         yield None
         return
-    # SQLite's normal read-only WAL connection can create empty WAL/SHM files. A
-    # checkpointed database needs no sidecars. Use WAL-aware reads while a writer has them open.
-    has_wal = path.with_name(path.name + "-wal").is_file()
-    uri = f"{path.as_uri()}?mode=ro" if has_wal else f"{path.as_uri()}?mode=ro&immutable=1"
-    try:
-        db = sqlite3.connect(uri, uri=True, timeout=5.0)
-    except sqlite3.OperationalError:
-        if path.is_file():
-            raise
-        yield None
-        return
-    with contextlib.closing(db):
-        if has_wal:
-            db.execute("PRAGMA busy_timeout=5000")
-        db.row_factory = sqlite3.Row
+    with _read_only(path) as db:
         yield db
 
 
@@ -145,14 +202,22 @@ def mirror_crystals(ws: Path | str, crystals: list[ThoughtCrystal]) -> None:
 
 
 def migrate(ws: Path | str) -> None:
-    """Backfill Phase 1 JSONL under the same lock used by dual writes."""
-    from .crystals import _read_all_unlocked, crystals_path, locked
+    """Backfill the JSONL projection and import legacy delivery history under its write lock."""
+    from .crystals import _read_all_unlocked, locked
 
-    if not crystals_path(ws).is_file():
-        return
-    with locked(ws) as base:
-        with _writer(ws) as db:
-            _sync(db, _read_all_unlocked(base / "crystals.jsonl"))
+    legacy = resolve_workspace_state_dir(ws) / "agent_bus.db"
+    with locked(ws) as base, _writer(ws) as db:
+        _sync(db, _read_all_unlocked(base / "crystals.jsonl"))
+        if legacy.is_file():
+            with _read_only(legacy) as old:
+                if table_exists(old, "whisper_deliveries"):
+                    columns = ("whisper_id, agent_id, problem, worker_model, stuck_class, crystal_ids_json, "
+                               "source_models_json, exec_shifts_json, tokens_est, delivered_at, outcome, "
+                               "speedup, attributed_at")
+                    db.executemany(
+                        f"INSERT OR IGNORE INTO whisper_deliveries ({columns}) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                        old.execute(f"SELECT {columns} FROM whisper_deliveries"),
+                    )
 
 
 def safety_neighbors(ws: Path | str, crystal_id: str) -> set[str]:

@@ -317,6 +317,7 @@ class UtilityStats:
     cold_pool: bool = False
     promoted_kb_id: str = ""
     last_decayed_at: str = ""
+    win_records: list[dict[str, Any]] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -325,6 +326,7 @@ class UtilityStats:
             "objective_wins": int(self.objective_wins),
             "refutations": int(self.refutations),
             "win_problems": list(self.win_problems),
+            "win_records": [dict(record) for record in self.win_records],
             "last_reinforced_at": self.last_reinforced_at,
             "cold_pool": bool(self.cold_pool),
             "promoted_kb_id": self.promoted_kb_id,
@@ -343,6 +345,7 @@ class UtilityStats:
             objective_wins=max(0, int(data.get("objective_wins") or 0)),
             refutations=max(0, int(data.get("refutations") or 0)),
             win_problems=list(_dedup_strs(data.get("win_problems"))),
+            win_records=[dict(r) for r in data.get("win_records") or [] if isinstance(r, dict)],
             last_reinforced_at=str(data.get("last_reinforced_at") or "").strip(),
             cold_pool=bool(data.get("cold_pool", False)),
             promoted_kb_id=str(data.get("promoted_kb_id") or "").strip(),

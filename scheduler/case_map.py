@@ -8,7 +8,9 @@ the same roster. ``build`` decides per problem and writes ``results/<title>/.cas
   untimed judge cases line up with empty local cases, e.g. K=0).
 - ``assignment``: otherwise, per submission with full official times, the order-preserving
   match of log times under one common offset; ``confident`` needs two submissions that agree.
-- ``unmapped``: neither holds; consumers fall back to their previous behaviour.
+- ``assignment_consensus``: complete assignments differ, but individual pairs recur across
+  submissions. Each local case and judge case can occur in only one selected pair.
+- ``unmapped``: there are too few supported pairs.
 
 A paired case can still be a different workload: the template's parameters are not always
 the judge's data (FFT local 05 is 8x256^3 and runs seconds; the judge's 5th case takes
@@ -149,6 +151,24 @@ def _assign(local: dict[str, float], judge: dict[str, float]) -> list[tuple[str,
     return sorted((y, x) for x, y in out) if swap else sorted(out)
 
 
+def _consensus_pairs(assignments: list[tuple[tuple[str, str], ...]], local_ids: list[str],
+                     judge_keys: list[str]) -> list[tuple[str, str]]:
+    pair_votes = Counter(pair for assignment in assignments for pair in assignment)
+    min_votes = max(2, math.ceil(len(assignments) * 0.45))
+    local_index = {cid: i for i, cid in enumerate(local_ids)}
+    judge_index = {key: i for i, key in enumerate(judge_keys)}
+    candidates = [pair for pair, votes in pair_votes.items()
+                  if votes >= min_votes and pair[0] in local_index and pair[1] in judge_index]
+    candidates.sort(key=lambda p: (-pair_votes[p], local_index[p[0]], judge_index[p[1]]))
+    matched = {}
+    used_judge = set()
+    for cid, key in candidates:
+        if cid not in matched and key not in used_judge:
+            matched[cid] = key
+            used_judge.add(key)
+    return list(matched.items()) if len(matched) >= min(4, len(local_ids)) else []
+
+
 def kernel_us(local_us: float, offset_us: float) -> float:
     """Local reading minus the launch overhead, never below 10% of the reading."""
     return max(local_us - offset_us, 0.1 * local_us)
@@ -221,11 +241,17 @@ def build(workspace: pathlib.Path, title: str, as_of: datetime.datetime | None =
         matched = list(zip(local_ids, order["keys"]))
     else:
         full = [o for o in obs if len(o["times"]) == len(judge_cases._timed(order)) and minima.get(o["sha"])]
-        votes = Counter(tuple(_assign(minima[o["sha"]], o["times"])) for o in full)
+        assignments = [tuple(_assign(minima[o["sha"]], o["times"])) for o in full]
+        votes = Counter(assignments)
         best, agree = votes.most_common(1)[0] if votes else ((), 0)
         doc["assignment_votes"] = [{"pairs": len(p), "submissions": n} for p, n in votes.most_common(3)]
         matched = list(best) if agree >= 2 else []
         doc["method"] = "assignment" if matched else "unmapped"
+        if len(order["keys"]) != len(local_ids) and agree < 2 and len(full) >= 2:
+            matched = _consensus_pairs(assignments, local_ids, order["keys"])
+            if matched:
+                doc.update(method="assignment_consensus", consensus_pairs=len(matched),
+                           confidence="confident" if len(matched) >= max(4, len(local_ids) // 2) else "medium")
     by_pair = {(local_id, key): [(o["sha"], minima[o["sha"]][local_id], o["times"][key]) for o in obs
                                  if local_id in (minima.get(o["sha"]) or {}) and key in o["times"]]
                for local_id, key in matched}
@@ -261,7 +287,7 @@ def current(workspace: pathlib.Path, title: str, *, rebuild: bool = False, write
 
 
 def usable(doc: dict[str, Any] | None) -> bool:
-    return bool(doc) and doc.get("method") in ("roster", "assignment") and bool(doc.get("pairs"))
+    return bool(doc) and doc.get("method") in ("roster", "assignment", "assignment_consensus") and bool(doc.get("pairs"))
 
 
 def mapped_pairs(doc: dict[str, Any] | None) -> dict[str, str]:

@@ -131,6 +131,8 @@ def case_value(case: dict[str, Any], source: str, stat: str = "min") -> float | 
     """A case's warm minimum (or median) in one timing source; None when that source has none."""
     if stat == "median":
         raw_samples = case.get(f"{source}_us")
+        if not raw_samples and source == "event" and (case.get("timing_source") or "event") == "event":
+            raw_samples = case.get("device_us")  # warm event samples in older reports
         if raw_samples:
             val = robust_median(raw_samples)
             if val is not None:
@@ -162,9 +164,12 @@ def doc_value(doc: dict[str, Any], case: dict[str, Any], source: str) -> float |
 
 
 def best_minima(docs: Iterable[dict[str, Any]], source: str, *, official_only: bool = True,
-                passed_only: bool = False) -> dict[str, float]:
-    """Best warm minimum per case over ``docs`` in one source."""
-    out: dict[str, float] = {}
+                passed_only: bool = False, stat: str = "min", across_runs: str = "min") -> dict[str, float]:
+    """Aggregate one warm reading per run and case, using a single timer."""
+    if stat not in ("min", "median") or across_runs not in ("min", "median"):
+        raise ValueError("stat and across_runs must be min or median")
+    minima: dict[str, float] = {}
+    readings: dict[str, list[float]] = {}
     for doc in docs:
         if source == "profiler" and not profiler_trusted(doc):
             continue
@@ -173,15 +178,24 @@ def best_minima(docs: Iterable[dict[str, Any]], source: str, *, official_only: b
                 continue
             if passed_only and case.get("status") not in ("PASS", None):
                 continue
-            value = case_value(case, source)
-            if value is not None and case.get("id"):
-                out[case["id"]] = min(out.get(case["id"], value), value)
-    return out
+            value = case_value(case, source, stat)
+            if value is None and stat == "median":
+                value = case_value(case, source)  # minimum-only historical reports
+            key = case.get("id")
+            if value is None or not key:
+                continue
+            if across_runs == "median":
+                readings.setdefault(key, []).append(value)
+            else:
+                minima[key] = min(minima.get(key, value), value)
+    if across_runs == "median":
+        return {key: float(statistics.median(values)) for key, values in readings.items()}
+    return minima
 
 
 def minima_by_regime(docs: Iterable[dict[str, Any]], *, official_only: bool = True,
-                     passed_only: bool = False) -> dict[str, dict[str, float]]:
-    """Best warm minima separated by instrumentation regime.
+                     passed_only: bool = False, event_robust: bool = False) -> dict[str, dict[str, float]]:
+    """Warm readings separated by regime, optionally taking event medians within and across runs.
 
     Separates ``event_clean`` (unprofiled ``event_warm`` runs) from ``event_profiled`` (``event_us``
     recorded under ``msprof``) so a comparison never divides unprofiled ~4 us events by
@@ -190,10 +204,13 @@ def minima_by_regime(docs: Iterable[dict[str, Any]], *, official_only: bool = Tr
     docs_list = list(docs)
     clean_docs = [d for d in docs_list if not is_profiled_run(d)]
     prof_docs = [d for d in docs_list if is_profiled_run(d)]
+    event_stat = "median" if event_robust else "min"
     return {
         "profiler": best_minima(prof_docs, "profiler", official_only=official_only, passed_only=passed_only),
-        "event_clean": best_minima(clean_docs, "event", official_only=official_only, passed_only=passed_only),
-        "event_profiled": best_minima(prof_docs, "event", official_only=official_only, passed_only=passed_only),
+        "event_clean": best_minima(clean_docs, "event", official_only=official_only, passed_only=passed_only,
+                                   stat=event_stat, across_runs=event_stat),
+        "event_profiled": best_minima(prof_docs, "event", official_only=official_only, passed_only=passed_only,
+                                      stat=event_stat, across_runs=event_stat),
     }
 
 

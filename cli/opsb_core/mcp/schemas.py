@@ -74,7 +74,7 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
                 "limit": {"type": "integer", "minimum": 1, "maximum": 50},
                 "offset": {"type": "integer", "minimum": 0},
                 "cursor": {"type": "string"},
-                "metric": {"type": "string", "enum": ["size", "compile", "cold", "pmu"]},
+                "metric": {"type": "string", "enum": ["size", "compile", "cold", "pmu", "roi"]},
             },
             "required": ["view"],
         },

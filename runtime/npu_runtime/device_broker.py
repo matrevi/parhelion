@@ -23,7 +23,7 @@ from collections import deque
 from pathlib import Path
 
 IDLE_EXIT_SEC = 1800
-STARVATION_SEC = 1800
+STARVATION_SEC = float(os.environ.get("OPSB_STARVATION_SEC") or 90)
 LONG_RUN_SEC = float(os.environ.get("OPSB_LONG_RUN_SEC") or 2.0)
 LONG_RUN_REPEATS = 2
 START_WAIT_SEC = 5.0

@@ -41,20 +41,23 @@ def calibration_evidence(ws, row):
     return json.dumps(data, ensure_ascii=False, separators=(",", ":")), artifacts
 
 
+def receipt_stamp(row):
+    return _cfg.parse_iso(row.get("submitted_at") or row.get("finished_at"))
+
+
 def _ordered_receipts(rows):
     """Terminal receipts (one per submission) oldest first, as ``(stamp, row)``."""
     import sys
     if str(_cfg.SUPERVISOR_ROOT) not in sys.path:
         sys.path.insert(0, str(_cfg.SUPERVISOR_ROOT))
-    from ..services.judge_score_fetch import TERMINAL_JUDGE_STATUSES
+    from scheduler import receipts as _receipts
 
-    receipts = {}
-    for row in rows:
-        sid = row.get("submission_id")
-        stamp = _cfg.parse_iso(row.get("submitted_at") or row.get("finished_at"))
-        if sid and stamp and row.get("status") in TERMINAL_JUDGE_STATUSES:
-            receipts[sid] = (stamp, row)
-    return sorted(receipts.values(), key=lambda item: (item[0], str(item[1]["submission_id"])))
+    ordered = []
+    for row in _receipts.canonical(list(rows)):
+        stamp = receipt_stamp(row)
+        if stamp and _receipts.judged(row):
+            ordered.append((stamp, row))
+    return sorted(ordered, key=lambda item: (item[0], str(item[1]["submission_id"])))
 
 
 def epoch_gains(rows, gamma):
@@ -90,16 +93,15 @@ def judge_feedback(rows, threshold, gamma):
     last_rotation = 0
     for stamp, row in ordered:
         score = _receipts.official_score(row)
-        if score is None:  # a Pass whose score no source has yet
-            yield row, []
-            continue
+
         def peak(history):
             return max((ScoreEstimator.discount_draw_to_contemporary(s, ts, gamma, stamp) for ts, s in history),
                        default=0.0)
         prior = peak(previous)
-        previous.append((stamp, score))
+        paid_val = score if score is not None else 0.0
+        previous.append((stamp, paid_val))
         events = []
-        if row["status"] == "Pass" and score * gamma - prior > threshold:
+        if score is not None and row["status"] == "Pass" and score * gamma - prior > threshold:
             events.append(("breakthrough", "Review the measured gain and delegate a reusable KB entry with evidence."))
         if len(previous) - last_rotation >= 6 and peak(previous[-6:]) - peak(previous[:-6]) <= threshold:
             # 4.3 P26 item 6: the strategic message carries the call the orchestrator would otherwise have

@@ -145,7 +145,7 @@ def predict(workspace: pathlib.Path, title: str, cand_sha: str, base_shas: list[
         blocked = plausibility.unconfirmed(docs)
         kept = [{**d, "cases": [c for c in d.get("cases") or [] if plausibility.gate_minimum(d, c, blocked)]}
                 for d in docs]
-        return timing.minima_by_regime(kept, official_only=True, passed_only=True), len(docs)
+        return timing.minima_by_regime(kept, official_only=True, passed_only=True, event_robust=True), len(docs)
 
     cand_by, cand_runs = minima(cand_sha)
     obs = judge_cases.observations(workspace, title, rows, order, as_of)

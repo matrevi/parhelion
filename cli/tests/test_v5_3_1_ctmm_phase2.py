@@ -6,6 +6,7 @@ import http.client
 import json
 import math
 import sqlite3
+import subprocess
 import sys
 import threading
 from concurrent.futures import ThreadPoolExecutor
@@ -24,7 +25,7 @@ from opsb_core.agents.bus_store import AgentBusStore
 from opsb_core.cli_app import main
 from opsb_core.daemon import hot_reload, server
 from opsb_core.guidance import cards, monitor, settings as guide_settings
-from opsb_core.ledger import auto, handoff
+from opsb_core.ledger import auto, gitref, handoff, store
 from opsb_core.memory import api, async_distiller as distill, bandit, crystals, graph_store, stigmergy, whisper
 from opsb_core.memory.schema import (
     BottleneckSignature, CrystalEvidence, CrystalOrigin, CrystalTemporal, ThoughtCrystal, estimate_tokens,
@@ -93,6 +94,22 @@ def test_queue_retries_failed_storage_and_recovers_unacknowledged_crystal(ws, mo
     assert retry["processed"] == 1
     assert retry["results"][0]["reason"] == "crystal already persisted"
     assert len(crystals.load_crystals(ws)) == 1
+
+
+def test_queue_prunes_old_completions_and_keeps_pending_jobs(ws):
+    event = note("Keep the input tile resident.")
+    distill.enqueue_distill_job(ws, event, event_type="note", event_key="ready")
+    path = crystals.memory_root(ws) / "distill_queue.db"
+    with closing(sqlite3.connect(path)) as db, db:
+        db.executemany("INSERT INTO distill_jobs(event_key, completed_at) VALUES (?, ?)",
+                       ((f"old-{i}", "2026-01-01") for i in range(2001)))
+    distill.enqueue_distill_job(ws, event, event_type="note", event_key="pending")
+    assert distill.drain_distill_queue(ws, max_jobs=1, now=NOW)["processed"] == 1
+    with closing(sqlite3.connect(path)) as db:
+        assert db.execute("SELECT count(*) FROM distill_jobs WHERE completed_at IS NOT NULL").fetchone() == (2000,)
+        assert db.execute("SELECT event_key FROM distill_jobs WHERE completed_at IS NULL").fetchall() == [("pending",)]
+        assert db.execute("SELECT event_key FROM distill_jobs WHERE event_key IN ('old-0', 'old-1')").fetchall() == []
+    assert distill.enqueue_distill_job(ws, event, event_type="note", event_key="ready")["duplicate"]
 
 
 def test_queue_tail_and_total_prompt_caps_and_llm_error_fallback(ws, tmp_path, monkeypatch):
@@ -176,6 +193,12 @@ def test_default_model_is_opt_in_and_uses_knowledge_target(monkeypatch):
     assert distill.build_default_llm_adapter(cfg)("prompt", {}) == "output"
 
 
+@pytest.mark.parametrize("endpoint", ["file:///etc/passwd", "http:///chat", "https://["])
+def test_model_adapter_rejects_invalid_endpoint(endpoint):
+    cfg = {"collective_memory": {"llm_distill_enabled": True, "llm_distill_endpoint": endpoint}}
+    assert distill.build_default_llm_adapter(cfg) is None
+
+
 @pytest.mark.parametrize(("status", "score", "gain", "local_pass", "trigger", "kind"), [
     ("Pass", 55.0, 1.5, False, "speedup_jump", "analog_template"),
     ("Pass", 55.0, 1.49, False, None, None),
@@ -187,10 +210,23 @@ def test_default_model_is_opt_in_and_uses_knowledge_target(monkeypatch):
 ])
 def test_receipt_hook_uses_board_gain_and_local_escape(ws, monkeypatch, status, score, gain, local_pass, trigger, kind):
     row = {"submission_id": "s1", "title": "Op", "sha": SHA, "status": status, "score": score}
+    mechanism = {
+        "Pass": "Reuse one input tile across vector iterations.",
+        "Runtime Error": "Align the final tile before the DMA transfer.",
+        "Wrong Answer": "The fp16 accumulator overflowed at case 19.",
+        "Time Limit Exceeded": "The tail group stalled at the cross-core barrier.",
+    }[status]
+    if status == "Pass":
+        store.Ledger(ws, "Op", "seat").append("insight", {"sha": SHA[:7], "claim": mechanism}, source="worker")
+    elif status == "Runtime Error":
+        monkeypatch.setattr(gitref, "problem_repo", lambda w, p: ws / p)
+        monkeypatch.setattr(gitref, "subject", lambda repo, sha: mechanism if (repo, sha) == (ws / "Op", SHA) else "")
+    else:
+        row["judge_message" if status == "Wrong Answer" else "error_summary"] = mechanism
     if score is None:
         row["timing_score"] = {"score": 54.5}
     out = ws / "results" / "submit-queue-outcome.jsonl"
-    out.parent.mkdir()
+    out.parent.mkdir(exist_ok=True)
     out.write_text(json.dumps(row) + "\n")
     monkeypatch.setattr(auto, "on_judge_noise", lambda *args: [])
     monkeypatch.setattr(queue_service, "check_commit_safety_gate", lambda *args: local_pass)
@@ -204,6 +240,28 @@ def test_receipt_hook_uses_board_gain_and_local_escape(ws, monkeypatch, status, 
         assert len(results) == 1 and results[0]["trigger"] == trigger
         assert results[0]["crystal"]["kind"] == kind
         assert results[0]["crystal"]["evidence"]["tier"] == "online_receipt"
+        assert results[0]["crystal"]["thought_template"] == mechanism
+        assert f"{status} score=" in results[0]["crystal"]["evidence"]["metric"]
+
+
+def test_bare_receipts_are_noops_without_a_mechanism(ws, monkeypatch):
+    ledger = store.Ledger(ws, "Op", "seat")
+    ledger.append("insight", {"sha": SHA, "claim": "receipt Pass score=50 gain=2"}, source="worker")
+    ledger.append("insight", {"sha": "f" * 40, "claim": "Pad the tail DMA."}, source="worker")
+    monkeypatch.setattr(gitref, "problem_repo", lambda *_: ws)
+    monkeypatch.setattr(gitref, "subject", lambda *_: "Merge branch 'worker'")
+    event = {"status": "Pass", "beat_board": True, "official_score": 50, "sha": SHA, "submission_id": "s1"}
+    distill.enqueue_receipt(ws, "Op", event, "", 2)
+    with closing(sqlite3.connect(crystals.memory_root(ws) / "distill_queue.db")) as db:
+        saved = json.loads(db.execute("SELECT payload FROM distill_jobs").fetchone()[0])["event"]
+        assert saved["claim"] == "" and saved["mechanism_enriched"] is False
+        assert saved["metric"] == "Pass score=50 gain=2"
+    # A queued event from the previous release still carries its metric in the claim.
+    distill.enqueue_distill_job(ws, {**saved, "claim": "Op receipt Pass score=50 gain=2"}, event_type="receipt")
+    result = distill.drain_distill_queue(ws, now=NOW)
+    assert result["processed"] == 2
+    assert all(r["action"] == "NOOP" and r["reason"] == "no mechanism context for receipt" for r in result["results"])
+    assert crystals.load_crystals(ws) == []
 
 
 def test_handoff_persists_then_queues_and_hooks_do_not_wait(ws, monkeypatch):
@@ -265,25 +323,50 @@ def test_housekeeping_tick_dispatches_off_thread_and_throttles_independently(ws,
     assert exited.wait(1)
 
 
+def seed_legacy_delivery(db):
+    legacy_row = ("W-42", "legacy-seat", "Op", "codex", "plateau", '["old"]', '["claude"]',
+                  '["vector_to_cube"]', 91, NOW.isoformat(), "next_best", 1.25, NOW.isoformat())
+    with db:
+        db.execute("""CREATE TABLE whisper_deliveries (
+            whisper_id TEXT PRIMARY KEY, agent_id TEXT, problem TEXT, worker_model TEXT, stuck_class TEXT,
+            crystal_ids_json TEXT, source_models_json TEXT, exec_shifts_json TEXT, tokens_est INTEGER,
+            delivered_at TEXT, outcome TEXT, speedup REAL, attributed_at TEXT
+        )""")
+        db.execute("INSERT INTO whisper_deliveries VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)", legacy_row)
+    return legacy_row
+
+
 def test_graph_migrates_jsonl_into_existing_wal_bus_and_preserves_history(ws):
     bus = AgentBusStore(ws)
+    bus.create_agent({"agent_id": "legacy-seat", "driver": "codex"})
+    agents = bus.list_agents()
+    with closing(sqlite3.connect(bus.db_path)) as db:
+        legacy_row = seed_legacy_delivery(db)
+    legacy_before = {p: p.stat().st_mtime_ns for p in bus.db_path.parent.glob("agent_bus.db*")}
     old, other = crystal("old"), crystal("other")
     old.links = ["other"]
     path = crystals.crystals_path(ws)
     path.parent.mkdir()
     path.write_text("\n".join(json.dumps(c.to_dict()) for c in (old, other)) + "\n")
     assert api.build_memory_overview(ws)["summary"]["total_edges"] == 1
+    assert api.build_memory_overview(ws)["recent_whispers"][0]["whisper_id"] == "W-42"
+    assert not graph_store.graph_db_path(ws).exists()
     with graph_store.reader(ws) as db:
         assert not graph_store.table_exists(db, "thought_crystals")
 
     graph_store.migrate(ws)
     graph_store.migrate(ws)
+    assert {p: p.stat().st_mtime_ns for p in bus.db_path.parent.glob("agent_bus.db*")} == legacy_before
+    assert graph_store.graph_db_path(ws) == path.parent / "graph.db"
     with closing(sqlite3.connect(bus.db_path)) as db:
-        assert db.execute("PRAGMA journal_mode").fetchone()[0] == "wal"
+        assert not graph_store.table_exists(db, "thought_crystals")
+        assert db.execute("SELECT * FROM whisper_deliveries").fetchall() == [legacy_row]
     with graph_store.reader(ws) as db:
+        assert db.execute("PRAGMA journal_mode").fetchone()[0] == "wal"
         assert db.execute("SELECT count(*) FROM thought_crystals").fetchone()[0] == 2
         assert db.execute("SELECT count(*) FROM crystal_edges").fetchone()[0] == 1
-        assert graph_store.table_exists(db, "messages")
+        assert [tuple(r) for r in db.execute("SELECT * FROM whisper_deliveries")] == [legacy_row]
+        assert not graph_store.table_exists(db, "messages")
     now = NOW + dt.timedelta(hours=1)
     refuted, derived = crystals.refute_crystal(ws, "old", refuted_by="receipt:r", reason="Wrong result", now=now)
     assert refuted.temporal.status == "refuted"
@@ -296,7 +379,19 @@ def test_graph_migrates_jsonl_into_existing_wal_bus_and_preserves_history(ws):
     assert graph_store.safety_neighbors(ws, "old") == {derived.crystal_id}
     repeated, prior = crystals.refute_crystal(ws, "old", refuted_by="receipt:r", reason="Wrong result")
     assert repeated.utility_stats.refutations == 1 and prior.crystal_id == derived.crystal_id
-    assert bus.list_agents() == []
+    assert bus.list_agents() == agents
+
+
+def test_graph_imports_uncheckpointed_deliveries_without_jsonl(ws):
+    bus = AgentBusStore(ws)
+    with closing(sqlite3.connect(bus.db_path)) as writer:
+        writer.execute("PRAGMA wal_autocheckpoint=0")
+        delivery = seed_legacy_delivery(writer)
+        assert not crystals.crystals_path(ws).exists()
+        assert Path(f"{bus.db_path}-wal").stat().st_size > 0
+        graph_store.migrate(ws)
+        with graph_store.reader(ws) as db:
+            assert [tuple(r) for r in db.execute("SELECT * FROM whisper_deliveries")] == [delivery]
 
 
 def test_graph_mirror_is_best_effort_and_reconciles_on_next_write(ws, monkeypatch):
@@ -480,6 +575,24 @@ def test_memory_cli_read_only_legacy_and_explicit_maintenance(ws, capsys):
     assert {p: p.stat().st_mtime_ns for p in state.rglob("*") if p.is_file()} == before
 
 
+def test_read_only_cli_reads_abandoned_wal_without_rewriting_sidecars(ws, capsys):
+    deliver(ws, "W-1", crystal("old"))
+    path = graph_store.graph_db_path(ws)
+    # Simulate a process loss after a commit, before SQLite can checkpoint on close.
+    subprocess.run([sys.executable, "-c", """
+import os, sqlite3, sys
+db = sqlite3.connect(sys.argv[1])
+db.execute("UPDATE whisper_deliveries SET tokens_est = 117")
+db.commit()
+os._exit(0)
+""", path], check=True)
+    before = {p: p.stat().st_mtime_ns for p in path.parent.iterdir()}
+    assert Path(f"{path}-wal") in before and Path(f"{path}-shm") in before
+    assert main(["memory", "roi", "-w", str(ws), "--json"]) == 0
+    assert json.loads(capsys.readouterr().out)["total_whisper_tokens"] == 117
+    assert {p: p.stat().st_mtime_ns for p in path.parent.iterdir()} == before
+
+
 def test_http_routes_are_admin_authenticated_and_use_runtime_workspace(ws):
     runtime = SimpleNamespace(token="admin", resolve_ws=lambda supplied: Path(supplied) if supplied else ws)
     http_server = server._ThreadingHTTPServer(("127.0.0.1", 0), server._make_handler(runtime, threading.Event()))
@@ -515,10 +628,16 @@ def test_http_routes_are_admin_authenticated_and_use_runtime_workspace(ws):
 
 
 def test_phase2_hot_reload_preserves_hook_queue():
-    assert __version__ == "5.3.1"
-    names = [f"{hot_reload._PACKAGE}.memory.{name}" for name in ("async_distiller", "graph_store", "bandit", "api")]
+    assert __version__ == "5.4.0"
+    reloader = hot_reload.daemon_reloader()
+    name = distill.__name__
     prior = distill._HOOKS
-    result = hot_reload.daemon_reloader().reload(names)
+    refused = reloader.reload([name])
+    assert refused["ok"] is False and name not in reloader.names
+    [rejection] = refused["modules"]
+    assert rejection["module"] == name and rejection["skipped"] and "stateful" in rejection["error"]
+    names = [f"{hot_reload._PACKAGE}.memory.{mod}" for mod in ("graph_store", "bandit", "api")]
+    result = reloader.reload(names)
     assert result["ok"] and [row["module"] for row in result["modules"]] == names
     assert distill._HOOKS is prior
 
@@ -529,7 +648,7 @@ def test_graph_store_handles_concurrent_wal_writer_without_lock_error(ws: Path):
 
     c = crystal("TC-LOCK-1", kind="analog_template", text="Use single-launch FP32 Cube Mmad")
     crystals.consolidate_crystal(ws, c, verify_evidence=False)
-    db_path = graph_store.agent_bus_db_path(ws)
+    db_path = graph_store.graph_db_path(ws)
 
     # Hold a brief exclusive WAL write transaction in another thread (180ms > old 50ms/0ms timeout)
     locked_ev = threading.Event()

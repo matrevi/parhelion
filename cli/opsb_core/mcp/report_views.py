@@ -350,7 +350,8 @@ def _rule_split(rows: list[dict[str, Any]], receipts: Any, board_sid: str) -> di
     return doc
 
 
-def _fit(doc: dict[str, Any], budget: int, optional: tuple[str, ...], rows: str = "") -> dict[str, Any]:
+def _fit(doc: dict[str, Any], budget: int, optional: tuple[str, ...], rows: str = "",
+         min_rows: int = 1) -> dict[str, Any]:
     """Drop the optional parts, then trailing rows, until the reply fits ``budget`` bytes."""
     for key in optional:
         if _bytes(doc) <= budget:
@@ -358,7 +359,7 @@ def _fit(doc: dict[str, Any], budget: int, optional: tuple[str, ...], rows: str 
         if key in doc:
             doc.pop(key)
             doc["truncated"] = True
-    while rows and _bytes(doc) > budget and len(doc.get(rows) or []) > 1:
+    while rows and _bytes(doc) > budget and len(doc.get(rows) or []) > min_rows:
         doc[rows].pop()
         doc["truncated"] = True
     return doc
@@ -446,7 +447,7 @@ def _rules(workspace: Path | str, problem: str | None, args: dict[str, Any], rol
 # ---------------------------------------------------------------- sweep (4.3 P27)
 
 SWEEP_BYTES = 4096
-SWEEP_METRICS = ("size", "compile", "cold", "pmu")
+SWEEP_METRICS = ("size", "compile", "cold", "pmu", "roi")
 SWEEP_COLUMNS: dict[str, str] = {
     "size": "size_bytes", "compile": "compile_sec", "cold": "cold_tax_us", "pmu": "pmu",
 }
@@ -496,6 +497,44 @@ def _sweep_value(card: dict[str, Any], metric: str) -> Any:
     return f"{(card.get('dominant_bottleneck') or pipe).replace('_ratio', '')} {ratios[pipe] * 100:.1f}%"
 
 
+def _roi_sweep(ws: Path, problems: dict[str, dict], journal: list[dict]) -> dict[str, Any]:
+    from scheduler import receipts
+
+    live = _doc(ws / "results" / "scoring-evidence" / "live-board-tbest.json").get("problems") or {}
+    snapshot = _doc(ws / "results" / "score-snapshot.json")
+    judged: dict[str, list[dict]] = {}
+    for receipt in journal:
+        if receipt.get("title") and receipts.judged(receipt):
+            judged.setdefault(receipt["title"], []).append(receipt)
+
+    rows = []
+    for title in problems.keys() | live.keys() | judged.keys():
+        weight = int(problems.get(title, {}).get("difficulty") or 2)
+        board = live.get(title) or {}
+        sid = board.get("board_submission_id") or (snapshot.get(title) or {}).get("submission_id")
+        score = _num(board.get("our_score"))
+        top5 = _num(board.get("frontier_top5"))
+        history = judged.get(title, [])
+        passed = streak = 0
+        for receipt in history:
+            if score is None and sid is not None and str(receipt["submission_id"]) == str(sid):
+                score = receipts.official_score(receipt)
+            if receipts.is_pass(receipt):
+                passed += 1
+                streak = 0
+            else:
+                streak += 1
+        gap = round(weight * max(0.0, top5 - score), 1) if top5 is not None and score is not None else None
+        shots = len(history)
+        rows.append([title, weight, _round(score, 2), _round(top5, 2), gap, shots,
+                     round(100 * passed / shots) if shots else 0, streak])
+
+    rows.sort(key=lambda row: (row[4] if row[4] is not None else -1.0, row[1], row[0]), reverse=True)
+    out = {"view": "sweep", "metric": "roi", "problems": rows,
+           "columns": ["title", "wt", "score", "top5", "gap_top5_w", "shots", "pass_pct", "fail_streak"]}
+    return _fit(out, SWEEP_BYTES, (), rows="problems", min_rows=0)
+
+
 def _sweep(workspace: Path | str, args: dict[str, Any], role: str) -> dict[str, Any]:
     """Cross-problem metric sweep: one row per problem, read from stored runs and cards (4.3 P27).
 
@@ -514,12 +553,13 @@ def _sweep(workspace: Path | str, args: dict[str, Any], role: str) -> dict[str, 
     from scheduler import receipts
 
     ws = Path(workspace)
-    journal = receipts.canonical(receipts.read_rows(receipts.ledger_path(ws)))
+    journal = receipts.load(ws)
     # The manifest names the problems; a workspace without one (an older contest layout) still has
     # receipts, and a problem with a receipt is exactly what a cross-problem sweep is about.
-    titles = {str(p.get("title")) for p in resolve_workspace_meta(ws).get("problems") or [] if p.get("title")}
-    titles |= {str(r.get("title")) for r in journal if r.get("title")}
-    titles = sorted(titles)
+    problems = {str(p["title"]): p for p in resolve_workspace_meta(ws).get("problems") or [] if p.get("title")}
+    if metric == "roi":
+        return _roi_sweep(ws, problems, journal)
+    titles = sorted(problems.keys() | {str(r["title"]) for r in journal if r.get("title")})
     rows: list[list[Any]] = []
     for title in titles:
         sid = _board_sid(ws, title)

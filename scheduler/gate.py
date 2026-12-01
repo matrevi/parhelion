@@ -95,7 +95,7 @@ MIN_SUBMIT_GAP_SEC = 190
 
 #: S1 refusals an opening probe may never bypass: locks and identity, not missing measurement.
 OPENING_HARD_CODES = frozenset({
-    "ESCAPE_LOCK_ACTIVE", "TLE_SHA_REPEAT", "UNRESOLVED_SHA",
+    "ESCAPE_LOCK_ACTIVE", "ESCAPE_ENV_MISMATCH", "TLE_SHA_REPEAT", "UNRESOLVED_SHA",
     "GIT_TREE_MISMATCH", "CORRUPT_RESULT_JSON", "JUDGE_COMPILE_FAILED",
 })
 
@@ -104,6 +104,7 @@ OPENING_HARD_CODES = frozenset({
 # table fills the rest by stage code, with the reason string as the last resort.
 STAGE_NEXT_STEPS: dict[str, str] = {
     # S1 SAFETY
+    "ESCAPE_ENV_MISMATCH": "verify local and judge environment parity, then use verify-escape or a reviewed trial",
     "CORRUPT_RESULT_JSON": "re-run parhelion_test level=final for this SHA so result.json parses",
     "UNRESOLVED_SHA": "commit the change and hand over the full `git rev-parse HEAD` SHA",
     "SHA_MISMATCH": "hand over the SHA whose tree the validation really ran on",
@@ -232,6 +233,8 @@ class GateConfig:
     escape_unreproduced_releases: bool = True
     # Formal final runs that must pass every variant before the failure counts as unreproduced.
     unrepro_runs: int = 2
+    # Suspend auto-release at this many unresolved online failures. Zero disables the cap.
+    max_unrepro_streak: int = 2
     # S1 mechanical health: compile seconds, template instantiations, kernel object bytes, cold ratio.
     health_checks: bool = True
     # An approved candidate with health warnings ranks at this factor (hint only, never a hold).
@@ -249,6 +252,8 @@ class GateConfig:
     # and the priority it feeds, never a hold reason.
     jitter_sigma_from_judge_noise: bool = True
     ranking_v2: bool = False
+    # Weight approved queue entries by the remaining score gap to the top five.
+    headroom_roi_weighting: bool = True
 
     def to_dict(self) -> dict[str, Any]:
         return dataclasses.asdict(self)
@@ -301,6 +306,7 @@ GATE_SWITCHES: dict[str, type] = {
     # 4.3 P24
     "escape_unreproduced_releases": bool,
     "unrepro_runs": int,
+    "max_unrepro_streak": int,
     "health_checks": bool,
     "health_penalty": float,
     "health_time_risk_holds": bool,
@@ -309,6 +315,7 @@ GATE_SWITCHES: dict[str, type] = {
     # 4.3 P29
     "jitter_sigma_from_judge_noise": bool,
     "ranking_v2": bool,
+    "headroom_roi_weighting": bool,
 }
 
 #: Clamp per switch; a float not listed here keeps the 4.2.1 ``[0, 1]`` clamp (a probability).
@@ -710,8 +717,7 @@ class SubmissionGate:
         """4.3 P24: the escape lock's S1 decision — hold, release, refuse the bad SHA, or pass a fix.
 
         The reproducer state decides (``scheduler.wa_repro``): ``fixed`` clears the lock when the
-        caller accepts it (the reference-scheme branch always did), ``unreproduced`` releases every
-        other SHA and keeps the bad SHA out unchanged, and everything else holds as 4.2.1 did.
+        caller accepts it. An unreproduced failure can release another SHA below the streak cap.
         """
         from . import wa_repro
 
@@ -720,7 +726,9 @@ class SubmissionGate:
                                 unrepro_runs=int(self.config.unrepro_runs))
         esc = wa_repro.escalation(repro, sha, release=bool(self.config.escape_unreproduced_releases),
                                   fix_releases=fix_releases,
-                                  online_status=str(state.get("escape_status") or ""))
+                                  online_status=str(state.get("escape_status") or ""),
+                                  consecutive_escapes=int(state.get("consecutive_escapes") or 1),
+                                  max_unrepro_streak=int(self.config.max_unrepro_streak))
         metrics = dict(esc["metrics"])
         if esc["action"] == "pass":
             metrics.update(run_id=repro.get("fixed_run"), reproduced_run=repro.get("reproduced_run"))
@@ -1936,6 +1944,12 @@ class SubmissionGate:
             priority_score = round(priority_score * 0.5, 2)
         if approved and health_warnings:
             priority_score = round(priority_score * float(self.config.health_penalty), 2)
+        if approved and self.config.headroom_roi_weighting and not is_critical_restore:
+            top5 = float(getattr(ledger, "frontier_top5", 0.0) or 0.0)
+            if top5 > 0.0:
+                top5_gap = max(0.0, top5 - float(ledger.current_score))
+                roi_mult = round(max(0.65, min(1.60, 0.70 + (top5_gap / 35.0) * 0.55)), 4)
+                priority_score = round(priority_score * roi_mult, 2)
         if approved and intent_decision is not None and intent_decision.intent == "restore":
             # 4.3 P25: inside the closing window a restore candidate moves up the same queue it
             # already passed; the factor touches the order only, never a stage or a threshold.

@@ -182,15 +182,11 @@ def rank(row: dict[str, Any]) -> tuple[int, int, int, int, int]:
 
 
 def placed(rows: list[dict[str, Any]], best_idx: dict[str, int]) -> list[dict[str, Any]]:
-    """Keep each submission's chosen row; a backfill row takes the place of the row it rebuilt.
-
-    Backfill rows are appended at the end of the journal, but replays read the journal in file
-    order (the last judged row of a problem is its replayed board), so they must not move.
-    """
+    """Place each submission's chosen row in its first journal slot to preserve replay order."""
     first: dict[str, int] = {}
     for idx, row in enumerate(rows):
         first.setdefault(str(row.get("submission_id") or "").strip(), idx)
-    at = {(first[sid] if rows[idx].get("source") == BACKFILL_SOURCE else idx): idx for sid, idx in best_idx.items()}
+    at = {first[sid]: idx for sid, idx in best_idx.items()}
     out = []
     for idx, row in enumerate(rows):
         if not str(row.get("submission_id") or "").strip():

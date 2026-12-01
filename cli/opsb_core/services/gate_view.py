@@ -66,7 +66,7 @@ def lamps(verdict: dict[str, Any] | None) -> dict[str, Any]:
 
 
 def safety_badge(code: str) -> str:
-    if code in ("ESCAPE_LOCK_ACTIVE", "ESCAPE_SHA_REPEAT"):
+    if code in ("ESCAPE_LOCK_ACTIVE", "ESCAPE_SHA_REPEAT", "ESCAPE_ENV_MISMATCH"):
         return "ESCAPE LOCK"
     if code == "JUDGE_TIME_RISK":  # 4.3 P24: held because the judge would likely time out
         return "HOLD: JUDGE TIME"

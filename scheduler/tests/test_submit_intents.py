@@ -118,6 +118,7 @@ class ProbeIntentTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             ws, gate, verdict = _verdict(
                 pathlib.Path(td), intent="probe",
+                config=GateConfig(headroom_roi_weighting=False),  # isolate the intent's base priority
                 receipts=[_pass_row(BASE, 55.0, when="2026-11-20T00:00:00Z")])
             self.assertTrue(verdict.approved)
             self.assertEqual(verdict.status_tag, "PROBE")
@@ -252,6 +253,7 @@ class RestoreIntentTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             _, _, verdict = _verdict(
                 pathlib.Path(td), intent="restore", board=50.0, active_sid="sid-other",
+                config=GateConfig(headroom_roi_weighting=False),
                 receipts=[_pass_row("@cand", 60.0, when="2026-11-20T00:00:00Z"),
                           _pass_row(OTHER, 50.0, when="2026-11-21T00:00:00Z", sid="sid-other")])
             self.assertTrue(verdict.approved)

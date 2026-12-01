@@ -39,7 +39,8 @@ from typing import Any
 GROUP_421: dict[str, Any] = {
     "submit_intents": False, "opening_until_first_score": False,
     "escape_unreproduced_releases": False, "health_checks": False, "calibration_excludes_forced": False,
-    "jitter_sigma_from_judge_noise": False,
+    "jitter_sigma_from_judge_noise": False, "max_unrepro_streak": 0,
+    "headroom_roi_weighting": False,
 }
 #: 4.2.0 behaviour (docs/v4.3/00-PLAN.md §1): the 4.3 switches and every switch 4.2.1 added, flipped back.
 GROUP_420: dict[str, Any] = {

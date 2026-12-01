@@ -45,6 +45,14 @@ _RESOURCE_RE = re.compile(
     re.I,
 )
 _MAX_ERR_RE = re.compile(r"max_abs_err\s*[=:]\s*([0-9]+(?:\.[0-9]+)?(?:e[+-]?\d+)?)", re.I)
+_RECEIPT_SUMMARY = re.compile(
+    r"(?:(?:.+?\s+)?receipt\s+[\w -]+|pass|accepted|runtime error|wrong answer|time limit exceeded|RE|WA|TLE)"
+    r"\s+score\s*=\s*\S+(?:\s+gain\s*=\s*\S+)?", re.I,
+)
+
+
+def _is_hollow_receipt_text(text: str) -> bool:
+    return not text.strip() or _RECEIPT_SUMMARY.fullmatch(text.strip()) is not None
 
 
 def _memory_settings(cfg: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -477,17 +485,29 @@ def distill_event(
     if not s.get("enabled", True) or not s.get("distill_on_events", True):
         return {"ok": True, "action": "SKIPPED", "reason": "collective_memory disabled"}
 
-    ev_type = event_type or str(event.get("event_type") or "")
-    inflection = detect_inflection(ev_type, event, history=history, settings=s)
-    if inflection is None:
-        return {"ok": True, "action": "NOOP", "reason": "no inflection detected"}
-
+    ev_type = (event_type or str(event.get("event_type") or "")).strip().lower()
     ctx_slice = slice_context_window(
-        log_lines if log_lines is not None else event.get("log_lines") or "",
+        log_lines or event.get("context_slice") or event.get("log_lines") or "",
         anchor_idx=anchor_idx,
         max_lines=int(s.get("distill_window_lines") or DEFAULT_DISTILL_WINDOW_LINES),
         max_input_tokens=min(DEFAULT_MAX_INPUT_TOKENS, int(s.get("distill_max_input_tokens") or DEFAULT_MAX_INPUT_TOKENS)),
     )
+
+    is_receipt = ev_type in ("receipt", "online_receipt")
+    if is_receipt:
+        claim = str(event.get("claim") or "").strip()
+        why = str(event.get("why") or "").strip()
+        if _is_hollow_receipt_text(why):
+            why = ""
+        if _is_hollow_receipt_text(claim):
+            claim = why or next((line.strip() for line in ctx_slice.splitlines()
+                                 if not _is_hollow_receipt_text(line)), "")
+        event = {**event, "claim": claim, "why": why}
+        if not claim and llm_fn is None:
+            return {"ok": True, "action": "NOOP", "reason": "no mechanism context for receipt"}
+    inflection = detect_inflection(ev_type, event, history=history, settings=s)
+    if inflection is None:
+        return {"ok": True, "action": "NOOP", "reason": "no inflection detected"}
 
     mode = "deterministic"
     refutes_id = str(event.get("refutes_id") or "").strip()
@@ -536,6 +556,8 @@ def distill_event(
             candidate = None  # Fall back cleanly to deterministic extraction
 
     if candidate is None:
+        if is_receipt and not event["claim"]:
+            return {"ok": True, "action": "NOOP", "reason": "no mechanism context for receipt"}
         candidate = deterministic_distill(event, inflection, context_slice=ctx_slice, now=now)
 
     action, stored = consolidate_crystal(
