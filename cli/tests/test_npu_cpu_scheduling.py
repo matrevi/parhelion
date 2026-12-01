@@ -213,6 +213,30 @@ def test_sim_requires_cpu_pool_and_architect_can_submit(committed_tree, monkeypa
     assert call_tool("parhelion_test", {"problem": TITLE, "level": "sim"}, ws, role="architect")["level"] == "sim"
 
 
+@pytest.mark.parametrize(("output", "expect_incompat"), [
+    (b"kernel.asc:10:5: error: a type specifier is required\n__global__ __mix__(0, 1) __schedmode__(1) void k()\n", True),
+    (b"[ERROR][CORE_0] error happened!\nSIGSEGV Signal catched\n[#3] AscendC::LocalTensor<float>::CreateTensor\nWrong Answer: idx.bin, mismatched=160/160\n", True),
+    (b"Wrong Answer: out.bin, mismatched=4/16\nFAILED\n", False),
+])
+def test_sim_incompatibility_hint_and_error_extraction(committed_tree, monkeypatch, output, expect_incompat):
+    ws, repo, sha = committed_tree
+    ConfigRepository.save({"npu_ssh_host": NPU, "cpu_ssh_hosts": [CPU]})
+    original = subprocess.run
+    monkeypatch.setattr(cpu_sim.subprocess, "run",
+                        lambda cmd, **k: SimpleNamespace(returncode=1, stdout=output) if cmd[0] == "ssh" else original(cmd, **k))
+    report = cpu_sim.run(ws, TITLE, repo, sha, cfg={"cpu_ssh_hosts": [CPU]})
+    assert not report["passed"]
+    assert bool(report["digest"].get("hint")) is expect_incompat
+    assert bool(report["summary"].get("incompat")) is expect_incompat
+    if expect_incompat:
+        assert "__CCE_KT_TEST__" in report["digest"]["hint"]
+        line = test_runs.compact_line({"problem": TITLE, "sha": sha, "level": "sim",
+                                       "digest": report["digest"], "error": report["error"]})
+        assert "CPU TmSim does not support" in line
+    else:
+        assert "Wrong Answer" in report["error"]
+
+
 def test_abi_cache_keeps_runtime_failure_and_isolates_toolchains(tmp_path, monkeypatch):
     abi = {CPU: ("aarch64", "2.31", "/toolkit/v1"), NPU: ("aarch64", "2.35", "/toolkit/v2")}
     monkeypatch.setattr(compile_offload, "probe_host_abi", abi.__getitem__)

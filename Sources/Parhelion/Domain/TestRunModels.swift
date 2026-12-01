@@ -66,6 +66,15 @@ struct TestRunDigest: Codable, Equatable {
     struct Summary: Codable, Equatable {
         let total: Int?
         let passed: Int?
+        let status: String?
+        let elapsedSec: Double?
+        let host: String?
+        let incompat: Bool?
+
+        enum CodingKeys: String, CodingKey {
+            case total, passed, status, host, incompat
+            case elapsedSec = "elapsed_sec"
+        }
     }
     struct Failure: Codable, Equatable {
         let id: String

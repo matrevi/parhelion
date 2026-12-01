@@ -51,22 +51,22 @@ struct TestRunRegistryView: View {
                 }
                 Spacer()
                 Text(progress(run)).font(.system(size: 10, design: .monospaced))
-                if run.hasDigest {
+                if canExpand(run) {
                     Button {
                         Task { await toggle(run) }
                     } label: {
                         Image(systemName: expanded.contains(run.id) ? "chevron.up" : "chevron.down")
                     }
                     .buttonStyle(.borderless)
-                    .help(lang.tr("展开 digest", "Show digest"))
+                    .help(lang.tr("展开详情", "Show details"))
                 }
             }
             Text(timings(run)).font(.system(size: 9, design: .monospaced)).foregroundStyle(.secondary)
             if expanded.contains(run.id) {
                 if loading.contains(run.id) {
                     ProgressView().controlSize(.small)
-                } else if let digest = details[run.id]?.digest {
-                    TestRunDigestView(digest: digest, lang: lang)
+                } else if let detail = details[run.id], detail.digest != nil || !(detail.error ?? "").isEmpty {
+                    TestRunDigestView(digest: detail.digest, error: detail.error, lang: lang)
                 }
             }
         }
@@ -74,7 +74,19 @@ struct TestRunRegistryView: View {
         .background(RoundedRectangle(cornerRadius: 6).fill(Color.secondary.opacity(0.06)))
     }
 
+    private func canExpand(_ run: TestRunEntry) -> Bool {
+        run.hasDigest || run.status == "failed" || (run.status == "finished" && run.exitCode != 0)
+    }
+
     private func progress(_ run: TestRunEntry) -> String {
+        if run.level == "sim" {
+            if run.isActive { return "SIM" }
+            return run.exitCode == 0 ? "PASS" : "FAIL"
+        }
+        if run.level == "build" {
+            if run.isActive { return "BUILD" }
+            return run.exitCode == 0 ? "OK" : "FAIL"
+        }
         let done = run.casesDone.map(String.init) ?? "–"
         let total = run.cases.map(String.init) ?? "–"
         return "\(done)/\(total) " + lang.tr("例", "cases")
@@ -121,20 +133,29 @@ struct TestRunRegistryView: View {
 
 /// Verdicts, warm timing with drift, and the speedup against the best official SHA.
 struct TestRunDigestView: View {
-    let digest: TestRunDigest
+    let digest: TestRunDigest?
+    let error: String?
     let lang: AppLanguage
 
     var body: some View {
         VStack(alignment: .leading, spacing: 3) {
-            if let s = digest.summary {
-                Text(lang.tr("通过 ", "passed ") + "\(s.passed ?? 0)/\(s.total ?? 0)")
-                    .font(.system(size: 10, weight: .medium))
+            if let s = digest?.summary {
+                if s.passed != nil || s.total != nil {
+                    Text(lang.tr("通过 ", "passed ") + "\(s.passed ?? 0)/\(s.total ?? 0)")
+                        .font(.system(size: 10, weight: .medium))
+                } else if let status = s.status, !status.isEmpty {
+                    let hostPart = s.host.map { " · \($0)" } ?? ""
+                    let secPart = s.elapsedSec.map { String(format: " · %.1fs", $0) } ?? ""
+                    Text("SIM \(status)\(hostPart)\(secPart)")
+                        .font(.system(size: 10, weight: .medium))
+                        .foregroundStyle(status == "PASS" ? .green : .orange)
+                }
             }
-            ForEach(digest.failures ?? [], id: \.id) { f in
+            ForEach(digest?.failures ?? [], id: \.id) { f in
                 Text("\(f.id) \(f.status) \(f.detail ?? "")").font(.system(size: 9)).foregroundStyle(.orange)
                     .lineLimit(2)
             }
-            if let t = digest.timing {
+            if let t = digest?.timing {
                 Text(lang.tr("计时 ", "timing ") + (t.source ?? "?")
                      + (t.drift.map { String(format: lang.tr(" · 漂移 x%.2f", " · drift x%.2f"), $0) } ?? "")
                      + ((t.noisy ?? false) ? lang.tr(" · 慢档", " · slow mode") : ""))
@@ -145,12 +166,22 @@ struct TestRunDigestView: View {
                         .font(.system(size: 9, design: .monospaced)).foregroundStyle(.secondary)
                 }
             }
-            if let b = digest.baseline, let geo = b.geomeanSpeedup {
+            if let b = digest?.baseline, let geo = b.geomeanSpeedup {
                 Text(String(format: lang.tr("相对 %@ 提速 x%.3f", "vs %@ speedup x%.3f"), b.sha ?? "?", geo))
                     .font(.system(size: 9, weight: .medium))
             }
-            if let hint = digest.hint, !hint.isEmpty {
-                Text(hint).font(.system(size: 9)).foregroundStyle(.secondary).lineLimit(3)
+            if let hint = digest?.hint, !hint.isEmpty {
+                Text(hint)
+                    .font(.system(size: 9, weight: (digest?.summary?.incompat ?? false) ? .medium : .regular))
+                    .foregroundStyle((digest?.summary?.incompat ?? false) ? .orange : .secondary)
+                    .lineLimit(4)
+            }
+            if let err = error?.trimmingCharacters(in: .whitespacesAndNewlines), !err.isEmpty {
+                Text(err)
+                    .font(.system(size: 9, design: .monospaced))
+                    .foregroundStyle(.orange)
+                    .lineLimit(6)
+                    .textSelection(.enabled)
             }
         }
         .padding(.leading, 16)

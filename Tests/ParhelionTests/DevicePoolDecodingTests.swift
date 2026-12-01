@@ -34,4 +34,18 @@ final class DevicePoolDecodingTests: XCTestCase {
         ))
         XCTAssertEqual(try decoder.decode(CANNLabStatusResponse.self, from: currentStatus).cpuPool, ["compute-one"])
     }
+
+    func testSimDigestSummaryDecodesStatusAndIncompatFlag() throws {
+        let raw = Data("""
+        {"summary":{"status":"FAIL","elapsed_sec":14.3,"host":"compute-one","incompat":true},
+         "hint":"CPU TmSim incompatibility"}
+        """.utf8)
+        let digest = try JSONDecoder().decode(TestRunDigest.self, from: raw)
+        XCTAssertNil(digest.summary?.passed)
+        XCTAssertNil(digest.summary?.total)
+        XCTAssertEqual(digest.summary?.status, "FAIL")
+        XCTAssertEqual(digest.summary?.host, "compute-one")
+        XCTAssertEqual(digest.summary?.incompat, true)
+        XCTAssertEqual(digest.hint, "CPU TmSim incompatibility")
+    }
 }

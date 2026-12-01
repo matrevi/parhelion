@@ -547,7 +547,7 @@ def registry_view(ws: Path | str, limit: int = REGISTRY_ROWS) -> list[dict[str, 
             "cases_done": progress.get("cases_done"), "cases": progress.get("selected"),
             "phase": progress.get("phase"), "wait_sec": progress.get("wait_sec"), "hold_sec": progress.get("hold_sec"),
             "e2e_sec": round(created - (finished or 0.0), 1) if created is not None else None,
-            "created_at": rec.get("created_at"), "has_digest": bool(rec.get("digest")),
+            "created_at": rec.get("created_at"), "has_digest": bool(rec.get("digest") or rec.get("error")),
         })
     return rows
 
@@ -743,8 +743,15 @@ def compact_line(record: dict[str, Any]) -> str:
     digest = record.get("digest") if isinstance(record.get("digest"), dict) else {}
     summary = digest.get("summary") if isinstance(digest.get("summary"), dict) else {}
     if record.get("level") == "sim" and summary.get("status"):
-        return (f"{record.get('problem')} {str(record.get('sha') or '')[:7]} sim "
-                f"{summary['status']} · {summary['elapsed_sec']:g}s · {summary['host']}")[:LINE_LIMIT]
+        line = (f"{record.get('problem')} {str(record.get('sha') or '')[:7]} sim "
+                f"{summary['status']} · {summary['elapsed_sec']:g}s · {summary['host']}")
+        if summary.get("status") != "PASS":
+            hint = str(digest.get("hint") or "").strip()
+            err_lines = [ln.strip() for ln in str(record.get("error") or "").splitlines() if ln.strip()]
+            why = hint or (err_lines[0] if err_lines else "")
+            if why:
+                line += f" · {why}"
+        return line[:LINE_LIMIT]
     is_build_only = _is_build_only(record)
     is_deferred = bool(record.get("deferred")) or record.get("exit_code") == 75
     status_label = "deferred" if (is_deferred and record.get("status") != "finished") else record.get("status")

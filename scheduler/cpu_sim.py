@@ -39,10 +39,47 @@ echo 'Timed out waiting for a CPU simulation slot' >&2
 set +e
 exit 124
 """
-_MISMATCH = re.compile(r"\b(?:[1-9]\d*\s+mismatches?\b|mismatch(?:es)?\s*[:=]\s*[1-9]\d*\b|"
-                       r"\[mismatch\]|verification failed\b|verify failed\b|"
+_MISMATCH = re.compile(r"\b(?:[1-9]\d*\s+mismatches?\b|mismatch(?:es|ed)?\s*[:=]\s*[1-9]\d*\b|"
+                       r"\[mismatch\]|verification failed\b|verify failed\b|wrong answer\s*:|"
                        r"\bmismatch(?:ed)?\s+at\b)", re.I)
-_ERROR = re.compile(r"^\s*(?:fatal error:|error:|Traceback|\w+Error:)|:\d+(?::\d+)?: (?:fatal )?error:", re.I)
+_ERROR = re.compile(r"^\s*(?:fatal error:|error:|Traceback|\w+Error:|\[ERROR\]|"
+                    r"SIG(?:SEGV|ABRT|BUS|ILL|FPE)\b|Segmentation fault\b)|"
+                    r":\d+(?::\d+)?: (?:fatal )?error:", re.I)
+_NPU_ONLY_SIM = re.compile(
+    r"__(?:schedmode|mix|aicore)__|"
+    r"GetPhyAddr|static_cast from '[^']*LocalTensor[^']*PrimType \*'|"
+    r"__CCE_KT_TEST__|alignas.*cannot be applied",
+    re.I,
+)
+_TMSIM_UB_CRASH = re.compile(
+    r"SIG(?:SEGV|BUS)\b[\s\S]{0,1200}?"
+    r"(?:LocalTensor|CreateTensor|DataCopyPad|RunKernelFunctionOnCpu|AscendC::)",
+    re.I,
+)
+SIM_INCOMPAT_HINT = (
+    "CPU TmSim does not support NPU-only attrs (__schedmode__/__mix__) or zero-TPipe static UB offsets. "
+    "Do not add #ifdef __CCE_KT_TEST__ shims; use build_only=true + probe/smoke on NPU instead."
+)
+
+
+def _sim_incompat_hint(output: str) -> str | None:
+    if _NPU_ONLY_SIM.search(output) or _TMSIM_UB_CRASH.search(output):
+        return SIM_INCOMPAT_HINT
+    return None
+
+
+def _extract_error(lines: list[str], output: str, errors: list[str], mismatches: list[str]) -> str:
+    picked: list[str] = []
+    for idx, line in enumerate(lines):
+        if _ERROR.search(line):
+            picked.append(line[:300])
+            if "SIGSEGV" in line or "SIGBUS" in line:
+                frames = [ln.strip()[:300] for ln in lines[idx + 1:idx + 8] if ln.strip().startswith("[#")]
+                picked.extend(frames[:4])
+    picked.extend(mismatches)
+    if picked:
+        return "\n".join(picked[:10])
+    return output[-1500:]
 
 
 def run(ws: Path, title: str, repo: Path, rev: str | None, *, cfg: dict,
@@ -80,10 +117,16 @@ def run(ws: Path, title: str, repo: Path, rev: str | None, *, cfg: dict,
     errors = [line[:300] for line in lines if _ERROR.search(line)]
     passed = code == 0 and not mismatches and not errors
     elapsed = round(time.monotonic() - started, 3)
-    summary = {"status": "PASS" if passed else "FAIL", "elapsed_sec": elapsed, "host": host}
+    hint = None if passed else _sim_incompat_hint(output)
+    summary: dict[str, object] = {"status": "PASS" if passed else "FAIL", "elapsed_sec": elapsed, "host": host}
+    if hint:
+        summary["incompat"] = True
+    digest: dict[str, object] = {"formal": False, "summary": summary}
+    if hint:
+        digest["hint"] = hint
     report.update(passed=passed, exit_code=0 if passed else code or 2, elapsed_sec=elapsed,
-                  summary=summary, error=None if passed else "\n".join((errors + mismatches)[-8:]) or output[-1500:],
-                  digest={"formal": False, "summary": summary})
+                  summary=summary, error=None if passed else _extract_error(lines, output, errors, mismatches),
+                  digest=digest)
     (dest / "validation.log").write_text(output, encoding="utf-8")
     path = dest / "report.json"
     atomic_write_json(path, report)
