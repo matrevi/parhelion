@@ -261,7 +261,7 @@ struct OpsRepository: Sendable {
 
     // MARK: - Parhelion v3 Off-MainActor CLI Calls
 
-    private func decodeCLI<T: Decodable>(_ args: [String], timeout: TimeInterval = 12.0, allowNonZeroExit: Bool = false) async throws -> T {
+    func decodeCLI<T: Decodable>(_ args: [String], timeout: TimeInterval = 12.0, allowNonZeroExit: Bool = false) async throws -> T {
         let data = try await client.execute(args, timeout: timeout, allowNonZeroExit: allowNonZeroExit)
         return try await DaemonClient.decodeOffMain(T.self, from: data)
     }

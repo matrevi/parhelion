@@ -628,7 +628,7 @@ def test_http_routes_are_admin_authenticated_and_use_runtime_workspace(ws):
 
 
 def test_phase2_hot_reload_preserves_hook_queue():
-    assert __version__ == "5.4.0"
+    assert __version__ == "5.5.0"
     reloader = hot_reload.daemon_reloader()
     name = distill.__name__
     prior = distill._HOOKS
