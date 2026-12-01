@@ -166,6 +166,40 @@ def resolve_board_champion_sha(workspace: Path, title: str, repo_dir: Path) -> s
     return ""
 
 
+def _ensure_attached_branch(repo_dir: Path, wt_dir: Path, safe_track: str) -> None:
+    def git(tree: Path, *args: str, check: bool = True) -> subprocess.CompletedProcess:
+        return subprocess.run(["git", "-c", "core.hooksPath=/dev/null", "-C", str(tree), *args],
+                              capture_output=True, timeout=10, check=check)
+
+    attached = git(wt_dir, "symbolic-ref", "--quiet", "--short", "HEAD", check=False)
+    if attached.returncode == 0:
+        return
+    if attached.returncode != 1:
+        attached.check_returncode()
+
+    worktrees = git(repo_dir, "worktree", "list", "--porcelain", "-z").stdout.split(b"\0")
+    if wt_dir.resolve() != wt_dir or os.fsencode(f"worktree {wt_dir}") not in worktrees:
+        raise ValueError("Cannot reattach a worktree outside the registered seat checkout")
+
+    def exists(name: str) -> bool:
+        result = git(repo_dir, "show-ref", "--verify", "--quiet", f"refs/heads/{name}", check=False)
+        if result.returncode not in (0, 1):
+            result.check_returncode()
+        return result.returncode == 0
+
+    branch = safe_track
+    flag = "-b"
+    if exists(branch):
+        if os.fsencode(f"branch refs/heads/{branch}") in worktrees:
+            suffix = 1
+            while exists(f"{safe_track}-reattach-{suffix}"):
+                suffix += 1
+            branch = f"{safe_track}-reattach-{suffix}"
+        else:
+            flag = "-B"
+    git(wt_dir, "checkout", flag, branch, "HEAD")
+
+
 def prepare_session_worktree(
     workspace: Path,
     problem: str,
@@ -195,9 +229,6 @@ def prepare_session_worktree(
     raw_track = track_name.strip() if track_name else f"tune-{_cfg.utc_now().strftime('%Y%m%d-%H%M%S')}"
     safe_track = re.sub(r"[^A-Za-z0-9._-]+", "-", raw_track).strip("-.") or "tune"
     wt_dir = repo_dir / ".worktrees" / safe_track
-    if not base_sha and wt_dir.exists() and (wt_dir / ".git").exists():
-        return wt_dir.resolve()
-
     wt_dir.parent.mkdir(parents=True, exist_ok=True)
     lock_path = (repo_dir / ".git" / ".parhelion-worktree.lock") if (repo_dir / ".git").is_dir() else (wt_dir.parent / ".parhelion-worktree.lock")
     with lock_path.open("a", encoding="utf-8") as lfh:
@@ -207,6 +238,7 @@ def prepare_session_worktree(
                 safe_track = unused_base_track(repo_dir, safe_track, base_sha)
                 wt_dir = repo_dir / ".worktrees" / safe_track
             elif wt_dir.exists() and (wt_dir / ".git").exists():
+                _ensure_attached_branch(repo_dir, wt_dir, safe_track)
                 return wt_dir.resolve()
             branch_chk = subprocess.run(
                 ["git", "-C", str(repo_dir), "rev-parse", "--verify", f"refs/heads/{safe_track}"],

@@ -55,6 +55,40 @@ def _is_hollow_receipt_text(text: str) -> bool:
     return not text.strip() or _RECEIPT_SUMMARY.fullmatch(text.strip()) is not None
 
 
+_PROBE_SUMMARY = re.compile(
+    r"(?:[a-f0-9]{7,40}\s+)?(?P<level>probe|smoke|standard|final):\s*"
+    r"(?:better|worse|flat|neutral|noise|pass|fail)(?:\s*\((?P<metrics>[^()]*)\))?\.?", re.I,
+)
+_METRIC_TOKEN = re.compile(
+    r"[a-f0-9]{7,40}|[\d.]+(?:x|[µu]s|ms|s)?|vs|baseline|base|sha|pass(?:ed)?|fail(?:ed)?|"
+    r"timed|cases?|repeats?|total|none|[\s,;:+/%=-]+", re.I,
+)
+_LOGISTICS = re.compile(
+    r"dns lookup failed|only sprint-integrator is present|awaits measured branch heads|"
+    r"private checkouts? lack|expose baseline commit|fetchable ref|waiting for (?:a |the )?branch", re.I,
+)
+_MECHANISM = re.compile(
+    r"\b(?:ub\b|mte[123]?\b|cube|aiv|aic|pipe_v|tpipe|til(?:e|ing)|gather|scatter|swizzle|simd|vector|"
+    r"split-k|fp16|fp32|l1i|bank|align|unroll|coalesc|broadcast|prefix|reduc|cell-list|radix|stockham|"
+    r"(?:aclrt)?malloc|syncall|dma)\w*", re.I,
+)
+
+
+def _is_hollow_probe_text(text: str) -> bool:
+    match = _PROBE_SUMMARY.fullmatch(text.strip())
+    return bool(match and not _METRIC_TOKEN.sub("", match["metrics"] or ""))
+
+
+def _is_logistics_only_text(text: str) -> bool:
+    return bool(_LOGISTICS.search(text) and not _MECHANISM.search(text))
+
+
+def _mechanism_text(*fields: str) -> str:
+    text = " ".join(dict.fromkeys(s.strip() for s in fields
+                                  if not _is_hollow_receipt_text(s) and not _is_hollow_probe_text(s)))
+    return "" if _is_logistics_only_text(text) else text
+
+
 def _memory_settings(cfg: dict[str, Any] | None = None) -> dict[str, Any]:
     base = dict(_cfg.DEFAULT_CONFIG.get("collective_memory") or {})
     try:
@@ -158,7 +192,7 @@ def detect_inflection(
         note_type = str(payload.get("type") or "").strip().lower()
         if note_type in ("insight", "constraint", "failure", "dead_end", "dead_end_boundary"):
             claim = str(payload.get("claim") or payload.get("approach") or "").strip()
-            if claim:
+            if claim and _mechanism_text(claim, str(payload.get("why") or ""), str(payload.get("approach") or "")):
                 return {
                     "trigger": "explicit_insight",
                     "suggested_kind": "dead_end_boundary" if note_type in ("failure", "dead_end", "dead_end_boundary")
@@ -234,6 +268,13 @@ def detect_inflection(
 
     # 4b. Speedup jump >= 1.15x
     if outcome in _PASS_OUTCOMES and isinstance(speedup, (int, float)) and float(speedup) >= speedup_min:
+        level = payload.get("level") or payload.get("test_level") or actual.get("level") or ev
+        summary = _PROBE_SUMMARY.fullmatch(str(payload.get("claim") or "").strip())
+        if summary:
+            level = summary["level"].lower()
+        if level in ("probe", "smoke") and not _mechanism_text(
+                *(str(payload.get(k) or "") for k in ("claim", "why", "approach"))):
+            return None
         return {
             "trigger": "speedup_jump",
             "suggested_kind": "analog_template",
@@ -368,7 +409,7 @@ def deterministic_distill(
     *,
     context_slice: str = "",
     now: datetime.datetime | None = None,
-) -> ThoughtCrystal:
+) -> ThoughtCrystal | dict[str, Any]:
     """Zero-LLM deterministic structured extraction fallback (100% reproducible for tests & offline replay)."""
     trigger = str(inflection.get("trigger") or "explicit_insight")
     kind = normalize_kind(event.get("kind") or inflection.get("suggested_kind") or "pivot")
@@ -388,11 +429,12 @@ def deterministic_distill(
     why = str(event.get("why") or event.get("why_failed") or event.get("error") or "").strip()
     actionable = str(event.get("actionable_next") or event.get("retry_conditions") or "").strip()
 
-    if not claim and context_slice:
-        first_meaningful = next((ln.strip() for ln in context_slice.splitlines() if ln.strip()), "")
-        claim = first_meaningful
-    if not claim:
-        claim = f"{problem or 'Kernel'} inflection: {inflection.get('reason') or trigger}"
+    if not _mechanism_text(claim):
+        narrative = _mechanism_text(claim, why, str(event.get("approach") or ""))
+        claim = narrative or next((line.strip() for line in context_slice.splitlines()
+                                   if _mechanism_text(line) and _MECHANISM.search(line)), "")
+        if not claim:
+            return {"ok": True, "action": "NOOP", "reason": "no mechanism in the event or context"}
 
     template = claim
     if why and why.lower() not in template.lower():
@@ -535,7 +577,10 @@ def distill_event(
                 refutes_id = parsed.get("refutes_id") or refutes_id
                 c_doc = parsed.get("crystal")
                 if isinstance(c_doc, dict) and c_doc.get("thought_template"):
-                    base = deterministic_distill(event, inflection, context_slice=ctx_slice, now=now)
+                    base = deterministic_distill({**event, "thought_template": c_doc["thought_template"]},
+                                                 inflection, context_slice=ctx_slice, now=now)
+                    if isinstance(base, dict):
+                        return base
                     base.kind = normalize_kind(c_doc.get("kind") or base.kind)
                     base.title = str(c_doc.get("title") or base.title)
                     base.thought_template = str(c_doc.get("thought_template") or base.thought_template)
@@ -558,7 +603,10 @@ def distill_event(
     if candidate is None:
         if is_receipt and not event["claim"]:
             return {"ok": True, "action": "NOOP", "reason": "no mechanism context for receipt"}
-        candidate = deterministic_distill(event, inflection, context_slice=ctx_slice, now=now)
+        distilled = deterministic_distill(event, inflection, context_slice=ctx_slice, now=now)
+        if isinstance(distilled, dict):
+            return distilled
+        candidate = distilled
 
     action, stored = consolidate_crystal(
         ws,

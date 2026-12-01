@@ -40,7 +40,7 @@ import os
 from pathlib import Path
 from typing import Any
 
-from . import case_map
+from . import case_map, pairing, timing
 
 #: A metric this many percent above the board SHA's same metric is a warning (hint only).
 GROWTH_WARN_PCT = 50.0
@@ -155,6 +155,7 @@ def _metrics(ws: Path, title: str, sha: str) -> dict[str, Any]:
     out: dict[str, Any] = {"metrics": {}, "sources": [], "run_id": None, "session_reuse": None,
                            "skipped": ""}
     runs = _formal_runs(ws, title, sha) if sha else []
+    out["timings"] = _official_timings(runs)
     for doc in runs:
         found = _from_build_metrics(doc)
         if found:
@@ -188,6 +189,47 @@ def _metrics(ws: Path, title: str, sha: str) -> dict[str, Any]:
 
 
 # ---- warnings, growth and the time limit -----------------------------------------------------------
+
+def _timer_min(case: dict[str, Any], source: str) -> float | None:
+    value = case.get(f"{source}_min_us")
+    if timing._positive(value):
+        return float(value)
+    samples = case.get(f"{source}_us")
+    return min((float(v) for v in (samples if isinstance(samples, list) else [samples])
+                if timing._positive(v)), default=None)
+
+
+def _official_timings(runs: list[dict[str, Any]]) -> dict[str, tuple[dict, float, float]]:
+    readings = {}
+    for doc in runs:  # newest first; take both clocks from one observation of a case
+        if not timing.profiler_trusted(doc):
+            continue
+        for case in doc.get("cases") or []:
+            cid = case.get("id")
+            if (not cid or cid in readings or case.get("source") != "official" or case.get("timed") is False
+                    or case.get("status") not in ("PASS", None) or ("timed" in doc and cid not in doc["timed"])):
+                continue
+            prof, event = _timer_min(case, "profiler"), _timer_min(case, "event")
+            if prof is not None and event is not None:
+                readings[cid] = (doc, prof, event)
+    return readings
+
+
+def _compare_clocks(candidate: dict, baseline: dict) -> tuple[bool, list[dict[str, Any]]]:
+    compared = False
+    warnings = []
+    for cid in sorted(candidate.keys() & baseline.keys()):
+        doc, prof, event = candidate[cid]
+        base, base_prof, base_event = baseline[cid]
+        if not pairing.same_inputs(doc, base):
+            continue
+        compared = True
+        if prof < base_prof * 0.95 and event > base_event * 1.5 and event - base_event >= 30.0:
+            warnings.append({"code": "host_overhead_inversion", "severity": "warn", "metric": "event_min_us",
+                             "value": event, "reason": f"{cid}: profiler {base_prof:.2f} → {prof:.2f} µs, "
+                                                       f"event {base_event:.2f} → {event:.2f} µs"})
+    return compared, warnings
+
 
 def _growth(metrics: dict[str, Any], board: dict[str, Any]) -> dict[str, float | None]:
     out: dict[str, Any] = {}
@@ -330,10 +372,15 @@ def check(workspace: Path | str, title: str, sha: str, board_sha: str | None = N
         "warnings": [], "elf_alerts": [], "time_risk": {}, "skipped": found["skipped"],
         "thresholds": {"growth_warn_pct": GROWTH_WARN_PCT, "time_margin": margin},
     }
-    if not metrics:
+    compared, inversions = _compare_clocks(found["timings"], board.get("timings", {}))
+    if not metrics and not compared:
         return view
+    if compared:
+        view.update(checked=True, skipped="")
+        if "bench-run" not in view["sources"]:
+            view["sources"].append("bench-run")
     view["elf_alerts"] = _elf_alerts(ws, title, sha, metrics)
-    view["warnings"] = _warnings(view)
+    view["warnings"] = _warnings(view) + inversions
     view["time_risk"] = _time_risk(ws, title, sha, board_sha, metrics, factor, margin)
     view["status"] = ("redline" if any(a.get("severity") == "redline" for a in view["elf_alerts"])
                       else "warn" if view["warnings"] else "ok")

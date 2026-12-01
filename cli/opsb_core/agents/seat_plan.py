@@ -51,10 +51,12 @@ TASKS = {
              "the mechanisms, you own the ones assigned to you. Keep your branch independent, measure with "
              "parhelion_test, and hand the SHA to the integrator seat with parhelion_squad instead of submitting "
              "a competing candidate yourself."),
-    "integrator": ("Merge the implementation seats' branches (sprint-impl-*) into your branch, resolve conflicts, "
-                   "run parhelion_test level=final on the merged SHA, and submit one candidate through "
-                   "parhelion_submit_gate. Ask the implementation seats which branch carries the measured gain "
-                   "before merging, and report the merged SHA to the orchestrator."),
+    "integrator": ("Ask teammates which sprint-impl-* branches carry measured gains. In isolated Codex seats, "
+                   "published heads and passing baselines sync to refs/remotes/squad/* before each turn. "
+                   "Inspect with git log squad/sprint-impl-1 or git diff squad/board-champion when available. "
+                   "Use git merge --squash squad/sprint-impl-1 and commit on your branch for publication. "
+                   "No network fetch is needed. Resolve conflicts, run parhelion_test level=final, submit one "
+                   "candidate through parhelion_submit_gate, and report its SHA to the orchestrator."),
     "scout": ("Doc scout (4.4 P34): read-only. Answer the platform's question about this problem from the official "
               "documentation: the local docs mirror first, the web only for pages the mirror lacks. Record at most "
               "three findings with parhelion_note (type insight: claim, why = document and section, actionable_next = "

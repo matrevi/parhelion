@@ -564,6 +564,61 @@ def test_explicit_worker_model_requires_matching_protocol_receipt(tmp_path):
         codex.open_thread(tmp_path, model="gpt-6.2-astra")
 
 
+@pytest.mark.parametrize(("catalog", "reply", "success", "calls"), [
+    (None, {"result": {}}, True, 1),
+    (None, {"error": {"message": "unknown model"}}, False, 1),
+    ({"availableModels": [{"modelId": "different"}]}, {"result": {}}, False, 0),
+])
+def test_acp_missing_catalog_uses_exact_model_only(tmp_path, catalog, reply, success, calls):
+    model = "gemini-4-neon-high"
+    session = {"models": catalog, "configOptions": [{"id": "mode"}]}
+    client = AcpSessionClient(io.StringIO(), io.StringIO())
+    with mock.patch.object(client, "request", return_value=reply) as request:
+        if success:
+            client._bind_model("sid", session, model)
+        else:
+            with pytest.raises(RuntimeError, match="ACP did not confirm worker model"):
+                client._bind_model("sid", session, model)
+        assert request.call_count == calls
+        if calls:
+            request.assert_called_with("session/set_model", {"sessionId": "sid", "modelId": model})
+
+
+@pytest.mark.parametrize("branch_state", ["absent", "available", "occupied"])
+def test_reuse_attaches_detached_head_without_changing_worktree(tmp_path, branch_state):
+    from opsb_core.agents.seat_checkout import snapshot
+
+    ws, repo = _make_git_workspace(tmp_path)
+    track = "sprint-algorithm"
+    wt = prepare_session_worktree(ws, "DemoOp", track)
+
+    def git(*args, tree=wt):
+        return subprocess.run(["git", "-C", str(tree), *args], capture_output=True, check=True).stdout.strip()
+
+    git("checkout", "--detach")
+    git("commit", "--allow-empty", "-m", "detached progress")
+    commit = git("rev-parse", "HEAD")
+    if branch_state == "absent":
+        git("branch", "-D", track)
+    elif branch_state == "occupied":
+        git("checkout", track, tree=repo)
+        git("branch", f"{track}-reattach-1")
+    (wt / "op_kernel/demo.cpp").write_text("// unfinished changes\n")
+    (wt / "new.h").write_text("// staged work\n")
+    git("add", "new.h")
+    (wt / "scratch").write_text("untracked")
+    status = git("status", "--porcelain")
+    with pytest.raises(ValueError, match="Seat worktree HEAD is detached"):
+        snapshot(wt)
+    assert prepare_session_worktree(ws, "DemoOp", track) == wt
+    assert git("symbolic-ref", "--short", "HEAD").decode() == (
+        f"{track}-reattach-2" if branch_state == "occupied" else track)
+    assert git("rev-parse", "HEAD") == commit
+    assert git("status", "--porcelain") == status
+    assert (wt / "op_kernel/demo.cpp").read_text() == "// unfinished changes\n"
+    assert (wt / "scratch").read_text() == "untracked"
+
+
 def test_agy_acp_model_binding_falls_back_to_available_models(tmp_path):
     """agy acp >= 1.5 puts base IDs in configOptions and effort-suffixed IDs in models.availableModels."""
     session = {

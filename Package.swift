@@ -13,6 +13,7 @@ let package = Package(
         .executableTarget(
             name: "Parhelion",
             path: "Sources/Parhelion"
-        )
+        ),
+        .testTarget(name: "ParhelionTests", dependencies: ["Parhelion"])
     ]
 )

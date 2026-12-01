@@ -43,6 +43,13 @@ class Snapshot:
     shallow_boundary: str = ""
 
 
+@dataclass
+class RefBundle:
+    pack: bytes
+    refs: dict[str, str]
+    shallow_boundaries: list[str]
+
+
 def _history_commits(tree: Path, base: str, depth: int) -> list[str]:
     if depth <= 1:
         return [base]
@@ -59,7 +66,7 @@ def _history_commits(tree: Path, base: str, depth: int) -> list[str]:
     return commits or [base]
 
 
-def _pack_commits(tree: Path, base: str, branch: str, commits: list[str]) -> Snapshot:
+def _pack_commits(tree: Path, commits: list[str], checkout_head: str = "") -> tuple[bytes, bytes, list[str]]:
     seen_objects: dict[bytes, None] = {}
     seen_blobs: set[bytes] = set()
     hidden = bytearray()
@@ -70,7 +77,7 @@ def _pack_commits(tree: Path, base: str, branch: str, commits: list[str]) -> Sna
         seen_objects[commit.encode("ascii")] = None
         root = _git(tree, "rev-parse", commit + "^{tree}").strip()
         seen_objects[root] = None
-        is_head = commit == base
+        is_head = commit == checkout_head
         for entry in _git(tree, "ls-tree", "-rzlt", commit).split(b"\0"):
             if not entry:
                 continue
@@ -95,12 +102,37 @@ def _pack_commits(tree: Path, base: str, branch: str, commits: list[str]) -> Sna
             # Non-public blobs in HEAD or ancestor commits are never added to seen_objects.
 
     objects = list(seen_objects.keys())
-    if not files or len(objects) > MAX_OBJECTS:
+    if (checkout_head and not files) or len(objects) > MAX_OBJECTS:
         raise ValueError("Unsupported public problem snapshot")
     pack = _git(tree, "pack-objects", "--stdout", data=b"\n".join(objects) + b"\n")
     if len(pack) > MAX_PACK_BYTES:
         raise ValueError("Public problem snapshot exceeds size limit")
-    return Snapshot(base, branch, pack, bytes(hidden), files, shallow_boundary=commits[-1])
+    return pack, bytes(hidden), files
+
+
+def snapshot_refs(repo_dir: Path, refs: dict[str, str], *, history_depth: int = 8) -> RefBundle:
+    heads = {}
+    for name, rev in refs.items():
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,180}", name):
+            raise ValueError(f"Unsupported squad ref name: {name!r}")
+        _git(repo_dir, "check-ref-format", "refs/remotes/squad/" + name)
+        heads[name] = _git(repo_dir, "rev-parse", "--verify", "--end-of-options",
+                           rev + "^{commit}").strip().decode("ascii")
+    if not heads:
+        return RefBundle(b"", {}, [])
+    histories = [_history_commits(repo_dir, sha, history_depth) for sha in dict.fromkeys(heads.values())]
+    commits = list(dict.fromkeys(commit for history in histories for commit in history))
+    # An ancestor traversed by another ref needs no shallow marker.
+    interior = {commit for history in histories for commit in history[:-1]}
+    boundaries = list(dict.fromkeys(h[-1] for h in histories if h[-1] not in interior))
+    try:
+        pack, _, _ = _pack_commits(repo_dir, commits)
+    except ValueError:
+        if all(len(h) == 1 for h in histories):
+            raise
+        boundaries = list(dict.fromkeys(heads.values()))
+        pack, _, _ = _pack_commits(repo_dir, boundaries)
+    return RefBundle(pack, heads, boundaries)
 
 
 def snapshot(tree: Path, *, history_depth: int = DEFAULT_HISTORY_DEPTH) -> Snapshot:
@@ -108,13 +140,20 @@ def snapshot(tree: Path, *, history_depth: int = DEFAULT_HISTORY_DEPTH) -> Snaps
     # non-public paths, submodules, or untracked files. Fall back to depth=1 if multi-commit exceeds limits.
     depth = max(1, int(history_depth))
     base = _git(tree, "rev-parse", "--verify", "HEAD^{commit}").strip().decode("ascii")
-    branch = _git(tree, "symbolic-ref", "--short", "HEAD").strip().decode("ascii")
+    try:
+        branch = _git(tree, "symbolic-ref", "--quiet", "--short", "HEAD").strip().decode("ascii")
+    except subprocess.CalledProcessError as exc:
+        if exc.returncode == 1:
+            raise ValueError("Seat worktree HEAD is detached; attach a dedicated seat branch first") from exc
+        raise
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_./-]{0,180}", branch):
         raise ValueError("Unsupported seat branch")
     commits = _history_commits(tree, base, depth)
-    if len(commits) > 1:
-        try:
-            return _pack_commits(tree, base, branch, commits)
-        except ValueError:
-            return _pack_commits(tree, base, branch, [base])
-    return _pack_commits(tree, base, branch, [base])
+    try:
+        pack, hidden, files = _pack_commits(tree, commits, base)
+    except ValueError:
+        if len(commits) == 1:
+            raise
+        commits = [base]
+        pack, hidden, files = _pack_commits(tree, commits, base)
+    return Snapshot(base, branch, pack, hidden, files, shallow_boundary=commits[-1])

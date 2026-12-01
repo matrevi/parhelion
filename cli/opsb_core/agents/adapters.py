@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 import re
 import signal
@@ -16,6 +17,7 @@ from .. import worker_boundary, worker_sandbox
 from ..worker_access import prepare_worker_command
 from ..drivers.antigravity_acp import AcpSessionClient, build_acp_mcp_servers
 from ..drivers.base import resolve_parhelion_home, resolve_workspace_state_dir
+from ..drivers.brief import _local_commit_sha, resolve_board_champion_sha
 from ..drivers.claude_driver import ClaudeStreamJsonClient, coerce_claude_uuid
 from ..drivers.codex_appserver import CodexAppServerClient, render_codex_config_toml
 from ..drivers.macos_gui import write_mcp_json_file
@@ -380,6 +382,56 @@ class CodexWorkerAdapter(BaseWorkerAdapter):
     def _codex_sandbox(self) -> str:
         return "read-only" if self.is_readonly else "workspace-write"
 
+    @property
+    def _integrator(self) -> bool:
+        return self.role_label == "integrator" or self.worktree.name == "sprint-integrator"
+
+    def _collect_squad_refs(self) -> dict[str, str]:
+        from ..services.state_card_ext import receipts_rows
+
+        repo = self.worktree.parent.parent
+        problem = repo.name
+
+        def git(*args: str) -> str:
+            return subprocess.run(["git", "--no-replace-objects", "-C", str(self.worktree), *args],
+                                  capture_output=True, text=True, check=True, timeout=10).stdout.strip()
+
+        head = self._seat.head() if self._seat else git("rev-parse", "HEAD")
+        refs = {}
+        champion = resolve_board_champion_sha(self.workspace, problem, repo)
+        if champion and champion != head:
+            refs["board-champion"] = champion
+        passes = (r for r in reversed(receipts_rows(self.workspace, problem))
+                  if r.get("status") in ("Pass", "Accepted"))
+        latest = max(passes, key=lambda r: str(r.get("submitted_at") or r.get("finished_at") or ""), default={})
+        passing = _local_commit_sha(repo, latest.get("canonical_sha") or latest.get("sha"))
+        if passing and passing not in (champion, head):
+            refs["latest-pass"] = passing
+        if self._integrator:
+            own = git("symbolic-ref", "--short", "HEAD")
+            branches = git("for-each-ref", "--sort=refname", "--format=%(refname) %(objectname)",
+                           "refs/heads/sprint-*", "refs/remotes/origin/sprint-*")
+            for line in branches.splitlines():
+                ref, sha = line.split()
+                name = ref.rsplit("/", 1)[-1]
+                if name == own or not re.fullmatch(r"sprint-(?:(?:impl|race)-[\w.-]+|algorithm|dataflow|solo)",
+                                                   name, re.ASCII):
+                    continue
+                # A private push advances origin's tracking ref while the host worktree stays
+                # at its base. Keep the local head unless the published tip is ahead of it.
+                local = refs.get(name)
+                if local and (local == sha or int(git("rev-list", "--count", f"{sha}..{local}")) > 0):
+                    continue
+                refs[name] = sha
+        return refs
+
+    def _sync_squad_refs(self) -> None:
+        if self._seat:
+            try:
+                self._seat.sync_refs(self.worktree.parent.parent, self._collect_squad_refs())
+            except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
+                logging.getLogger(__name__).warning("Squad ref sync for %s failed: %s", self.agent_id, exc)
+
     def _prepare_worker_codex_home(self) -> Path:
         c_home = self.runtime_dir / "codex_home"
         c_home.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -403,6 +455,8 @@ class CodexWorkerAdapter(BaseWorkerAdapter):
 
     def _ensure_started(self, on_event: EventCallback | None) -> CodexAppServerClient:
         if self._client is not None and self.proc is not None and self.proc.poll() is None:
+            if self._integrator:
+                self._sync_squad_refs()
             self._client._on_event = lambda m: self._on_message(m, on_event)
             return self._client
         drv = get_driver("codex")
@@ -412,6 +466,7 @@ class CodexWorkerAdapter(BaseWorkerAdapter):
         if mapped_worktree(self.workspace, self.worktree):
             self._seat = SeatEnvironment(self.workspace, self.worktree, self.agent_id)
             self._seat.start(diag.binary_path)
+            self._sync_squad_refs()
         worker_home = self._prepare_worker_codex_home()
         cmd = [diag.binary_path, "app-server", "--listen", "stdio://"]
         env = {

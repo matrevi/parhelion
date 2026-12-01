@@ -48,11 +48,12 @@ def _record(ws, sha, **fields):
     (folder / "result.json").write_text(json.dumps({"sha": sha, "exit_code": 0, **fields}))
 
 
-def _run_report(ws, sha, run, build=None, *, formal=True, level="final", reuse=None, finished="2026-11-26T03:00:00+00:00"):
+def _run_report(ws, sha, run, build=None, *, formal=True, level="final", reuse=None, finished="2026-11-26T03:00:00+00:00",
+                cases=None):
     path = ws / "results" / "Op" / sha / "bench-runs" / run / "report.json"
     path.parent.mkdir(parents=True, exist_ok=True)
     doc = {"sha": sha, "title": "Op", "run_id": run, "formal": formal, "level": level, "verified": True,
-           "finished_at": finished, "cases": []}
+           "finished_at": finished, "cases": cases or []}
     if build is not None:
         doc["build_metrics"] = [{"tree": "checkout", "candidate": True, **build}]
     if reuse is not None:
@@ -66,6 +67,33 @@ def test_missing_data_is_skipped_not_held(ws):
     view = health.check(ws, "Op", FIX, BASE)
     assert view["checked"] is False and view["warnings"] == [] and view["time_risk"] == {}
     assert "no formal run record" in view["skipped"]
+
+
+@pytest.mark.parametrize(("candidate", "alert"), [
+    ({"profiler_min_us": 15.18, "event_min_us": 113.84}, True),
+    ({"profiler_us": [16, 15.18], "event_us": [114, 113.84]}, True),
+    ({"profiler_us": 15.18, "event_us": 113.84}, True),
+    ({"profiler_min_us": 24.0, "event_min_us": 113.84}, False),
+    ({"profiler_min_us": 15.18, "event_min_us": 40.0}, False),
+    ({"profiler_min_us": 15.18, "event_min_us": 25.0}, False),
+    ({"profiler_min_us": 15.18}, False),
+    ({"profiler_min_us": 15.18, "event_min_us": 113.84, "timed": False}, False),
+    ({"profiler_min_us": 15.18, "event_min_us": 113.84, "source": "local"}, False),
+    ({"profiler_min_us": 15.18, "event_min_us": 113.84, "key": "other inputs"}, False),
+])
+def test_host_overhead_inversion_on_matched_timed_official_cases(ws, candidate, alert):
+    shared = {"source": "official", "id": "#07", "status": "PASS", "key": "same inputs"}
+    _run_report(ws, BASE, "baseline", cases=[dict(shared, profiler_min_us=24.28, event_min_us=26.12)])
+    _run_report(ws, FIX, "candidate", cases=[{**shared, **candidate}])
+    view = health.check(ws, "Op", FIX, BASE)
+    if alert:
+        [warning] = view["warnings"]
+        assert view["checked"] and view["status"] == warning["severity"] == "warn"
+        assert warning["code"] == "host_overhead_inversion"
+        assert all(value in warning["reason"] for value in ("#07", "24.28", "15.18", "26.12", "113.84"))
+        assert not view["time_risk"]["risk"]
+    else:
+        assert view["warnings"] == []
 
 
 def test_the_formal_run_report_is_the_primary_source(ws):

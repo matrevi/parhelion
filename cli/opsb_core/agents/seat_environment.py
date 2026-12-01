@@ -19,7 +19,7 @@ from pathlib import Path
 from ..config import ConfigRepository
 from ..drivers.base import resolve_parhelion_home, resolve_workspace_state_dir
 from ..drivers.brief import resolve_problem_repo
-from .seat_checkout import Snapshot, snapshot
+from .seat_checkout import Snapshot, snapshot, snapshot_refs
 
 VERSION = "0.171.0-alpha.13.2"
 IMAGE = f"parhelion-local/codex-seat:{VERSION}"
@@ -202,19 +202,35 @@ class SeatEnvironment:
     def _exec(self, *args: str, data: bytes | None = None) -> bytes:
         return docker("exec", "-i", self.name, *args, data=data).stdout
 
+    def _import_pack(self, pack: bytes, boundaries: list[str]) -> None:
+        self._exec("git", "index-pack", "--stdin", "--promisor", data=pack)
+        self._exec(
+            "sh", "-ec",
+            'for oid do '
+            'if git cat-file -p "$oid" | sed "/^$/q" | grep -q "^parent " && '
+            '! grep -Fxq "$oid" .git/shallow 2>/dev/null; then '
+            'printf "%s\\n" "$oid" >> .git/shallow; fi; done',
+            "sh", *boundaries,
+        )
+
+    def head(self) -> str:
+        return self._exec("git", "rev-parse", "--verify", "HEAD").strip().decode("ascii")
+
+    def sync_refs(self, repo_dir: Path, refs: dict[str, str]) -> list[str]:
+        with self._lock:
+            if not self._opened or not refs:
+                return []
+            bundle = snapshot_refs(repo_dir, refs)
+            self._import_pack(bundle.pack, bundle.shallow_boundaries)
+            updates = "".join(f"update refs/remotes/squad/{name} {sha}\n" for name, sha in bundle.refs.items())
+            self._exec("git", "update-ref", "--stdin", data=updates.encode("ascii"))
+            return [f"squad/{name}" for name in bundle.refs]
+
     def _seed(self, snap: Snapshot) -> None:
         # The missing blobs have no promisor URL. Git can keep them in the unchanged
         # parent tree, while bounded public history stays traversable via git log/diff.
         self._exec("git", "init", "-q", "-b", snap.branch)
-        self._exec("git", "index-pack", "--stdin", data=snap.pack)
-        boundary = snap.shallow_boundary or snap.base
-        self._exec(
-            "sh", "-ec",
-            'if [ -n "$1" ] && git cat-file -p "$1" | grep -q "^parent "; then '
-            'printf "%s\\n" "$1" > .git/shallow; fi; '
-            'for pack in .git/objects/pack/*.pack; do touch "${pack%.pack}.promisor"; done',
-            "sh", boundary,
-        )
+        self._import_pack(snap.pack, [snap.shallow_boundary or snap.base])
         for key, value in (("core.repositoryformatversion", "1"), ("extensions.partialclone", "offline"),
                            ("remote.offline.promisor", "true"), ("user.name", "Parhelion seat"),
                            ("user.email", "seat@localhost")):

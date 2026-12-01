@@ -4,7 +4,7 @@ import subprocess
 import sys
 import tomllib
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import pytest
 
@@ -65,6 +65,127 @@ def test_template_paths():
     assert all(public_file(x) for x in ["src/op.asc", "op_kernel/a.hpp", "CMakeLists.txt", "bench/cases_correctness.json"])
     assert not any(public_file(x) for x in [".git/config", "../out.h", "hidden/judge.h", "src/.private/key.h",
                                             "judge/private.json", "other/seat.cpp", "/home/other.h"])
+
+
+def test_integrator_syncs_published_refs_and_can_merge_offline(tmp_path, monkeypatch):
+    from opsb_core.agents.adapters import CodexWorkerAdapter
+    from opsb_core.agents import seat_checkout
+    from opsb_core.agents.candidate_publish import publish_candidate
+
+    repo = tmp_path / "Op"
+    repo.mkdir()
+    git(repo, "init", "-b", "main")
+    git(repo, "config", "user.name", "Test")
+    git(repo, "config", "user.email", "test@localhost")
+    (repo / "kernel.asc").write_text("base\n")
+    hidden_oids = set()
+    for name in ("judge/private.json", ".secret", "tests/hidden.py", "src/.secret.cpp"):
+        path = repo / name
+        path.parent.mkdir(exist_ok=True)
+        path.write_text(f"private data for {name}")
+        hidden_oids.add(git(repo, "hash-object", name))
+    (repo / "link.h").symlink_to(".secret")
+    git(repo, "add", ".")
+    git(repo, "commit", "-m", "base")
+    hidden_oids.add(git(repo, "rev-parse", "HEAD:link.h"))
+    wt = repo / ".worktrees" / "sprint-integrator"
+    git(repo, "worktree", "add", "-b", wt.name, str(wt))
+    heads = []
+    for name in ("impl-1", "impl-2"):
+        git(repo, "checkout", "-b", f"sprint-{name}", "main")
+        (repo / f"{name}.h").write_text(f"// {name}\n")
+        git(repo, "add", f"{name}.h")
+        git(repo, "commit", "-m", name)
+        heads.append(git(repo, "rev-parse", "HEAD").decode())
+    git(repo, "branch", "sprint-recon")
+    results = tmp_path / "results"
+    results.mkdir()
+    receipts = [{"title": "Op", "status": "Pass", "sha": sha, "score": 10 - i,
+                 "submitted_at": f"2026-12-0{i+1}"} for i, sha in enumerate(heads)]
+    (results / "submit-queue-outcome.jsonl").write_text("\n".join(map(json.dumps, receipts)))
+    dest = tmp_path / "isolated"
+    dest.mkdir()
+    seat = SeatEnvironment(tmp_path, wt, "test")
+    adapter = CodexWorkerAdapter(tmp_path, wt, "codex", "test", tmp_path / "log", role_label="integrator")
+    adapter._seat = seat
+
+    def local_exec(*args, data=None):
+        return subprocess.run(args, cwd=dest, input=data, capture_output=True, check=True).stdout
+
+    monkeypatch.setattr(seat, "_exec", local_exec)
+    assert seat.sync_refs(repo, {"unstarted": "HEAD"}) == []
+    seat._seed(snapshot(wt))
+    seat._opened = True
+    refs = adapter._collect_squad_refs()
+    assert refs == {"board-champion": heads[0], "latest-pass": heads[1],
+                    "sprint-impl-1": heads[0], "sprint-impl-2": heads[1]}
+    assert set(seat.sync_refs(repo, refs)) == {"squad/" + name for name in refs}
+    for name, sha in refs.items():
+        assert git(dest, "rev-parse", f"refs/remotes/squad/{name}").decode() == sha
+    origin = tmp_path / "origin.git"
+    git(tmp_path, "init", "--bare", str(origin))
+    git(repo, "remote", "add", "origin", str(origin))
+    base = git(wt, "rev-parse", "HEAD").decode()
+    for name in ("sprint-impl-1", "sprint-impl-2"):
+        git(dest, "merge", "--squash", "squad/" + name)
+        git(dest, "commit", "-m", "integrate " + name)
+    assert (dest / "impl-2.h").read_text() == "// impl-2\n"
+
+    def publish(guest, branch):
+        bundle = tmp_path / f"{branch}.bundle"
+        git(guest, "bundle", "create", str(bundle), "refs/heads/" + branch, "^" + base)
+        sha = git(guest, "rev-parse", "HEAD").decode()
+        return publish_candidate(repo, bundle, branch=branch, base_sha=base, candidate_sha=sha,
+                                 editable=lambda name: name in ("impl-1.h", "impl-2.h"))
+
+    assert publish(dest, "sprint-integrator")["paths"] == ["impl-1.h", "impl-2.h"]
+
+    # Publish another implementation commit after the first turn.
+    impl = tmp_path / "implementation"
+    git(tmp_path, "clone", "--branch", "sprint-impl-2", str(repo), str(impl))
+    (impl / "impl-2.h").write_text("// changed\n")
+    git(impl, "-c", "user.name=Test", "-c", "user.email=test@localhost", "commit", "-am", "updated")
+    published = publish(impl, "sprint-impl-2")["sha"]
+    assert git(repo, "rev-parse", "sprint-impl-2").decode() == heads[1] != published
+    adapter._client = Mock()
+    adapter.proc = Mock()
+    adapter.proc.poll.return_value = None
+    adapter.send_turn("integrate the update")
+    assert git(dest, "rev-parse", "squad/sprint-impl-2").decode() == published
+    assert all(pack.with_suffix(".promisor").is_file() for pack in (dest / ".git/objects/pack").glob("*.pack"))
+    objects = git(dest, "cat-file", "--batch-all-objects", "--batch-check=%(objectname)").splitlines()
+    assert hidden_oids.isdisjoint(objects)
+    monkeypatch.setattr(seat, "sync_refs", Mock(side_effect=ValueError("pack size exceeded")))
+    adapter.send_turn("continue with the last synced refs")
+    assert adapter._client.start_turn.call_count == 2
+
+    # Object limit applies across both refs even when each tip fits by itself.
+    one_tip = seat_checkout.snapshot_refs(repo, {"one": heads[0]}, history_depth=1)
+    count = int.from_bytes(one_tip.pack[8:12], "big")
+    monkeypatch.setattr(seat_checkout, "MAX_OBJECTS", count)
+    assert seat_checkout.snapshot_refs(repo, {"one": heads[0]}).shallow_boundaries == [heads[0]]
+    with pytest.raises(ValueError):
+        seat_checkout.snapshot_refs(repo, refs)
+
+
+def test_ref_sync_appends_each_nonroot_shallow_boundary_once(tmp_path, monkeypatch):
+    repo, dest = tmp_path / "repo", tmp_path / "dest"
+    repo.mkdir()
+    dest.mkdir()
+    git(repo, "init", "-b", "main")
+    for i in range(10):
+        (repo / "kernel.asc").write_text(str(i))
+        git(repo, "add", ".")
+        git(repo, "-c", "user.name=Test", "-c", "user.email=test@localhost", "commit", "-m", str(i))
+    seat = SeatEnvironment(tmp_path, repo, "fixture")
+    monkeypatch.setattr(seat, "_exec", lambda *a, data=None: subprocess.run(
+        a, input=data, cwd=dest, check=True, capture_output=True).stdout)
+    seat._seed(snapshot(repo, history_depth=1))
+    seat._opened = True
+    for _ in range(2):
+        seat.sync_refs(repo, {"root": "HEAD~9", "older": "HEAD^"})
+    expected = [git(repo, "rev-parse", ref).decode() for ref in ("HEAD", "HEAD~8")]
+    assert (dest / ".git/shallow").read_text().splitlines() == expected
 
 
 def test_seat_rpc_blocks_disconnected_turn_and_redacts_token():

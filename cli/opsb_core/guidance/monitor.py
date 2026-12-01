@@ -10,6 +10,7 @@ Each seat runs under its own guard, so one bad seat never stops the others or th
 from __future__ import annotations
 
 import datetime
+import math
 import sys
 import threading
 import time
@@ -47,6 +48,10 @@ class Context:
 
     def __init__(self, ws: Path, s: dict[str, Any], now: datetime.datetime) -> None:
         self.ws, self.s, self.now = ws, s, now
+        from ..memory import settings as memory_settings
+        memory = memory_settings()
+        self.win_min = _threshold(memory, "whisper_win_speedup_min", 1.03, minimum=1.0)
+        self.min_lag = _threshold(memory, "whisper_min_lag_sec", 10)
         self._rows: dict[str, list[dict[str, Any]]] = {}
         self._gap: dict[str, tuple[dict[str, Any], dict[str, Any]]] = {}
         self._errors: dict[str, dict[str, str]] | None = None
@@ -174,6 +179,16 @@ def kb_refs(ctx: Context, problem: str, tier: str) -> list[str]:
     return out[:2]
 
 
+def _threshold(settings: dict[str, Any], key: str, default: float, *, minimum: float = 0) -> float:
+    value = settings.get(key)
+    return value if type(value) in (int, float) and math.isfinite(value) and value >= minimum else default
+
+
+def _wins(event: dict[str, Any], minimum: float) -> bool:
+    speedup = event.get("speedup")
+    return type(speedup) in (int, float) and math.isfinite(speedup) and speedup >= minimum
+
+
 def follow(ctx: Context, agent_id: str, card: dict[str, Any], own: list[dict[str, Any]],
            exps: list[dict[str, Any]]) -> None:
     """Record a live card's outcome: adoption (citation or objective speedup), next local best, expiry."""
@@ -190,8 +205,12 @@ def follow(ctx: Context, agent_id: str, card: dict[str, Any], own: list[dict[str
                       "adopted" if status == "adopted" else "not_adopted")
     since = str(card.get("delivered_at") or "")
     best = card.get("next_best")
+    memory_card = card.get("memory_seed") or card.get("crystal_ids")
+    if memory_card and best and not _wins(best, ctx.win_min):
+        best = None
     if since and not best:
-        events = [e for e in stuck.progress(exps, ctx.s)["events"] if str(e.get("ts") or "") > since]
+        events = [e for e in stuck.progress(exps, ctx.s)["events"] if str(e.get("ts") or "") > since
+                  and (not memory_card or _wins(e, ctx.win_min))]
         if events:
             first = events[0]
             minutes = (stuck.parse_ts(first["ts"]) - stuck.parse_ts(since)).total_seconds() / 60.0
@@ -242,6 +261,19 @@ def _guide_memory_outcome(ctx, agent_id, card, outcome, best=None) -> None:
     )
 
 
+def _in_flight_at_delivery(ws: Path, delivered: datetime.datetime, event: dict, experiment: dict) -> bool:
+    from ..services import test_runs
+
+    for row in (event, experiment):
+        request_id = row.get("request_id") or row.get("test_request_id") or row.get("test_run_id")
+        if request_id:
+            record = test_runs._read(ws, str(request_id)) or {}
+            started = stuck.parse_ts(record.get("created_at")) or stuck.parse_ts(record.get("started_at"))
+            if started and started < delivered:
+                return True
+    return False
+
+
 def follow_whisper(ctx: Context, agent_id: str, problem: str, exps: list[dict[str, Any]]) -> None:
     """5.3 CTMM: attribute objective next_best speedup (or window expiry) back to active WhisperCard crystals."""
     try:
@@ -254,12 +286,24 @@ def follow_whisper(ctx: Context, agent_id: str, problem: str, exps: list[dict[st
         wid = str(active.get("whisper_id") or "")
         if not since or not cids or not wid:
             return
-        events = [e for e in stuck.progress(exps, ctx.s)["events"] if str(e.get("ts") or "") > since]
-        if events:
-            first = events[0]
+        delivered_ts = stuck.parse_ts(since)
+        if delivered_ts is None:
+            return
+        window = float(ctx.s.get("outcome_window_minutes") or 120) * 60.0
+        experiments = {(e.get("id"), e.get("ts")): e for e in exps}
+        for first in stuck.progress(exps, ctx.s)["events"]:
+            finished = stuck.parse_ts(first.get("ts"))
+            if not _wins(first, ctx.win_min) or finished is None or finished <= delivered_ts:
+                continue
+            lag = (finished - delivered_ts).total_seconds()
+            if not ctx.min_lag <= lag <= window:
+                continue
+            row = experiments.get((first.get("id"), first.get("ts")), {})
+            if _in_flight_at_delivery(ctx.ws, delivered_ts, first, row):
+                continue
             ref = str(first.get("id") or "")
             exp_ref = f"{agent_id}/{ref}" if ref and "/" not in ref else ref
-            sp = float(first.get("speedup") or 0.0) or None
+            sp = first["speedup"]
             sha = str(first.get("sha") or "")
             stigmergy.on_outcome(
                 ctx.ws, agent_id=agent_id, problem=problem or str(active.get("problem") or ""),
@@ -268,9 +312,7 @@ def follow_whisper(ctx: Context, agent_id: str, problem: str, exps: list[dict[st
             whisper.mark_whisper_attributed(ctx.ws, agent_id, wid, outcome="next_best", ref=exp_ref,
                                             speedup=sp, now=ctx.now)
             return
-        delivered_ts = stuck.parse_ts(since)
-        window = float(ctx.s.get("outcome_window_minutes") or 120) * 60.0
-        if delivered_ts and (ctx.now - delivered_ts).total_seconds() > window:
+        if (ctx.now - delivered_ts).total_seconds() > window:
             stigmergy.on_outcome(
                 ctx.ws, agent_id=agent_id, problem=problem or str(active.get("problem") or ""),
                 crystal_ids=cids, outcome="not_adopted", now=ctx.now,

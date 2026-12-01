@@ -5,6 +5,7 @@ import json
 import os
 import subprocess
 import tempfile
+import time
 import tomllib
 from pathlib import Path
 from typing import IO, Any
@@ -173,6 +174,10 @@ def ensure_codex_project_trusted(config_toml_path: Path, real_ws: str) -> bool:
     return True
 
 
+class _TurnFailed(RuntimeError):
+    """A definitive RPC rejection or terminal failure, safe to inspect for retry."""
+
+
 class CodexAppServerClient:
     """Native `codex app-server --listen stdio://` JSON-RPC 2.0 client."""
 
@@ -191,7 +196,12 @@ class CodexAppServerClient:
         self._next_id = 1
         self.events: list[dict[str, Any]] = []
         self.last_turn_id: str = ""
+        self._turn_thread_id: str = ""
         self.last_assistant_text: str = ""
+        self.last_error_message = ""
+        self.last_error_info: Any = None
+        self._item_progress = False
+        self._turn_errors: list[str] = []
 
     def _log_msg(self, direction: str, msg: Any) -> None:
         if self._log is None:
@@ -210,6 +220,8 @@ class CodexAppServerClient:
         """Auto-answer server-initiated approval requests so headless turns never deadlock."""
         req_id = msg.get("id")
         method = str(msg.get("method") or "")
+        if self._current_turn_event(msg.get("params") or {}):
+            self._item_progress = True
         if "approval" in method.lower() or "requestapproval" in method.lower():
             self._write_msg({"jsonrpc": "2.0", "id": req_id, "result": {"decision": "decline" if self._seat_id else "accept"}})
             return
@@ -219,25 +231,68 @@ class CodexAppServerClient:
             "error": {"code": -32601, "message": f"Unsupported server callback in headless mode: {method}"},
         })
 
+    def _note_turn_error(self, error: Any) -> None:
+        if not error:
+            return
+        self._turn_errors.append(str(error).casefold())
+        if isinstance(error, dict):
+            if error.get("message"):
+                self.last_error_message = str(error["message"])
+            if error.get("codexErrorInfo") is not None:
+                self.last_error_info = error["codexErrorInfo"]
+        else:
+            self.last_error_message = str(error)
+
+    def _retryable_disconnect(self) -> bool:
+        if self._item_progress or self.last_assistant_text or not self._turn_errors:
+            return False
+        errors = "\n".join(self._turn_errors)
+        if any(s in errors for s in (
+            "401", "402", "403", "429", "quota", "billing", "insufficient", "unauthorized", "authentication",
+            "invalid api key", "invalid_api_key", "unauthenticated", "payment required", "rate limit", "usagelimit",
+        )):
+            return False
+        terminal = f"{self.last_error_message} {self.last_error_info} {self._turn_errors[-1]}".casefold()
+        if "workspace routing discovery failed" in terminal or "responsestreamdisconnected" in terminal:
+            return True
+        return self.last_error_info == "other" and ("reconnect" in errors or "responsestreamdisconnected" in errors)
+
+    def _record_item(self, item: dict[str, Any]) -> None:
+        kind = item.get("type")
+        if kind in ("agentMessage", "message"):
+            if item.get("text"):
+                self.last_assistant_text = str(item["text"])
+        elif kind != "userMessage":
+            self._item_progress = True
+
+    def _current_turn_event(self, params: dict[str, Any]) -> bool:
+        return ((not self._turn_thread_id or not params.get("threadId") or params["threadId"] == self._turn_thread_id)
+                and (not self.last_turn_id or not params.get("turnId") or params["turnId"] == self.last_turn_id))
+
     def _record_event(self, msg: dict[str, Any]) -> None:
         self.events.append(msg)
         method = str(msg.get("method") or "")
         params = msg.get("params") if isinstance(msg.get("params"), dict) else {}
-        if method in ("item/agentMessage/delta", "agentMessage/delta"):
-            delta = str(params.get("delta") or params.get("text") or "")
-            if delta:
-                self.last_assistant_text += delta
-        elif method == "item/completed":
-            item = params.get("item") if isinstance(params.get("item"), dict) else {}
-            if str(item.get("type") or "") in ("agentMessage", "message"):
-                txt = str(item.get("text") or "")
-                if txt:
-                    self.last_assistant_text = txt
+        if self._current_turn_event(params):
+            self._record_turn_event(method, params)
         if callable(self._on_event):
             try:
                 self._on_event(msg)
             except Exception:
                 pass
+
+    def _record_turn_event(self, method: str, params: dict[str, Any]) -> None:
+        if method in ("item/agentMessage/delta", "agentMessage/delta"):
+            delta = str(params.get("delta") or params.get("text") or "")
+            if delta:
+                self.last_assistant_text += delta
+        elif method in ("item/started", "item/completed"):
+            item = params.get("item") if isinstance(params.get("item"), dict) else {}
+            self._record_item(item)
+        elif method == "error":
+            self._note_turn_error(params.get("error") or params)
+        elif method.startswith("item/"):
+            self._item_progress = True
 
     def _read_until_id(self, req_id: int) -> dict[str, Any]:
         while True:
@@ -370,7 +425,6 @@ class CodexAppServerClient:
         approval_policy: str | None = None,
         sandbox: str | None = None,
     ) -> dict[str, Any]:
-        self.last_assistant_text = ""
         params: dict[str, Any] = {"threadId": thread_id, "input": [{"type": "text", "text": prompt_text}]}
         if approval_policy:
             params["approvalPolicy"] = approval_policy
@@ -385,13 +439,29 @@ class CodexAppServerClient:
                 raise ValueError(f"Unsupported Codex sandbox mode: {sandbox!r}")
             params["sandboxPolicy"] = {"type": policy_types[sandbox]}
         if self._seat_id:
-            self._require_ready(self._seat_id)
             params.update(self._seat_params())
             params["sandboxPolicy"] = {"type": "externalSandbox", "networkAccess": "restricted"}
+        for attempt in range(2):
+            if self._seat_id:
+                self._require_ready(self._seat_id)
+            self.last_assistant_text = self.last_error_message = self.last_turn_id = ""
+            self._turn_thread_id = thread_id
+            self.last_error_info = None
+            self._item_progress = False
+            self._turn_errors.clear()
+            try:
+                return self._run_turn(thread_id, params)
+            except _TurnFailed:
+                if attempt or not self._retryable_disconnect():
+                    raise
+                time.sleep(2.0)
+
+    def _run_turn(self, thread_id: str, params: dict[str, Any]) -> dict[str, Any]:
         event_start = len(self.events)
         resp = self.request("turn/start", params)
         if "error" in resp:
-            raise RuntimeError(f"Codex turn/start failed: {resp['error']}")
+            self._note_turn_error(resp["error"])
+            raise _TurnFailed(f"Codex turn/start failed: {resp['error']}")
         res = dict(resp.get("result") or {})
         turn_obj = res.get("turn") if isinstance(res.get("turn"), dict) else {}
         self.last_turn_id = str(turn_obj.get("id") or res.get("turnId") or "")
@@ -440,15 +510,21 @@ class CodexAppServerClient:
                     continue
                 status = completed.get("status") or msg["method"].split("/")[-1]
                 if status != "completed":
+                    if status != "failed":
+                        raise RuntimeError(f"Codex turn {status}")
+                    for item in completed.get("items") or []:
+                        self._record_item(item)
                     error = completed.get("error") or event.get("error") or {}
-                    detail = error.get("codexErrorInfo") if isinstance(error, dict) else None
+                    self._note_turn_error(error)
+                    detail = self.last_error_info
                     if isinstance(detail, dict):
                         reason, data = next(iter(detail.items()), ("", {}))
                         code = data.get("httpStatusCode") if isinstance(data, dict) else None
                         if code == 401:
                             raise RuntimeError("Codex API HTTP 401 Unauthorized: model provider rejected the credentials")
                         detail = f"{reason} (HTTP {code})" if code else reason
-                    raise RuntimeError(f"Codex turn {status}" + (f": {detail}" if detail else ""))
+                    reason = ": ".join(filter(None, (detail, self.last_error_message)))
+                    raise _TurnFailed(f"Codex turn {status}" + (f": {reason}" if reason else ""))
                 return
 
 

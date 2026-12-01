@@ -2,6 +2,23 @@
 
 > 设计：[00-OVERVIEW.md](00-OVERVIEW.md) · 详细设计：[10-DETAILED-INDEX.md](10-DETAILED-INDEX.md) · v5.0 Glass Lab：[../v5/00-MASTER-PLAN.md](../v5/00-MASTER-PLAN.md)
 
+## 5.4.1 — 三题端到端实测修复包：CTMM 归因净化、隔离流水线合流、ACP 兼容与一键整组派发
+
+> 需重启守护进程生效；建议同步重编安装 `Parhelion.app`（`5.4.1` build `60`）。
+
+- **CTMM WhisperCard 归因防污染与空心蒸馏拦截**：
+  - `cli/opsb_core/guidance/monitor.py` 与 `config.py` 新增 `whisper_win_speedup_min`（默认 `1.03`）与 `whisper_min_lag_sec`（默认 `10s`），并核对测试启动时间晚于下发时间，杜绝负提速/退化或在途测试被误算为 `next_best` 客观胜利与 Bandit 胜率。
+  - `cli/opsb_core/memory/distiller.py` 扩展过滤空心 `probe` 摘要与纯后勤/DNS/分支同步抱怨文本，避免无机制噪声落入 `crystals.jsonl`。
+- **隔离 Codex 流水线 `integrator` 跨席位安全同步**：
+  - `cli/opsb_core/agents/seat_checkout.py`、`seat_environment.py`、`adapters.py` 与 `seat_plan.py` 新增 `snapshot_refs` / `sync_refs`，严守 `public_file` 白名单，启动与每轮前自动将同题已发布 `sprint-impl-*` / `board-champion` / `latest-pass` 同步到容器内 `refs/remotes/squad/*`，断网 Colima 下即可直接 `git merge --squash squad/sprint-impl-*` 完成合流。
+- **工作树与多 Harness 稳定性修复**：
+  - `cli/opsb_core/drivers/brief.py` 与 `seat_checkout.py` 在复用已有工作树前自动检测并恢复 `(detached HEAD)`（保留提交与未提交改动），修复 Codex 启动时 `symbolic-ref` 退出 128 崩溃。
+  - `cli/opsb_core/drivers/antigravity_acp.py` 兼容 `agy acp 1.5.20` 启动目录超时返回 `models: null` 的场景，在目录缺失时回落直接调用 `session/set_model`。
+  - `cli/opsb_core/drivers/codex_appserver.py` 对零工具调用、零输出的瞬时传输/路由断连（如 `workspace routing discovery failed` / `responseStreamDisconnected`）增加 1 次退避重试，绝不重试 401/402/429 鉴权或配额故障。
+- **GUI 一键整组协作与 S1 Host/Event 倒挂告警**：
+  - `Sources/Parhelion/Core/DaemonClient+Agents.swift`、`AgentMeshSpawnSheet.swift`、`AgentMeshView.swift` 及 `AgentMeshView+Navigation.swift` 在派发弹窗中新增「整组协作（`pipeline` / `dual` / `full` / `explore` / `race`）」一键启动与席位预览，并新增 `ParhelionTests` Swift 测试目标。
+  - `scheduler/health.py` 在 S1 体检中新增 `host_overhead_inversion` 告警：当同输入 `profiler` 变快但 `event_min_us` 相对基线恶化超 1.5× 且差值 ≥ 30 µs（如每次调用 `aclrtMalloc/Free` 隐藏在 `msprof` 之外）时即时标黄降权。
+
 ## 5.4.0 — 全量提交审计驱动的“快·好·省”提交引擎升级与 CTMM 生产加固
 
 > 需重启守护进程生效；建议同步重编安装 `Parhelion.app`（`5.4.0` build `59`）。

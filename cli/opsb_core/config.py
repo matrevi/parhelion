@@ -201,6 +201,8 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "whisper_max_bytes": 1620,
         "whisper_cooldown_min": 20,
         "whisper_min_score": 0.45,
+        "whisper_win_speedup_min": 1.03,
+        "whisper_min_lag_sec": 10,
         "streak_speedup_guard": 1.05,
         "novelty_jaccard_max": 0.75,
         "crystal_max_tokens": 180,

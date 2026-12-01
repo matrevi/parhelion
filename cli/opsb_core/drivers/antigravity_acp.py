@@ -193,7 +193,7 @@ class AcpSessionClient:
                 else:
                     yield item
 
-        setting = next((o for o in session.get("configOptions", []) if o.get("id") == "model"
+        setting = next((o for o in (session.get("configOptions") or []) if o.get("id") == "model"
                         or o.get("category") == "model"), None)
         if setting:
             matches = [item["value"] for item in options(setting.get("options", []))
@@ -216,6 +216,8 @@ class AcpSessionClient:
         if not ids and norm:
             ids = [m["modelId"] for m in models
                    if names(m.get("name", "")).endswith(norm) or names(m.get("modelId", "")).endswith(norm)]
+        if setting is None and not models:
+            ids = [model]  # agy can time out the catalog while still accepting an exact model ID.
         if len(ids) == 1:
             resp = self.request("session/set_model", {"sessionId": sid, "modelId": ids[0]})
             if "result" in resp and "error" not in resp:

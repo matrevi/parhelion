@@ -1,6 +1,45 @@
 import Foundation
 
+struct SprintSquadRequest {
+    let driver: String
+    let problem: String
+    let mode: String
+    let seats: Int?
+
+    var body: [String: Any] {
+        var target: [String: Any] = ["title": problem, "mode": mode]
+        if let seats { target["seats"] = seats }
+        return ["driver": driver, "mode": mode, "enable_auto_submit": false, "problems": [target]]
+    }
+}
+
+private struct SprintSquadResponse: Decodable {
+    struct Assignment: Decodable {
+        let seat: String
+        let state: String
+        let reason: String?
+    }
+    let ok: Bool
+    let assignments: [Assignment]
+}
+
 extension DaemonClient {
+    func startSprintSquad(
+        workspace: String, host: String, driver: String,
+        problem: String, mode: String, seats: Int?
+    ) async throws {
+        let request = SprintSquadRequest(driver: driver, problem: problem, mode: mode, seats: seats)
+        let data = try await requestAuthedData(
+            method: "POST", path: "/v1/agents/sprint", body: request.body,
+            workspace: workspace, host: host, timeout: 90
+        )
+        let response = try await Self.decodeOffMain(SprintSquadResponse.self, from: data)
+        if !response.ok {
+            let blocked = response.assignments.filter { $0.state == "blocked" }
+            throw DaemonClientError.daemonUnavailable(blocked.map { "\($0.seat): \($0.reason ?? $0.state)" }.joined(separator: "\n"))
+        }
+    }
+
     func fetchAgentMesh(workspace: String, host: String) async throws -> AgentMeshHotState? {
         let data = try await requestAuthedData(
             method: "GET", path: "/v1/agents", workspace: workspace, host: host, timeout: 6.0
