@@ -98,7 +98,7 @@ struct ParhelionApp: App {
             SettingsRootView()
                 .environmentObject(store)
                 .environmentObject(hotStore)
-                .frame(width: 680, height: 520)
+                .frame(width: 900, height: 600)
         }
     }
 }

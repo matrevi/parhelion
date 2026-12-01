@@ -141,7 +141,7 @@ struct AppRouterView: View {
                 SettingsRootView()
                     .environmentObject(store)
             }
-            .frame(width: 710, height: 540)
+            .frame(width: 900, height: 600)
         }
     }
 

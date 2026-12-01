@@ -333,3 +333,10 @@ def test_cli_cannlab_account_and_status(tmp_path: Path):
     assert r2.returncode == 0
     d2 = json.loads(r2.stdout)
     assert d2["ok"] and any(a["id"] == "u2" for a in d2["accounts"])
+
+
+def test_normalize_web_token_variants():
+    assert cannlab_quota.normalize_web_token("  eyJabc.def  ") == "eyJabc.def"
+    assert cannlab_quota.normalize_web_token("Bearer eyJabc.def") == "eyJabc.def"
+    assert cannlab_quota.normalize_web_token('GITCODE_ACCESS_TOKEN=eyJabc.def; Path=/') == "eyJabc.def"
+    assert cannlab_quota.normalize_web_token('"eyJabc.def"') == "eyJabc.def"

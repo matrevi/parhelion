@@ -34,11 +34,12 @@ struct DriverSuspensionBanner: View {
                                 .font(.system(size: 9, design: .monospaced)).foregroundStyle(.secondary)
                                 .lineLimit(2)
                         }
-                        Spacer()
+                        .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
                         Button(lang.tr("解除暂停", "Resume")) {
                             Task { await resume(row.driver) }
                         }
                         .controlSize(.small)
+                        .fixedSize()
                         .disabled(resuming.contains(row.driver))
                         .help(lang.tr("确认供应商已恢复后解除；之后可重新派发 worker",
                                       "Release after the provider recovered; workers can then be dispatched again"))

@@ -7,7 +7,7 @@ from typing import Any
 
 from . import cannlab_tunnels
 from .cannlab_core import load_accounts, now_iso, profiles_dir, run_cannlab, save_accounts, validate_account_id
-from .cannlab_quota import fetch_account_quota
+from .cannlab_quota import fetch_account_quota, normalize_web_token
 
 
 def add_account(
@@ -73,7 +73,7 @@ def set_web_token(account_id: str, web_token: str) -> dict[str, Any]:
     found = None
     for a in accounts:
         if a["id"] == account_id:
-            a["web_token"] = web_token.strip()
+            a["web_token"] = normalize_web_token(web_token)
             found = a
             break
     if found is None:

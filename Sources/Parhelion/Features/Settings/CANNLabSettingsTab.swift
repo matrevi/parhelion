@@ -21,10 +21,11 @@ struct CANNLabSettingsTab: View {
     var body: some View {
         HSplitView {
             leftAccountsPane
-                .frame(minWidth: 230, idealWidth: 255, maxWidth: 290)
-                .padding(.trailing, 8)
+                .frame(minWidth: 210, idealWidth: 230, maxWidth: 260)
+                .padding(.trailing, 10)
             rightDetailPane
-                .padding(.leading, 10)
+                .frame(minWidth: 560)
+                .padding(.leading, 12)
         }
         .task {
             await store.reloadCANNLabStatus()
@@ -114,21 +115,28 @@ struct CANNLabSettingsTab: View {
                 .fill(acct.authenticated ? Color.green : Color.orange)
                 .frame(width: 7, height: 7)
             VStack(alignment: .leading, spacing: 2) {
-                HStack(spacing: 4) {
-                    Text(acct.label).font(.system(size: 12, weight: .bold))
-                    if let user = acct.username, !user.isEmpty {
-                        Text("@\(user)").font(.system(size: 10, design: .monospaced)).foregroundStyle(.secondary)
-                    }
+                Text(acct.label)
+                    .font(.system(size: 12, weight: .bold))
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                if let user = acct.username, !user.isEmpty {
+                    Text("@\(user)")
+                        .font(.system(size: 10, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
                 }
                 HStack(spacing: 6) {
                     Text(acct.authenticated
                          ? lang.tr("\(acct.environments.count) 台 · 运行 \(running)", "\(acct.environments.count) envs · \(running) up")
                          : lang.tr("未登录", "Signed out"))
                         .font(.system(size: 10)).foregroundStyle(.secondary)
+                        .lineLimit(1)
                     if let q = npuQuota, let rem = q.remaining {
                         Text("\(q.type) \(String(format: "%.1fh", rem))")
                             .font(.system(size: 10, weight: .semibold, design: .monospaced))
                             .foregroundStyle(q.status == "enough" ? .green : .red)
+                            .lineLimit(1)
                     }
                 }
             }
@@ -169,45 +177,59 @@ struct CANNLabSettingsTab: View {
     }
 
     private func accountHeader(_ acct: CANNLabAccount) -> some View {
-        SurfaceCard(padding: 10) {
-            HStack(spacing: 10) {
-                VStack(alignment: .leading, spacing: 3) {
-                    HStack(spacing: 6) {
-                        Text(acct.label).font(.system(size: 13.5, weight: .bold))
-                        SemanticPill(text: acct.authenticated ? (acct.username ?? "ONLINE") : lang.tr("未登录", "SIGNED OUT"), compact: true)
-                        if acct.useSystemHome {
-                            SemanticPill(text: lang.tr("系统默认", "DEFAULT"), compact: true)
+        SurfaceCard(padding: 12) {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(alignment: .center, spacing: 8) {
+                    Text(acct.label)
+                        .font(.system(size: 14, weight: .bold))
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                    SemanticPill(text: acct.authenticated ? (acct.username ?? "ONLINE") : lang.tr("未登录", "SIGNED OUT"), compact: true)
+                        .fixedSize()
+                    if acct.useSystemHome {
+                        SemanticPill(text: lang.tr("系统默认", "DEFAULT"), compact: true)
+                            .fixedSize()
+                    }
+                    Spacer(minLength: 8)
+                    if !acct.useSystemHome {
+                        Button(role: .destructive) {
+                            Task { await store.removeCANNLabAccount(acct.id) }
+                        } label: {
+                            Image(systemName: "trash")
                         }
+                        .controlSize(.small)
+                        .help(lang.tr("移除该账号配置", "Remove Account"))
                     }
+                }
+
+                HStack(alignment: .center, spacing: 8) {
                     Text(acct.useSystemHome ? "~/Library/Application Support/cannlab" : acct.profileDir)
-                        .font(.system(size: 10, design: .monospaced)).foregroundStyle(.secondary).lineLimit(1)
-                }
-                Spacer()
-                Button(acct.authenticated ? lang.tr("重新登录", "Re-Auth") : lang.tr("OAuth 登录", "Sign In")) {
-                    loginTargetAccount = acct
-                }
-                .buttonStyle(.borderedProminent)
-                .controlSize(.small)
-
-                Button(lang.tr("网页 Token (卡时)", "Web Token")) {
-                    webTokenTargetAccount = acct
-                }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-
-                if acct.authenticated {
-                    Button(lang.tr("登出", "Logout")) {
-                        Task { await store.logoutCANNLabAccount(acct.id) }
+                        .font(.system(size: 10, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                    Spacer(minLength: 8)
+                    Button(acct.authenticated ? lang.tr("重新登录", "Re-Auth") : lang.tr("OAuth 登录", "Sign In")) {
+                        loginTargetAccount = acct
                     }
+                    .buttonStyle(.borderedProminent)
                     .controlSize(.small)
-                }
-                if !acct.useSystemHome {
-                    Button(role: .destructive) {
-                        Task { await store.removeCANNLabAccount(acct.id) }
-                    } label: {
-                        Image(systemName: "trash")
+                    .fixedSize()
+
+                    Button(lang.tr("卡时 Token", "Quota Token")) {
+                        webTokenTargetAccount = acct
                     }
+                    .buttonStyle(.bordered)
                     .controlSize(.small)
+                    .fixedSize()
+
+                    if acct.authenticated {
+                        Button(lang.tr("登出", "Logout")) {
+                            Task { await store.logoutCANNLabAccount(acct.id) }
+                        }
+                        .controlSize(.small)
+                        .fixedSize()
+                    }
                 }
             }
         }

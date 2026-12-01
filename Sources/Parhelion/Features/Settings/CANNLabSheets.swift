@@ -196,13 +196,14 @@ struct CANNLabWebTokenSheet: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text(lang.tr("配置 GitCode 网页 Token（用于同步平台卡时）", "GitCode Web Token (Card-Hours Quota)"))
+            Text(lang.tr("配置 GitCode 卡时 Token（GITCODE_ACCESS_TOKEN）", "GitCode Quota Token (GITCODE_ACCESS_TOKEN)"))
                 .font(.system(size: 14, weight: .bold))
-            Text(lang.tr("CANNLab CLI 本身的 OAuth 暂不开放卡时接口；如需实时读取 A2/A3/A5 剩余卡时与积分，请粘贴 GitCode 网页端 localStorage 中的 access_token（仅存于本机 0600 凭据文件，对 worker 沙箱禁读）。",
-                         "CANNLab CLI OAuth does not expose billing quotas directly. Paste your GitCode web access_token to fetch live A2/A3/A5 card-hours and points (stored locally at 0600, denied to workers)."))
+            Text(lang.tr("CANNLab CLI 本身的 OAuth 暂不开放卡时接口；如需实时读取 A2/A3/A5 剩余卡时与积分，请在浏览器打开 gitcode.com → F12 → Application → Cookies → https://gitcode.com，复制 GITCODE_ACCESS_TOKEN（以 eyJ... 开头）粘贴到下方（支持带 Bearer 前缀，仅存于本机 0600 文件，对 worker 沙箱禁读）。",
+                         "CANNLab CLI OAuth does not expose billing quotas directly. Open gitcode.com → DevTools → Application → Cookies → https://gitcode.com and paste GITCODE_ACCESS_TOKEN (starts with eyJ...; stored locally at 0600, denied to workers)."))
                 .font(.system(size: 11)).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
 
-            SecureField("access_token", text: $token)
+            SecureField("GITCODE_ACCESS_TOKEN (eyJ...)", text: $token)
                 .textFieldStyle(.roundedBorder)
                 .font(.system(size: 11, design: .monospaced))
 

@@ -20,13 +20,23 @@ struct CANNLabServerCardView: View {
             VStack(alignment: .leading, spacing: 8) {
                 HStack(spacing: 8) {
                     Circle().fill(statusColor(env.status)).frame(width: 8, height: 8)
-                    Text(env.name).font(.system(size: 12.5, weight: .bold))
-                    SemanticPill(text: env.status, compact: true)
-                    SemanticPill(text: env.computeType, compact: true)
-                    Text(env.desc).font(.system(size: 10.5, design: .monospaced)).foregroundStyle(.secondary)
-                    Spacer()
-                    if isPrimary { SemanticPill(text: lang.tr("主主机", "MAIN"), compact: true) }
-                    if inPool { SemanticPill(text: lang.tr("设备池", "POOL"), compact: true) }
+                    Text(env.name)
+                        .font(.system(size: 13, weight: .bold))
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
+                    SemanticPill(text: env.status, compact: true).fixedSize()
+                    SemanticPill(text: env.computeType, compact: true).fixedSize()
+                    Spacer(minLength: 6)
+                    if isPrimary { SemanticPill(text: lang.tr("主主机", "MAIN"), compact: true).fixedSize() }
+                    if inPool { SemanticPill(text: lang.tr("设备池", "POOL"), compact: true).fixedSize() }
+                }
+
+                if !env.desc.isEmpty {
+                    Text(env.desc)
+                        .font(.system(size: 11, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
                 }
 
                 if let msg = env.errorMessage, !msg.isEmpty {
@@ -143,8 +153,10 @@ struct CANNLabServerCardView: View {
                     Button(lang.tr("设为主 NPU", "Set as Main NPU")) { connect(activate: true, pool: true) }
                     Button(lang.tr("加入设备池", "Join Device Pool")) { connect(pool: true) }
                 }
+                .fixedSize()
             } else {
                 Button(lang.tr("连接 SSH (CPU)", "Connect SSH (CPU)")) { connect() }
+                    .fixedSize()
             }
         }.buttonStyle(.bordered).controlSize(.small).disabled(busy)
     }

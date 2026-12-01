@@ -128,9 +128,21 @@ def parse_overview_payload(raw: dict[str, Any], *, unlimited: bool = False) -> d
     }
 
 
+def normalize_web_token(raw: str) -> str:
+    """Clean pasted GitCode web token (supports raw JWT, `Bearer ...`, or `GITCODE_ACCESS_TOKEN=...`)."""
+    tok = str(raw or "").strip().strip("\"'").strip()
+    if tok.lower().startswith("bearer "):
+        tok = tok[7:].strip()
+    if tok.startswith("GITCODE_ACCESS_TOKEN="):
+        tok = tok.split("=", 1)[1].strip()
+    if ";" in tok:
+        tok = tok.split(";", 1)[0].strip()
+    return tok.strip("\"'").strip()
+
+
 def fetch_account_quota(account: dict[str, Any], *, timeout: float = 8.0) -> dict[str, Any]:
     """Fetch remote GitCode CANNLab card-hours quota if `web_token` is configured."""
-    token = str(account.get("web_token") or "").strip()
+    token = normalize_web_token(str(account.get("web_token") or ""))
     if not token:
         return {
             "quota_status": "unconfigured",
@@ -138,12 +150,13 @@ def fetch_account_quota(account: dict[str, Any], *, timeout: float = 8.0) -> dic
             "items": [],
             "providers": [],
             "fetched_at": now_iso(),
-            "error": "未配置 GitCode 网页 Token，仅显示本机观测运行时长与状态",
+            "error": "未配置 GITCODE_ACCESS_TOKEN，仅显示本机观测运行时长与状态",
         }
     req = urllib.request.Request(
         GITCODE_OVERVIEW_URL,
         headers={
             "Authorization": f"Bearer {token}",
+            "Cookie": f"GITCODE_ACCESS_TOKEN={token}",
             "Accept": "application/json",
             "Origin": "https://gitcode.com",
             "Referer": "https://gitcode.com/org/cann/cannlab/environment",

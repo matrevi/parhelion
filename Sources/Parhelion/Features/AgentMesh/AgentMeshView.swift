@@ -47,7 +47,8 @@ struct AgentMeshView: View {
                     onJumpSubagent: { jumpToSubagent($0) },
                     onJumpWorker: { jumpToWorker($0) }
                 )
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity)
+                .layoutPriority(1)
 
                 Divider()
 

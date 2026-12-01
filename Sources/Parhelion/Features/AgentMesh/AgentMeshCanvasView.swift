@@ -112,9 +112,10 @@ struct AgentMeshCanvasView: View {
                     .padding(.trailing, 14)
                     .padding(.vertical, 14)
                 }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity)
             }
         }
+        .clipped()
         .overlayPreferenceValue(MeshConnectionAnchors.self) { anchors in
             GeometryReader { geometry in
                 if let source = anchors["bus"] {

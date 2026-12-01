@@ -60,22 +60,26 @@ struct AgentProblemSquadLaneView: View {
             .anchorPreference(key: MeshConnectionAnchors.self, value: .leading) { ["problem:" + squad.problem: $0] }
 
             if isPipeline {
-                HStack(spacing: 6) {
-                    ForEach(Array(workers.enumerated()), id: \.element.id) { idx, w in
-                        if idx > 0 {
-                            Image(systemName: "chevron.right")
-                                .font(.system(size: 10, weight: .bold))
-                                .foregroundStyle(.secondary)
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 6) {
+                        ForEach(Array(workers.enumerated()), id: \.element.id) { idx, w in
+                            if idx > 0 {
+                                Image(systemName: "chevron.right")
+                                    .font(.system(size: 10, weight: .bold))
+                                    .foregroundStyle(.secondary)
+                            }
+                            AgentExternalWorkerCard(
+                                worker: w,
+                                lang: lang,
+                                isSelected: selection == .worker(w.agentId),
+                                onTap: { onSelect(.worker(w.agentId)) },
+                                onJump: { onJumpWorker(w) },
+                                onHoverChange: { onHoverWorker(w.agentId, $0) }
+                            )
+                            .frame(width: 220)
                         }
-                        AgentExternalWorkerCard(
-                            worker: w,
-                            lang: lang,
-                            isSelected: selection == .worker(w.agentId),
-                            onTap: { onSelect(.worker(w.agentId)) },
-                            onJump: { onJumpWorker(w) },
-                            onHoverChange: { onHoverWorker(w.agentId, $0) }
-                        )
                     }
+                    .padding(.vertical, 1)
                 }
             } else {
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 205), spacing: 8)], spacing: 8) {
