@@ -23,17 +23,18 @@ from .cannlab_core import (
     logins_dir,
     now_iso,
     run_cannlab,
+    validate_account_id,
 )
 
 AUTH_URL_RE = re.compile(r"https://[^\s\r\n]+oauth/authorize[^\s\r\n]+")
 
 
 def _login_state_path(account_id: str) -> Path:
-    return logins_dir() / f"{account_id}.json"
+    return logins_dir() / f"{validate_account_id(account_id)}.json"
 
 
 def _login_callback_path(account_id: str) -> Path:
-    return logins_dir() / f"{account_id}.callback"
+    return logins_dir() / f"{validate_account_id(account_id)}.callback"
 
 
 def read_whoami(account: dict[str, Any]) -> dict[str, Any]:

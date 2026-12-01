@@ -8,7 +8,6 @@ struct CANNLabSettingsTab: View {
     @UIState private var loginTargetAccount: CANNLabAccount? = nil
     @UIState private var webTokenTargetAccount: CANNLabAccount? = nil
     @UIState private var pollTarget: (accountId: String, env: CANNLabEnvironment)? = nil
-    @UIState private var showExternalHosts: Bool = false
     @UIState private var isTestingSSH: Bool = false
     @UIState private var isDeployingProbe: Bool = false
 
@@ -163,7 +162,7 @@ struct CANNLabSettingsTab: View {
                         .font(.system(size: 12)).foregroundStyle(.secondary)
                 }
 
-                externalHostsSection
+                ExternalSSHHostsSection()
             }
             .padding(.bottom, 10)
         }
@@ -312,37 +311,6 @@ struct CANNLabSettingsTab: View {
                 .background(RoundedRectangle(cornerRadius: 7).fill(Color.primary.opacity(0.04)))
             }
         }
-    }
-
-    private var externalHostsSection: some View {
-        let externals = status?.externalSshHosts ?? []
-        return DisclosureGroup(
-            lang.tr("其他外部 SSH 主机（非 CANNLab，共 \(externals.count) 台）", "External SSH Hosts (\(externals.count))"),
-            isExpanded: $showExternalHosts
-        ) {
-            VStack(spacing: 4) {
-                ForEach(externals) { host in
-                    let isPrimary = host.alias == store.activeSSHHost
-                    let inPool = isPrimary || store.sshPool.contains(host.alias)
-                    HStack {
-                        Text(host.alias).font(.system(size: 11, weight: .semibold, design: .monospaced))
-                        Text("\(host.user)@\(host.hostname):\(host.port)")
-                            .font(.system(size: 10, design: .monospaced)).foregroundStyle(.secondary)
-                        Spacer()
-                        Toggle(lang.tr("设备池", "Pool"), isOn: Binding(
-                            get: { inPool },
-                            set: { m in Task { await store.setDevicePool(host.alias, member: m) } }
-                        )).toggleStyle(.checkbox).controlSize(.mini).disabled(isPrimary)
-                        Button(lang.tr("设为主", "Main")) {
-                            Task { await store.selectSSHHost(host.alias) }
-                        }.controlSize(.mini).disabled(isPrimary)
-                    }
-                    .padding(.vertical, 2)
-                }
-            }
-            .padding(.top, 4)
-        }
-        .font(.system(size: 11.5))
     }
 
     private func quotaStatusLabel(_ raw: String) -> String {

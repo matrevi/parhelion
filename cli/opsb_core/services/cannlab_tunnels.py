@@ -3,13 +3,17 @@ from __future__ import annotations
 
 import re
 import socket
+import subprocess
 import time
 from pathlib import Path
 from typing import Any, Callable
 
 from ..config import ConfigRepository
 from ..device_hosts import device_hosts, set_pool
-from .cannlab_core import account_cannlab_dir, get_account, load_accounts, run_cannlab, status_name
+from .cannlab_core import (
+    account_cannlab_dir, environment_compute_spec, file_lock, get_account, load_accounts,
+    parhelion_home, run_cannlab, status_name,
+)
 from .ssh_service import parse_ssh_hosts, upsert_ssh_config_block
 
 
@@ -103,11 +107,51 @@ def ensure_account_key_symlink(account: dict[str, Any]) -> str:
 
 
 def default_alias(account: dict[str, Any], env_info: dict[str, Any]) -> str:
-    ctype = str(env_info.get("compute_type") or "").upper()
+    ctype, _, _ = environment_compute_spec(env_info)
     prefix = "npu" if ctype == "NPU" else "cpu"
     acct_part = "" if account.get("use_system_home") else f"-{account['id']}"
     name_part = re.sub(r"[^a-zA-Z0-9_-]+", "", str(env_info.get("name") or "")).lower()[-5:]
     return f"cl-{prefix}{acct_part}-{name_part}" if name_part else f"cl-{prefix}{acct_part}"
+
+
+def flush_ssh_control_master(host_alias: str) -> bool:
+    """Close the shared OpenSSH master, if the alias currently resolves to one."""
+    try:
+        result = subprocess.run(
+            ["ssh", "-O", "exit", "-o", "ControlPath=/tmp/opsb-ssh-%C", "-o", "BatchMode=yes", "--", host_alias],
+            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=2.0,
+        )
+        return result.returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+
+
+def _next_cpu_alias(used: set[str]) -> str:
+    alias = "cpu"
+    number = 1
+    while alias in used:
+        number += 1
+        alias = f"cpu{number}"
+    return alias
+
+
+def _write_tunnel_host(
+    host_alias: str, chosen_port: int, user_name: str, key_ref: str, existing_hosts: list[dict[str, Any]],
+) -> None:
+    # %C includes host, user and port. After rewriting the block ssh cannot find the old socket.
+    previous = next((h for h in existing_hosts if h["alias"].lower() == host_alias.lower()), None)
+    if previous and (previous.get("hostname"), previous.get("user"), previous.get("port")) != ("127.0.0.1", user_name, chosen_port):
+        flush_ssh_control_master(host_alias)
+    upsert_ssh_config_block({
+        "alias": host_alias,
+        "hostname": "127.0.0.1",
+        "port": chosen_port,
+        "user": user_name,
+        "identity_file": key_ref,
+        "identities_only": True,
+        "strict_host_key_checking": "accept-new",
+    })
+    flush_ssh_control_master(host_alias)
 
 
 def connect_environment(
@@ -118,6 +162,8 @@ def connect_environment(
     local_port: int = 0,
     activate: bool = False,
     pool: bool = False,
+    set_primary: bool = False,
+    force_npu_bind: bool = False,
     start_if_stopped: bool = False,
     runner: Callable[..., dict[str, Any]] = run_cannlab,
     port_free_fn: Callable[[int], bool] = is_port_free,
@@ -127,6 +173,9 @@ def connect_environment(
     acct = get_account(account_id)
     if acct is None:
         return {"ok": False, "error": f"未找到账号: {account_id}"}
+    alias = alias.strip()
+    if alias and not re.fullmatch(r"[\w.][\w.-]*", alias, re.ASCII):
+        return {"ok": False, "error": "Invalid SSH host alias"}
 
     show = runner(acct, ["env", "show", env_id], timeout=12.0)
     if not show["ok"] or not isinstance(show["data"], dict):
@@ -140,77 +189,100 @@ def connect_environment(
         if not started.get("ok"):
             return started
 
-    existing = next((f for f in list_port_forwards(acct, runner=runner) if f["env_id"] == env_id), None)
-    if existing and existing.get("local_port"):
-        chosen_port = int(existing["local_port"])
-        op_id = existing["id"]
-    else:
-        chosen_port = pick_local_port(acct, preferred=local_port, port_free_fn=port_free_fn, runner=runner)
-        pf = runner(
-            acct,
-            ["port-forward", "--background", "--no-start", "--local-port", str(chosen_port), env_id, "22"],
-            timeout=25.0,
-        )
-        if not pf["ok"]:
-            return {"ok": False, "error": (pf.get("error") or {}).get("message") or "端口转发建立失败", "detail": pf}
-        op_id = str(((pf.get("data") or {}).get("operation") or {}).get("id") or "")
-        time.sleep(0.4)
+    compute_type, _, _ = environment_compute_spec(env_info)
+    activate = activate or set_primary
+    with file_lock(parhelion_home() / "cannlab-tunnels.lock"):
+        cfg = ConfigRepository.load()
+        existing_hosts = parse_ssh_hosts(cfg)
+        protected = {name.lower() for name in device_hosts(cfg)}
+        local_hosts = [h for h in existing_hosts if h.get("hostname") in ("127.0.0.1", "localhost")]
+        ssh_only = compute_type == "CPU" and not force_npu_bind
+        # A free port can still be the configured endpoint of an offline device.
+        if ssh_only and any(h["alias"].lower() in protected and h["port"] == local_port for h in local_hosts):
+            local_port = 0
 
-    key_ref = ensure_account_key_symlink(acct)
-    if not key_ref:
-        runner(acct, ["reset", "ssh-credentials", env_id], timeout=15.0)
+        existing = next((f for f in list_port_forwards(acct, runner=runner) if f["env_id"] == env_id), None)
+        if existing and existing.get("local_port"):
+            chosen_port = int(existing["local_port"])
+            op_id = existing["id"]
+        else:
+            chosen_port = pick_local_port(acct, preferred=local_port, port_free_fn=port_free_fn, runner=runner)
+            pf = runner(
+                acct,
+                ["port-forward", "--background", "--no-start", "--local-port", str(chosen_port), env_id, "22"],
+                timeout=25.0,
+            )
+            if not pf["ok"]:
+                return {"ok": False, "error": (pf.get("error") or {}).get("message") or "端口转发建立失败", "detail": pf}
+            op_id = str(((pf.get("data") or {}).get("operation") or {}).get("id") or "")
+            time.sleep(0.4)
+
         key_ref = ensure_account_key_symlink(acct)
+        if not key_ref:
+            runner(acct, ["reset", "ssh-credentials", env_id], timeout=15.0)
+            key_ref = ensure_account_key_symlink(acct)
 
-    cfg = ConfigRepository.load()
-    existing_hosts = parse_ssh_hosts(cfg)
-    matched = next(
-        (h for h in existing_hosts if h.get("hostname") in ("127.0.0.1", "localhost") and int(h.get("port") or 0) == chosen_port),
-        None,
-    )
-    host_alias = alias.strip() or (matched["alias"] if matched else default_alias(acct, env_info))
-    user_name = str(env_info.get("username") or "developer")
+        matched = next((h for h in local_hosts if h["port"] == chosen_port), None)
+        host_alias = alias or (matched["alias"] if matched else "")
+        warning = None
+        if ssh_only and (activate or pool or host_alias.lower() in protected):
+            warning = "CPU-only hosts use SSH only. To bind one as an NPU primary or pool member, specify --force-npu-bind."
+            activate = False
+            pool = False
+            if host_alias.lower() in protected:
+                host_alias = ""
+        if not host_alias:
+            if compute_type == "CPU":
+                host_alias = _next_cpu_alias(protected | {h["alias"].lower() for h in existing_hosts})
+            else:
+                host_alias = default_alias(acct, env_info)
+        user_name = str(env_info.get("username") or "developer")
+        _write_tunnel_host(host_alias, chosen_port, user_name, key_ref, existing_hosts)
 
-    upsert_ssh_config_block({
-        "alias": host_alias,
-        "hostname": "127.0.0.1",
-        "port": chosen_port,
-        "user": user_name,
-        "identity_file": key_ref,
-        "identities_only": True,
-        "strict_host_key_checking": "accept-new",
-    })
+        # ssh list overlays saved host records onto ~/.ssh/config. Keep a pre-existing record in sync.
+        cfg = ConfigRepository.load()
+        saved = next((h for h in cfg.get("custom_ssh_hosts") or [] if h.get("alias") == host_alias), None)
+        if saved is not None:
+            saved.update(hostname="127.0.0.1", port=chosen_port, user=user_name, identity_file=key_ref)
+        if activate:
+            cur_pool = device_hosts(cfg)
+            cfg["npu_ssh_host"] = host_alias
+            if cfg.get("npu_ssh_hosts") or pool:
+                set_pool(cfg, cur_pool + [host_alias])
+        elif pool:
+            set_pool(cfg, device_hosts(cfg) + [host_alias])
+        if activate or pool or saved is not None:
+            ConfigRepository.save(cfg)
 
-    if activate:
-        cur_pool = device_hosts(cfg)
-        cfg["npu_ssh_host"] = host_alias
-        if cfg.get("npu_ssh_hosts") or pool:
-            set_pool(cfg, cur_pool + [host_alias])
-        ConfigRepository.save(cfg)
-    elif pool:
-        set_pool(cfg, device_hosts(cfg) + [host_alias])
-        ConfigRepository.save(cfg)
-
-    return {
-        "ok": True,
-        "account_id": account_id,
-        "env_id": env_id,
-        "alias": host_alias,
-        "local_port": chosen_port,
-        "identity_file": key_ref,
-        "operation_id": op_id,
-        "active_host": cfg.get("npu_ssh_host", "npu"),
-        "pool": device_hosts(cfg),
-    }
+        return {
+            "ok": True,
+            "account_id": acct["id"],
+            "compute_type": compute_type,
+            "npu_bound": host_alias in device_hosts(cfg),
+            **({"warning": warning} if warning else {}),
+            "env_id": env_id,
+            "alias": host_alias,
+            "local_port": chosen_port,
+            "identity_file": key_ref,
+            "operation_id": op_id,
+            "active_host": cfg.get("npu_ssh_host", "npu"),
+            "pool": device_hosts(cfg),
+        }
 
 
 def disconnect_environment(account_id: str, env_id: str, *, runner: Callable[..., dict[str, Any]] = run_cannlab) -> dict[str, Any]:
     acct = get_account(account_id)
     if acct is None:
         return {"ok": False, "error": f"未找到账号: {account_id}"}
-    forwards = [f for f in list_port_forwards(acct, runner=runner) if f["env_id"] == env_id]
-    cancelled: list[str] = []
-    for fw in forwards:
-        res = runner(acct, ["operation", "cancel", fw["id"]], timeout=10.0)
-        if res["ok"]:
-            cancelled.append(fw["id"])
-    return {"ok": True, "account_id": account_id, "env_id": env_id, "cancelled": cancelled}
+    with file_lock(parhelion_home() / "cannlab-tunnels.lock"):
+        forwards = [f for f in list_port_forwards(acct, runner=runner) if f["env_id"] == env_id]
+        hosts = parse_ssh_hosts(ConfigRepository.load())
+        cancelled: list[str] = []
+        for fw in forwards:
+            res = runner(acct, ["operation", "cancel", fw["id"]], timeout=10.0)
+            if res["ok"]:
+                cancelled.append(fw["id"])
+                for host in hosts:
+                    if host.get("hostname") in ("127.0.0.1", "localhost") and host.get("port") == fw["local_port"]:
+                        flush_ssh_control_master(host["alias"])
+        return {"ok": True, "account_id": account_id, "env_id": env_id, "cancelled": cancelled}

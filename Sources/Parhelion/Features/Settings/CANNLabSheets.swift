@@ -284,9 +284,11 @@ struct CANNLabPollSheet: View {
                     TextField(lang.tr("SSH 别名 (可选)", "SSH alias (optional)"), text: $alias).textFieldStyle(.roundedBorder)
                     TextField(lang.tr("本地端口 (可选)", "Port (auto)"), text: $portText).textFieldStyle(.roundedBorder).frame(width: 110)
                 }
-                HStack(spacing: 16) {
-                    Toggle(lang.tr("设为 NPU 主主机", "Set as Main"), isOn: $activateMain).font(.system(size: 11))
-                    Toggle(lang.tr("加入设备池", "Join Device Pool"), isOn: $joinPool).font(.system(size: 11))
+                if env.isNPU {
+                    HStack(spacing: 16) {
+                        Toggle(lang.tr("设为 NPU 主主机", "Set as Main"), isOn: $activateMain).font(.system(size: 11))
+                        Toggle(lang.tr("加入设备池", "Join Device Pool"), isOn: $joinPool).font(.system(size: 11))
+                    }
                 }
             }
 
@@ -309,8 +311,8 @@ struct CANNLabPollSheet: View {
                             autoConnect: autoConnect,
                             alias: alias.trimmingCharacters(in: .whitespaces),
                             localPort: port,
-                            activate: activateMain,
-                            pool: joinPool
+                            activate: autoConnect && env.isNPU && activateMain,
+                            pool: autoConnect && env.isNPU && joinPool
                         )
                         dismiss()
                     }

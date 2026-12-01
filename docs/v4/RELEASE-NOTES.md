@@ -9,11 +9,11 @@
 - **多账号 CANNLab 凭据与配置隔离（CLI + GUI）**：
   - 新增 `cli/opsb_core/services/cannlab_core.py`、`cannlab_login.py`、`cannlab_service.py` 与 `opsb cannlab account add|login|logout|remove|web-token|import-zip`。
   - 默认自动识别系统 `cannlab` 主账号；其余账号使用独立 `~/.parhelion/cannlab-profiles/<id>` 隔离 `HOME`、`credentials.json`、私钥与隧道操作记录。支持无痕/手动回调（PTY `cannlab login --manual`）、浏览器回调与凭据 ZIP 导入。
-  - `cli/opsb_core/worker_sandbox.py` 将 `cannlab_accounts.json` 与 `cannlab-profiles` 纳入 macOS Seatbelt 禁读列表。
+  - `cli/opsb_core/worker_sandbox.py` 将 `cannlab_accounts.json`、`cannlab-profiles` 与 OAuth 回调目录 `cannlab-logins` 纳入 macOS Seatbelt 禁读列表。网页 Token 推荐通过 `web-token --stdin` 输入。
 - **1-N 服务器启停、隧道绑定与错误诊断**：
   - 支持单/多服务器并发或批量启停、异常重启恢复（`env recover`）与信息检查（`env inspect`）。
   - 结构化识别资源不足（`devenv.0003` / `unschedulable` / `no_resources`）、卡时耗尽（`quota_exhausted`）、认证失效（`auth_error`）、运行异常（`runtime_exception`）与隧道故障（`tunnel_error`）。
-  - `opsb cannlab connect` 自动建立后台 `cannlab port-forward` 隧道、软链账号私钥至 `~/.ssh/`、写入受管 `~/.ssh/config`（含 `IdentitiesOnly yes` 与 `StrictHostKeyChecking accept-new`），并可一键设为主主机或加入设备池。
+  - `opsb cannlab connect` 自动建立后台 `cannlab port-forward` 隧道、软链账号私钥至 `~/.ssh/`、写入受管 `~/.ssh/config`（含 `IdentitiesOnly yes` 与 `StrictHostKeyChecking accept-new`），NPU 可设为主机或加入设备池。CPU 默认仅连接 SSH；命令行显式传入 `--force-npu-bind` 后可绑定至 NPU 池。隧道切换端口或断开时会清理对应的 SSH ControlMaster。
 - **后台轮询抢卡（`opsb cannlab poll`）**：
   - 新增 `cli/opsb_core/services/cannlab_poll.py`，针对资源不足自动按配置间隔后台重试，遇到认证或额度错误立即停并报错；成功开机后可自动建立隧道并绑定 Parhelion 主机/设备池。
 - **卡时状态与设置界面替换**：

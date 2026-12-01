@@ -85,9 +85,9 @@ def upsert_ssh_config_block(entry: dict[str, Any]) -> None:
     lines.append(end_tag)
     block = "\n".join(lines) + "\n"
 
-    pattern = re.compile(re.escape(begin_tag) + r".*?" + re.escape(end_tag) + r"\n?", re.DOTALL)
+    pattern = re.compile(rf"^{re.escape(begin_tag)}$.*?^{re.escape(end_tag)}$\n?", re.MULTILINE | re.DOTALL)
     if pattern.search(existing):
-        updated = pattern.sub(block, existing)
+        updated = pattern.sub(lambda _: block, existing)
     else:
         sep = "\n" if (existing and not existing.endswith("\n")) else ""
         updated = existing + sep + "\n" + block

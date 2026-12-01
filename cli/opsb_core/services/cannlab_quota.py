@@ -11,9 +11,9 @@ from ..config import parse_iso, read_json
 from .cannlab_core import (
     DEVENV_ERROR_DETAILS,
     atomic_write_json,
+    environment_compute_spec,
     file_lock,
     now_iso,
-    parse_npu_spec,
     runtime_usage_path,
     status_name,
 )
@@ -195,7 +195,7 @@ def record_runtime_usage(account_id: str, envs: list[dict[str, Any]]) -> dict[st
             if not eid:
                 continue
             st = status_name(env.get("status"), env.get("error_code"))
-            npu_count, _ = parse_npu_spec(str(env.get("desc") or ""))
+            _, npu_count, _ = environment_compute_spec(env)
             er = env_map.setdefault(eid, {"running_since": None, "last_seen_running": None, "observed_hours": 0.0, "npu_count": npu_count})
             er["npu_count"] = npu_count
             if st == "RUNNING":

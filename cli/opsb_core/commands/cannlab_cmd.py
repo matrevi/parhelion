@@ -53,7 +53,14 @@ def _print_status_text(status: dict[str, Any]) -> int:
 
 
 def run_cannlab(args: argparse.Namespace) -> int:
-    cmd = getattr(args, "cannlab_cmd", "status")
+    try:
+        return _dispatch(args)
+    except ValueError as exc:
+        return _emit({"ok": False, "error": str(exc)}, bool(getattr(args, "json", False)))
+
+
+def _dispatch(args: argparse.Namespace) -> int:
+    cmd = args.cannlab_cmd
     as_json = bool(getattr(args, "json", False))
 
     if cmd == "status":
@@ -80,7 +87,7 @@ def run_cannlab(args: argparse.Namespace) -> int:
             st = cannlab_service.get_status(include_quota=False)
             return _emit({"ok": True, "accounts": st["accounts"]}, as_json)
         if sub == "add":
-            res = cannlab_service.add_account(account_id=args.id or "", label=args.label or "", use_system_home=args.system_home, port_base=args.port_base)
+            res = cannlab_service.add_account(account_id=args.id, label=args.label or "", use_system_home=args.system_home, port_base=args.port_base)
             return _emit(res, as_json)
         if sub == "remove":
             return _emit(cannlab_service.remove_account(args.account_id), as_json)
@@ -120,6 +127,7 @@ def run_cannlab(args: argparse.Namespace) -> int:
                         local_port=args.local_port,
                         activate=args.activate,
                         pool=args.pool,
+                        force_npu_bind=args.force_npu_bind,
                         recover_on_exception=args.recover_on_exception,
                         background=args.background,
                     )
@@ -142,6 +150,7 @@ def run_cannlab(args: argparse.Namespace) -> int:
             local_port=args.local_port,
             activate=args.activate,
             pool=args.pool,
+            force_npu_bind=args.force_npu_bind,
             start_if_stopped=args.start,
         )
         return _emit(res, as_json)
@@ -166,6 +175,7 @@ def run_cannlab(args: argparse.Namespace) -> int:
                 local_port=args.local_port,
                 activate=args.activate,
                 pool=args.pool,
+                force_npu_bind=args.force_npu_bind,
                 recover_on_exception=args.recover_on_exception,
                 background=args.background,
             )
@@ -182,57 +192,58 @@ def run_cannlab(args: argparse.Namespace) -> int:
     return 1
 
 
+def _add_tunnel_options(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--alias", default="")
+    parser.add_argument("--local-port", type=int, default=0)
+    parser.add_argument("--activate", "--set-primary", action="store_true")
+    parser.add_argument("--pool", action="store_true")
+    parser.add_argument("--force-npu-bind", action="store_true", help="Allow CPU-only SSH hosts as NPU primary or pool members")
+
+
 def register_cannlab_subcommands(sub: argparse._SubParsersAction) -> None:
     p = sub.add_parser("cannlab", help="Multi-account CANNLab servers, card-hours quota, tunnels, and polling start")
+    p.set_defaults(func=run_cannlab)
     c_sub = p.add_subparsers(dest="cannlab_cmd", required=True)
 
     st = c_sub.add_parser("status", help="Show all accounts, card-hours, environments, tunnels, and polls")
     st.add_argument("--account", default=None)
     st.add_argument("--no-quota", action="store_true")
     st.add_argument("--json", action="store_true")
-    st.set_defaults(func=run_cannlab)
 
     qt = c_sub.add_parser("quota", help="Show CANNLab card-hours quota")
     qt.add_argument("--account", default=None)
     qt.add_argument("--json", action="store_true")
-    qt.set_defaults(func=run_cannlab)
 
     ac = c_sub.add_parser("account", help="Manage multiple CANNLab accounts")
     ac_sub = ac.add_subparsers(dest="account_cmd", required=True)
     ac_ls = ac_sub.add_parser("list")
     ac_ls.add_argument("--json", action="store_true")
-    ac_ls.set_defaults(func=run_cannlab)
 
     ac_add = ac_sub.add_parser("add")
-    ac_add.add_argument("--id", default="")
+    ac_add.add_argument("--id")
     ac_add.add_argument("--label", default="")
     ac_add.add_argument("--system-home", action="store_true")
     ac_add.add_argument("--port-base", type=int, default=0)
     ac_add.add_argument("--json", action="store_true")
-    ac_add.set_defaults(func=run_cannlab)
 
     ac_rm = ac_sub.add_parser("remove")
     ac_rm.add_argument("account_id")
     ac_rm.add_argument("--json", action="store_true")
-    ac_rm.set_defaults(func=run_cannlab)
 
     ac_lo = ac_sub.add_parser("logout")
     ac_lo.add_argument("account_id")
     ac_lo.add_argument("--json", action="store_true")
-    ac_lo.set_defaults(func=run_cannlab)
 
     ac_wt = ac_sub.add_parser("web-token")
     ac_wt.add_argument("account_id")
-    ac_wt.add_argument("--token", default="")
-    ac_wt.add_argument("--stdin", action="store_true")
+    ac_wt.add_argument("--token", default="", help="Pass the token as an argument (prefer --stdin)")
+    ac_wt.add_argument("--stdin", action="store_true", help="Read token from stdin to keep it out of process listings and shell history")
     ac_wt.add_argument("--json", action="store_true")
-    ac_wt.set_defaults(func=run_cannlab)
 
     ac_zip = ac_sub.add_parser("import-zip")
     ac_zip.add_argument("account_id")
     ac_zip.add_argument("zip_path")
     ac_zip.add_argument("--json", action="store_true")
-    ac_zip.set_defaults(func=run_cannlab)
 
     ac_li = ac_sub.add_parser("login")
     ac_li.add_argument("account_id")
@@ -242,14 +253,12 @@ def register_cannlab_subcommands(sub: argparse._SubParsersAction) -> None:
     ac_li.add_argument("--callback-url", default="")
     ac_li.add_argument("--status-only", action="store_true")
     ac_li.add_argument("--json", action="store_true")
-    ac_li.set_defaults(func=run_cannlab)
 
     ev = c_sub.add_parser("env", help="Start, stop, list, recover, or inspect CANNLab servers")
     ev_sub = ev.add_subparsers(dest="env_cmd", required=True)
     ev_ls = ev_sub.add_parser("list")
     ev_ls.add_argument("--account", default=None)
     ev_ls.add_argument("--json", action="store_true")
-    ev_ls.set_defaults(func=run_cannlab)
 
     ev_st = ev_sub.add_parser("start")
     ev_st.add_argument("env_ids", nargs="+")
@@ -260,14 +269,10 @@ def register_cannlab_subcommands(sub: argparse._SubParsersAction) -> None:
     ev_st.add_argument("--max-attempts", type=int, default=0)
     ev_st.add_argument("--timeout", type=int, default=3600)
     ev_st.add_argument("--connect", action="store_true")
-    ev_st.add_argument("--alias", default="")
-    ev_st.add_argument("--local-port", type=int, default=0)
-    ev_st.add_argument("--activate", action="store_true")
-    ev_st.add_argument("--pool", action="store_true")
+    _add_tunnel_options(ev_st)
     ev_st.add_argument("--recover-on-exception", action="store_true")
     ev_st.add_argument("--background", action="store_true")
     ev_st.add_argument("--json", action="store_true")
-    ev_st.set_defaults(func=run_cannlab)
 
     ev_sp = ev_sub.add_parser("stop")
     ev_sp.add_argument("env_ids", nargs="+")
@@ -275,42 +280,33 @@ def register_cannlab_subcommands(sub: argparse._SubParsersAction) -> None:
     ev_sp.add_argument("--no-wait", action="store_true")
     ev_sp.add_argument("--keep-tunnel", action="store_true")
     ev_sp.add_argument("--json", action="store_true")
-    ev_sp.set_defaults(func=run_cannlab)
 
     ev_rc = ev_sub.add_parser("recover")
     ev_rc.add_argument("env_id")
     ev_rc.add_argument("--account", required=True)
     ev_rc.add_argument("--json", action="store_true")
-    ev_rc.set_defaults(func=run_cannlab)
 
     ev_in = ev_sub.add_parser("inspect")
     ev_in.add_argument("env_id")
     ev_in.add_argument("--account", required=True)
     ev_in.add_argument("--json", action="store_true")
-    ev_in.set_defaults(func=run_cannlab)
 
     cn = c_sub.add_parser("connect", help="Open CANNLab port-forward tunnel and bind SSH host")
     cn.add_argument("env_id")
     cn.add_argument("--account", required=True)
-    cn.add_argument("--alias", default="")
-    cn.add_argument("--local-port", type=int, default=0)
-    cn.add_argument("--activate", action="store_true")
-    cn.add_argument("--pool", action="store_true")
+    _add_tunnel_options(cn)
     cn.add_argument("--start", action="store_true")
     cn.add_argument("--json", action="store_true")
-    cn.set_defaults(func=run_cannlab)
 
     dc = c_sub.add_parser("disconnect", help="Cancel CANNLab port-forward tunnel")
     dc.add_argument("env_id")
     dc.add_argument("--account", required=True)
     dc.add_argument("--json", action="store_true")
-    dc.set_defaults(func=run_cannlab)
 
     pl = c_sub.add_parser("poll", help="Polling-start jobs for grabbing scarce CANNLab machines")
     pl_sub = pl.add_subparsers(dest="poll_cmd", required=True)
     pl_ls = pl_sub.add_parser("list")
     pl_ls.add_argument("--json", action="store_true")
-    pl_ls.set_defaults(func=run_cannlab)
 
     pl_st = pl_sub.add_parser("start")
     pl_st.add_argument("env_id")
@@ -320,26 +316,19 @@ def register_cannlab_subcommands(sub: argparse._SubParsersAction) -> None:
     pl_st.add_argument("--max-attempts", type=int, default=0)
     pl_st.add_argument("--timeout", type=int, default=3600)
     pl_st.add_argument("--no-connect", action="store_true")
-    pl_st.add_argument("--alias", default="")
-    pl_st.add_argument("--local-port", type=int, default=0)
-    pl_st.add_argument("--activate", action="store_true")
-    pl_st.add_argument("--pool", action="store_true")
+    _add_tunnel_options(pl_st)
     pl_st.add_argument("--recover-on-exception", action="store_true")
     pl_st.add_argument("--background", action="store_true")
     pl_st.add_argument("--json", action="store_true")
-    pl_st.set_defaults(func=run_cannlab)
 
     pl_sp = pl_sub.add_parser("stop")
     pl_sp.add_argument("job_id")
     pl_sp.add_argument("--json", action="store_true")
-    pl_sp.set_defaults(func=run_cannlab)
 
     pw = c_sub.add_parser("_poll-worker")
     pw.add_argument("job_id")
-    pw.set_defaults(func=run_cannlab)
 
     lw = c_sub.add_parser("_login-worker")
     lw.add_argument("account_id")
     lw.add_argument("--mode", default="manual")
     lw.add_argument("--port", type=int, default=3000)
-    lw.set_defaults(func=run_cannlab)

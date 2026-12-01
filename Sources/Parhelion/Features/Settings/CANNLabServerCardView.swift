@@ -11,6 +11,8 @@ struct CANNLabServerCardView: View {
     @Binding var isDeployingProbe: Bool
 
     private var lang: AppLanguage { store.lang }
+    private var isPrimary: Bool { env.sshAlias == store.activeSSHHost }
+    private var inPool: Bool { env.sshAlias.map(store.sshPool.contains) ?? false }
 
     var body: some View {
         let busy = store.cannlabBusyEnvs.contains(env.id)
@@ -23,8 +25,8 @@ struct CANNLabServerCardView: View {
                     SemanticPill(text: env.computeType, compact: true)
                     Text(env.desc).font(.system(size: 10.5, design: .monospaced)).foregroundStyle(.secondary)
                     Spacer()
-                    if env.isPrimary { SemanticPill(text: lang.tr("主主机", "MAIN"), compact: true) }
-                    if env.inPool { SemanticPill(text: lang.tr("设备池", "POOL"), compact: true) }
+                    if isPrimary { SemanticPill(text: lang.tr("主主机", "MAIN"), compact: true) }
+                    if inPool { SemanticPill(text: lang.tr("设备池", "POOL"), compact: true) }
                 }
 
                 if let msg = env.errorMessage, !msg.isEmpty {
@@ -96,13 +98,15 @@ struct CANNLabServerCardView: View {
             Text("127.0.0.1:\(port) → \(env.sshAlias ?? "—")")
                 .font(.system(size: 10.5, design: .monospaced)).foregroundStyle(.secondary)
             if let alias = env.sshAlias {
-                Button(lang.tr("设为主", "Main")) {
-                    Task { await store.selectSSHHost(alias) }
-                }.controlSize(.small).disabled(env.isPrimary)
-                Toggle(lang.tr("池", "Pool"), isOn: Binding(
-                    get: { env.inPool },
-                    set: { m in Task { await store.setDevicePool(alias, member: m) } }
-                )).toggleStyle(.checkbox).controlSize(.mini).disabled(env.isPrimary)
+                if env.isNPU {
+                    Button(lang.tr("设为主 NPU", "Set as Main NPU")) {
+                        Task { await store.selectSSHHost(alias) }
+                    }.controlSize(.small).disabled(isPrimary)
+                    Toggle(lang.tr("加入设备池", "Join Device Pool"), isOn: Binding(
+                        get: { inPool },
+                        set: { m in Task { await store.setDevicePool(alias, member: m) } }
+                    )).toggleStyle(.checkbox).controlSize(.mini).disabled(isPrimary)
+                }
                 Button(lang.tr("测连", "Test")) {
                     isTestingSSH = true
                     Task {
@@ -110,27 +114,43 @@ struct CANNLabServerCardView: View {
                         isTestingSSH = false
                     }
                 }.controlSize(.small).disabled(isTestingSSH)
-                Button(lang.tr("部署探针", "Probe")) {
-                    isDeployingProbe = true
-                    Task {
-                        try? await store.repository.deployNpuProbe(alias)
-                        isDeployingProbe = false
-                        await store.refreshNpu(silent: false)
-                    }
-                }.controlSize(.small).disabled(isDeployingProbe)
+                if env.isNPU {
+                    Button(lang.tr("部署探针", "Probe")) {
+                        isDeployingProbe = true
+                        Task {
+                            try? await store.repository.deployNpuProbe(alias)
+                            isDeployingProbe = false
+                            await store.refreshNpu(silent: false)
+                        }
+                    }.controlSize(.small).disabled(isDeployingProbe)
+                }
             } else {
-                Button(lang.tr("绑定 SSH", "Bind SSH")) {
-                    Task { await store.connectCANNLabEnv(accountId: accountId, envId: env.id, activate: true, pool: true) }
-                }.controlSize(.small)
+                connectControls(busy: busy)
             }
             Button(lang.tr("断隧道", "Disconnect")) {
                 Task { await store.disconnectCANNLabEnv(accountId: accountId, envId: env.id) }
             }.controlSize(.small)
         } else {
-            Button(lang.tr("建隧道并设为 NPU 主机", "Tunnel & Bind")) {
-                Task { await store.connectCANNLabEnv(accountId: accountId, envId: env.id, activate: true, pool: true) }
-            }.buttonStyle(.bordered).controlSize(.small).disabled(busy)
+            connectControls(busy: busy)
         }
+    }
+
+    private func connectControls(busy: Bool) -> some View {
+        Group {
+            if env.isNPU {
+                Menu(lang.tr("建隧道", "Connect Tunnel")) {
+                    Button(lang.tr("仅建隧道", "Tunnel Only")) { connect() }
+                    Button(lang.tr("设为主 NPU", "Set as Main NPU")) { connect(activate: true, pool: true) }
+                    Button(lang.tr("加入设备池", "Join Device Pool")) { connect(pool: true) }
+                }
+            } else {
+                Button(lang.tr("连接 SSH (CPU)", "Connect SSH (CPU)")) { connect() }
+            }
+        }.buttonStyle(.bordered).controlSize(.small).disabled(busy)
+    }
+
+    private func connect(activate: Bool = false, pool: Bool = false) {
+        Task { await store.connectCANNLabEnv(accountId: accountId, envId: env.id, activate: activate, pool: pool) }
     }
 
     private func statusColor(_ st: String) -> Color {

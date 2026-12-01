@@ -47,6 +47,7 @@ final class ContestStore: ObservableObject {
     @Published var cannlabError: String?
     @Published var cannlabTestResult: SSHTestResult?
     var cannlabPollTimer: Timer?
+    var cannlabStatusGeneration = 0
 
     @Published var selectedWorkspace: String = ""
     @Published var selectedProblemTitle: String? = nil

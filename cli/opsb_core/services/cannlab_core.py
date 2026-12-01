@@ -5,6 +5,7 @@ import datetime
 import fcntl
 import json
 import os
+import re
 import shutil
 import subprocess
 from contextlib import contextmanager
@@ -69,13 +70,32 @@ def cannlab_data_dir(home_dir: Path) -> Path:
     return home_dir / ".config" / "cannlab"
 
 
+def environment_compute_spec(env: dict[str, Any]) -> tuple[str, int, str]:
+    """Use the advertised type/count when available, falling back to the spec description."""
+    count, model = parse_npu_spec(str(env.get("desc") or ""), env.get("content_json") or "")
+    raw_count = str(env.get("npu_count", ""))
+    if raw_count.isascii() and raw_count.isdecimal():
+        count = int(raw_count)
+    kind = str(env.get("compute_type") or "").strip().upper()
+    if kind == "CPU" or (kind != "NPU" and count == 0):
+        return "CPU", 0, "CPU"
+    return "NPU", count, str(env.get("npu_model") or (model if model != "CPU" else "NPU"))
+
+
+def validate_account_id(account_id: str) -> str:
+    if not isinstance(account_id, str) or not re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,47}", account_id):
+        raise ValueError("Invalid CANNLab account ID (expected [a-z0-9][a-z0-9_-]{0,47})")
+    return account_id
+
+
 def account_home_dir(account: dict[str, Any]) -> Path:
+    account_id = validate_account_id(account["id"])
     if account.get("use_system_home"):
         return Path.home()
     raw = str(account.get("profile_dir") or "").strip()
     if raw:
         return Path(raw).expanduser()
-    return profiles_dir() / str(account["id"])
+    return profiles_dir() / account_id
 
 
 def account_cannlab_dir(account: dict[str, Any]) -> Path:
@@ -142,6 +162,7 @@ def save_accounts(accounts: list[dict[str, Any]]) -> None:
 
 
 def get_account(account_id: str) -> dict[str, Any] | None:
+    validate_account_id(account_id)
     for a in load_accounts():
         if a.get("id") == account_id:
             return a

@@ -122,6 +122,7 @@ struct CANNLabEnvironment: Codable, Identifiable {
     let statusCode: Int?
     let status: String
     let desc: String
+    var isNPU: Bool { computeType.uppercased() == "NPU" }
     let computeType: String
     let deploymentMode: String
     let npuCount: Int
@@ -177,6 +178,11 @@ struct CANNLabTunnel: Codable {
 }
 
 struct CANNLabPollJob: Codable, Identifiable {
+    struct Connection: Codable {
+        let ok: Bool
+    }
+
+    let connectResult: Connection?
     let id: String
     let accountId: String
     let envId: String
@@ -201,6 +207,7 @@ struct CANNLabPollJob: Codable, Identifiable {
 
     enum CodingKeys: String, CodingKey {
         case id, state, attempt, alias, activate, pool
+        case connectResult = "connect_result"
         case accountId = "account_id"
         case envId = "env_id"
         case envName = "env_name"

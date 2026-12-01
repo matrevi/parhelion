@@ -40,7 +40,7 @@ KEPT_ENV_NAMES = ("PARHELION_HOME",)
 
 #: ``<PARHELION_HOME>/...`` paths a worker's process may not open.
 CREDENTIAL_FILES = ("cj_accounts.json", "cannlab_accounts.json", "daemon.json")
-CREDENTIAL_DIRS = ("sessions", "cannlab-profiles")
+CREDENTIAL_DIRS = ("sessions", "cannlab-profiles", "cannlab-logins")
 #: Leftovers of the pre-Parhelion judge session store and the legacy per-contest controller.
 LEGACY_JUDGE_DIR = ".judge"
 #: Board payloads fetched with the team's cookies (``cache/.cache_remote_judge_<key>.json``).

@@ -2,13 +2,16 @@ import Foundation
 
 extension ContestStore {
     func reloadCANNLabStatus(includeQuota: Bool = true) async {
+        cannlabStatusGeneration &+= 1
+        let generation = cannlabStatusGeneration
         isLoadingCANNLab = true
-        defer { isLoadingCANNLab = false }
+        defer { if generation == cannlabStatusGeneration { isLoadingCANNLab = false } }
         do {
             let st = try await repository.fetchCANNLabStatus(includeQuota: includeQuota)
+            guard generation == cannlabStatusGeneration else { return }
+            let previousConnections = Set(cannlabStatus?.polls.filter { $0.connectResult?.ok == true }.map(\.id) ?? [])
+            let didConnect = st.polls.contains { $0.connectResult?.ok == true && !previousConnections.contains($0.id) }
             cannlabStatus = st
-            activeSSHHost = st.activeHost
-            sshPool = st.pool
             cannlabError = nil
             let hasPolling = st.polls.contains { $0.state == "polling" }
             let hasPendingLogin = st.accounts.contains {
@@ -20,16 +23,32 @@ extension ContestStore {
             } else {
                 stopCANNLabRefreshTimer()
             }
+            if didConnect || st.activeHost != activeSSHHost || st.pool != sshPool {
+                await refreshCANNLabSSHHosts()
+            }
         } catch {
+            guard generation == cannlabStatusGeneration else { return }
             cannlabError = error.localizedDescription
         }
+    }
+
+    private func refreshCANNLabSSHHosts() async {
+        let previous = activeSSHHost
+        await reloadSSHHosts()
+        if previous != activeSSHHost {
+            stopTelemetryStream()
+            hotStore.clearForHostSwitch()
+            await daemonClient.configure(host: activeSSHHost, interval: nil)
+            startTelemetryStream()
+        }
+        await refreshNpu(silent: true)
     }
 
     func ensureCANNLabRefreshTimer() {
         guard cannlabPollTimer == nil else { return }
         cannlabPollTimer = Timer.scheduledTimer(withTimeInterval: 3.0, repeats: true) { [weak self] _ in
-            guard let self else { return }
-            Task { @MainActor in
+            Task { @MainActor [weak self] in
+                guard let self, !self.isLoadingCANNLab else { return }
                 await self.reloadCANNLabStatus(includeQuota: false)
             }
         }
@@ -116,12 +135,13 @@ extension ContestStore {
         cannlabError = nil
         do {
             let res = try await repository.stopCANNLabEnvironments(accountId: accountId, envIds: envIds, wait: true)
+            await refreshCANNLabSSHHosts()
+            await reloadCANNLabStatus(includeQuota: false)
             if (res["ok"] as? Bool) != true {
                 cannlabError = Self.extractCANNLabError(res)
             } else {
                 bannerMessage = tr("CANNLab 服务器已停止（停止后不再消耗卡时）", "CANNLab server stopped")
             }
-            await reloadCANNLabStatus(includeQuota: false)
         } catch {
             cannlabError = error.localizedDescription
         }
@@ -169,11 +189,9 @@ extension ContestStore {
                 let usedAlias = (res["alias"] as? String) ?? alias
                 let port = (res["local_port"] as? Int) ?? localPort
                 bannerMessage = tr("隧道已连接: \(usedAlias) (127.0.0.1:\(port))", "Tunnel connected: \(usedAlias) (127.0.0.1:\(port))")
-                await reloadSSHHosts()
+                await refreshCANNLabSSHHosts()
                 await reloadCANNLabStatus(includeQuota: false)
-                if activate {
-                    await selectSSHHost(usedAlias)
-                }
+                if let warning = res["warning"] as? String { bannerMessage = warning }
             } else {
                 cannlabError = Self.extractCANNLabError(res)
             }
@@ -186,8 +204,10 @@ extension ContestStore {
         cannlabBusyEnvs.insert(envId)
         defer { cannlabBusyEnvs.remove(envId) }
         do {
-            _ = try await repository.disconnectCANNLabEnvironment(accountId: accountId, envId: envId)
+            let res = try await repository.disconnectCANNLabEnvironment(accountId: accountId, envId: envId)
+            await refreshCANNLabSSHHosts()
             await reloadCANNLabStatus(includeQuota: false)
+            if res["ok"] as? Bool != true { cannlabError = Self.extractCANNLabError(res) }
         } catch {
             cannlabError = error.localizedDescription
         }
