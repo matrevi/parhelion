@@ -78,6 +78,10 @@ DEFAULTS: dict[str, Any] = {
     # Device peak memory bandwidth in GB/s: the physical floor of a case's time
     # (scheduler.plausibility). Empty means unknown, and only the ratio checks apply.
     "peak_bandwidth_gbps": "",
+    # Config-driven static source pre-flight rules checked in S1 health (scheduler/health.py).
+    # Each rule is a dict: {"id", "pattern", "severity": "block"|"warn", "max_matches": 0,
+    # "files": [...], "scope": "file"|"repo", "strip_comments": True, "reason", "next_step"}.
+    "kernel_preflight_rules": [],
 }
 
 

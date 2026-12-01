@@ -119,6 +119,7 @@ STAGE_NEXT_STEPS: dict[str, str] = {
     "STRESS_FAILURES": "fix the stress-case failures and re-test",
     "MISSING_CROSS_CORE_STRESS": "add a cross-core/barrier stress run (SetAtomicAdd/SyncAll) and re-test",
     "JUDGE_COMPILE_FAILED": "make the SHA compile with the judge toolchain, then re-test",
+    "KERNEL_PREFLIGHT_BLOCK": "fix the blocked source pattern flagged by kernel_preflight_rules and re-test",
     # S2 NOISE_FLOOR
     "OPERATOR_SKIPPED": "clear the operator skip to make this SHA eligible again",
     "ALREADY_ACTIVE_ON_BOARD": "this SHA is already the board entry: change it, or re-roll with intent=probe",
@@ -213,6 +214,9 @@ class GateConfig:
     # Below the floor but more likely to gain than lose: approve at low priority instead of holding.
     approve_low_gain_positive: bool = True
     low_gain_min_prob: float = 0.5
+    # 5.6.0: minimum weighted expected gain (difficulty * delta_expected) required for
+    # LOW_GAIN_POSITIVE approval. Zero preserves exact prior behavior for all weights.
+    low_gain_min_weighted_delta: float = 0.0
     # 4.3 P23 submission intents (`intent=exploit|probe|restore`). Each switch on its own restores
     # the 4.2.1 behaviour: `submit_intents=false` judges every intent as exploit.
     submit_intents: bool = True
@@ -241,6 +245,8 @@ class GateConfig:
     health_penalty: float = 0.8
     # Judge time risk holds an exploit submission; false reports it as a hint and lets it through.
     health_time_risk_holds: bool = True
+    # 5.6.0: blocking static source pre-flight rules hold an exploit in S1; false reports as hint only.
+    health_preflight_holds: bool = True
     # Share of the judge's time limit at which compile + predicted run counts as risky (00-PLAN D3).
     health_time_margin: float = 0.8
     # The judge compiles on its own machine; the device host's seconds are scaled by this factor.
@@ -296,6 +302,7 @@ GATE_SWITCHES: dict[str, type] = {
     "noise_floor_from_judge_sigma": bool,
     "approve_low_gain_positive": bool,
     "low_gain_min_prob": float,
+    "low_gain_min_weighted_delta": float,
     "submit_intents": bool,
     "opening_until_first_score": bool,
     "opening_max_probes": int,
@@ -310,6 +317,7 @@ GATE_SWITCHES: dict[str, type] = {
     "health_checks": bool,
     "health_penalty": float,
     "health_time_risk_holds": bool,
+    "health_preflight_holds": bool,
     "health_time_margin": float,
     "judge_compile_factor": float,
     # 4.3 P29
@@ -326,6 +334,7 @@ GATE_SWITCH_BOUNDS: dict[str, tuple[Any, Any]] = {
     # The judge compiles on its own machine, which may be slower than the device host.
     "judge_compile_factor": (0.1, 4.0),
     "unrepro_runs": (1, 16),
+    "low_gain_min_weighted_delta": (0.0, 100.0),
 }
 
 
@@ -1296,6 +1305,18 @@ class SubmissionGate:
         except Exception as exc:  # noqa: BLE001 - a health fault never decides a submission
             view = {"checked": False, "skipped": f"{type(exc).__name__}: {exc}"}
         s1.metrics["health"] = view
+        blocking = [v for v in (view.get("preflight_violations") or []) if v.get("severity") == "block"]
+        if s1.passed and blocking:
+            pf_step = health.preflight_next_step(view)
+            if probe or not self.config.health_preflight_holds:
+                s1.reason = f"{s1.reason}; kernel pre-flight: {pf_step}"
+            else:
+                return StageResult(
+                    stage="SAFETY", passed=False, code="KERNEL_PREFLIGHT_BLOCK",
+                    reason=f"Kernel pre-flight blocked: {pf_step}",
+                    metrics={**s1.metrics, "health": view, "preflight_violations": blocking,
+                             "next_step": pf_step},
+                )
         risk = view.get("time_risk") or {}
         if not (s1.passed and risk.get("risk")):
             return s1
@@ -1785,6 +1806,8 @@ class SubmissionGate:
             self.config.approve_low_gain_positive
             and estimate.delta_expected > 0.0
             and estimate.prob_positive >= self.config.low_gain_min_prob
+            and (float(estimate.difficulty or 1) * float(estimate.delta_expected))
+            >= float(self.config.low_gain_min_weighted_delta or 0.0)
         ):
             is_low_gain_pass = True
             s2 = StageResult(
@@ -1799,6 +1822,15 @@ class SubmissionGate:
             )
         else:
             low_odds = estimate.prob_positive < self.config.min_prob_positive
+            weighted_gain = float(estimate.difficulty or 1) * float(estimate.delta_expected)
+            min_w = float(self.config.low_gain_min_weighted_delta or 0.0)
+            weighted_held = (
+                self.config.approve_low_gain_positive
+                and min_w > 0.0
+                and estimate.delta_expected > 0.0
+                and estimate.prob_positive >= self.config.low_gain_min_prob
+                and weighted_gain < min_w
+            )
             s2 = StageResult(
                 stage="NOISE_FLOOR",
                 passed=False,
@@ -1808,6 +1840,7 @@ class SubmissionGate:
                     f"+{floor:.2f} pts (gain {estimate.delta_expected:+.2f}, "
                     f"sigma={estimate.confidence_sigma:.2f}, P(gain>0)={estimate.prob_positive:.2f}, "
                     f"confidence={estimate.calibration_trust:.2f} from {estimate.calibration_samples:g} receipt(s))"
+                    + (f"; weighted gain {weighted_gain:+.2f}w < +{min_w:.2f}w low-gain floor" if weighted_held else "")
                     + ("; gain is unlikely" if low_odds else "")
                     + ("" if keeps_best else "; the board shows the latest submission")
                 ),

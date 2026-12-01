@@ -7,6 +7,8 @@
 - 独立管理 NPU 执行池和 CPU 编译/仿真池。用 `opsb ssh pool --cpu --add <alias>` 加入 CPU 主机。CANNLab 设置和监控同时显示两类主机。
 - `opsb test --level sim` 和 `parhelion_test(level="sim")` 在 CPU 上仿真已提交的 SHA。仿真不占用 NPU 锁，仅提供正确性反馈。正式验证与 A/B 测速继续在真实 NPU 上执行。
 - 模板的 `--build-only` 和判题工具链检查优先使用 CPU 池。参考用例在 ABI 兼容时复用 CPU 编译出的二进制。同一次 A/B 的两个版本使用同一主机编译，传输或加载故障时整组在 NPU 主机重编。用 `cpu_compile_offload: "off"` 可关闭正式验证的跨主机编译。
+- S1 体检新增配置驱动的源码静态预检（`device.kernel_preflight_rules` 与 `<ws>/.parhelion/preflight-rules.json`），默认剥离注释并在已提交树上扫描，命中 `severity="block"` 时由 `health_preflight_holds`（默认开）拦截为 `KERNEL_PREFLIGHT_BLOCK`（显式 `intent=probe` 仍放行提示）。
+- S2 门控新增 `low_gain_min_weighted_delta` 开关（默认 `0.0` 保持兼容，可经 `opsb queue config --gate low_gain_min_weighted_delta=4.0` 按 `weight * delta_expected` 过滤低权重微调噪音提交）。
 - App 版本为 `5.6.0` build `62`。
 
 ## 5.5.0 — 多账号 CANNLab 云主机编排、卡时监控、轮询抢卡与隧道直连

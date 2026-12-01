@@ -365,3 +365,101 @@ def test_an_approved_probe_is_not_held_by_the_judge_time_risk():
     assert exploit.passed is False and exploit.code == "JUDGE_TIME_RISK"
     assert probe.passed is True and probe.code == "PASS"
     assert "judge time risk" in probe.reason and probe.metrics["health"]["time_risk"]["risk"] is True
+
+
+def test_preflight_rules_check_committed_tree_strip_comments_and_respect_max_matches(tmp_path, monkeypatch):
+    import subprocess
+    from scheduler import health
+
+    ws = tmp_path / "ws"
+    repo = ws / "Op"
+    repo.mkdir(parents=True)
+    subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
+    subprocess.run(["git", "config", "user.email", "t@example.com"], cwd=repo, check=True)
+    subprocess.run(["git", "config", "user.name", "T"], cwd=repo, check=True)
+
+    # Commit 1: banned token only in comment, and exactly 1 allowed hybrid kernel (max_matches=1) -> PASS
+    (repo / "kernel.asc").write_text(
+        "// banned_standalone_kernel should be ignored in comments\n"
+        "/* query_device_attr() also ignored */\n"
+        "__global__ __hybrid__ void k1() {}\n",
+        encoding="utf-8",
+    )
+    subprocess.run(["git", "add", "kernel.asc"], cwd=repo, check=True)
+    subprocess.run(["git", "commit", "-qm", "clean"], cwd=repo, check=True)
+    sha_clean = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, text=True).strip()
+
+    # Commit 2: live banned token + 2 hybrid kernels (> max_matches=1) + warn-only hint -> BLOCK + WARN
+    (repo / "kernel.asc").write_text(
+        "__global__ __hybrid__ void k1() {}\n"
+        "__global__ __hybrid__ void k2() {}\n"
+        "void f() { banned_standalone_kernel(); soft_warn_api(); }\n",
+        encoding="utf-8",
+    )
+    subprocess.run(["git", "add", "kernel.asc"], cwd=repo, check=True)
+    subprocess.run(["git", "commit", "-qm", "bad"], cwd=repo, check=True)
+    sha_bad = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, text=True).strip()
+
+    ph = tmp_path / "ph"
+    ph.mkdir()
+    monkeypatch.setenv("PARHELION_HOME", str(ph))
+    (ph / "config.json").write_text(json.dumps({
+        "device": {
+            "kernel_preflight_rules": [
+                {
+                    "id": "ban-standalone",
+                    "pattern": r"\bbanned_standalone_kernel\b",
+                    "severity": "block",
+                    "max_matches": 0,
+                    "reason": "Triggers runtime error on target judge",
+                    "next_step": "replace with fused entrypoint",
+                },
+                {
+                    "id": "max-one-hybrid",
+                    "pattern": r"__global__\s+__hybrid__",
+                    "severity": "block",
+                    "max_matches": 1,
+                    "reason": "At most one hybrid kernel per translation unit",
+                },
+            ]
+        }
+    }), encoding="utf-8")
+    # Workspace-local rule merges alongside global device rules
+    ws_rules = ws / ".parhelion" / "preflight-rules.json"
+    ws_rules.parent.mkdir(parents=True)
+    ws_rules.write_text(json.dumps({
+        "rules": [
+            {
+                "id": "soft-warn",
+                "pattern": r"\bsoft_warn_api\b",
+                "severity": "warn",
+                "max_matches": 0,
+                "reason": "Prefer faster alternative",
+            }
+        ]
+    }), encoding="utf-8")
+
+    clean_view = health.check(ws, "Op", sha_clean)
+    assert clean_view["preflight_violations"] == []
+
+    bad_view = health.check(ws, "Op", sha_bad)
+    assert bad_view["checked"] is True and bad_view["status"] == "redline"
+    ids = {v["rule_id"]: v["severity"] for v in bad_view["preflight_violations"]}
+    assert ids == {"ban-standalone": "block", "max-one-hybrid": "block", "soft-warn": "warn"}
+
+    # Gate integration: exploit blocked, intent=probe & health_preflight_holds=False leave hint only
+    gate = SubmissionGate(ws)
+    with mock.patch("scheduler.health.check", return_value=bad_view):
+        blocked = gate._apply_health("Op", sha_bad, sha_clean, _stage())
+        probed = gate._apply_health("Op", sha_bad, sha_clean, _stage(), probe=True)
+    assert blocked.passed is False and blocked.code == "KERNEL_PREFLIGHT_BLOCK"
+    assert "replace with fused entrypoint" in blocked.reason
+    assert probed.passed is True and "kernel pre-flight:" in probed.reason
+
+    gate_hint_only = SubmissionGate(ws, config=GateConfig(health_preflight_holds=False))
+    with mock.patch("scheduler.health.check", return_value=bad_view):
+        hinted = gate_hint_only._apply_health("Op", sha_bad, sha_clean, _stage())
+    assert hinted.passed is True and "kernel pre-flight:" in hinted.reason
+
+    from opsb_core.services import gate_view
+    assert gate_view.safety_badge("KERNEL_PREFLIGHT_BLOCK") == "HOLD: PREFLIGHT"

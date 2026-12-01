@@ -105,6 +105,24 @@ class GateStageTwoTest(unittest.TestCase):
         verdict = self._verdict(_estimate(1.07, 5.68), keep_best_board=False, approve_low_gain_positive=False)
         self.assertFalse(verdict.approved)
 
+    def test_low_gain_min_weighted_delta_filters_low_weight_noise(self) -> None:
+        # Weight 2 * +1.07 = +2.14w holds under floor 4.0w, while weight 4 * +1.07 = +4.28w passes.
+        est_w2 = _estimate(1.07, 0.8)
+        est_w2.difficulty = 2
+        est_w4 = _estimate(1.07, 0.8)
+        est_w4.difficulty = 4
+        held = self._verdict(est_w2, low_gain_min_weighted_delta=4.0)
+        passed = self._verdict(est_w4, low_gain_min_weighted_delta=4.0)
+        self.assertFalse(held.approved)
+        self.assertEqual(held.stages[1].code, "BELOW_NOISE_FLOOR")
+        self.assertIn("low-gain floor", held.stages[1].reason)
+        self.assertTrue(passed.approved, passed.gate_reason)
+        self.assertEqual(passed.stages[1].code, "LOW_GAIN_POSITIVE")
+        from scheduler.gate import GateConfig
+        cfg = GateConfig()
+        self.assertEqual(cfg.set_switch("low_gain_min_weighted_delta=4.5"), ("low_gain_min_weighted_delta", 4.5))
+        self.assertEqual(cfg.set_switch("low_gain_min_weighted_delta=200"), ("low_gain_min_weighted_delta", 100.0))
+
 
 def _report(folder: pathlib.Path, sha: str, run: str, minima: dict[str, float], finished: str) -> None:
     path = folder / sha / "bench-runs" / run / "report.json"

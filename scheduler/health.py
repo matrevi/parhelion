@@ -35,12 +35,19 @@ Two things the gate turns into a decision:
 """
 from __future__ import annotations
 
+import fnmatch
 import json
 import os
+import re
+import subprocess
 from pathlib import Path
 from typing import Any
 
 from . import case_map, pairing, timing
+
+DEFAULT_PREFLIGHT_GLOBS: tuple[str, ...] = ("*.asc", "*.cpp", "*.cc", "*.cxx", "*.h", "*.hpp", "*.cu")
+_C_BLOCK_COMMENT_RE = re.compile(r"/\*.*?\*/", re.S)
+_C_LINE_COMMENT_RE = re.compile(r"//[^\n]*")
 
 #: A metric this many percent above the board SHA's same metric is a warning (hint only).
 GROWTH_WARN_PCT = 50.0
@@ -348,6 +355,146 @@ def _time_risk(ws: Path, title: str, sha: str, board_sha: str | None, metrics: d
     return out
 
 
+# ---- config-driven static source pre-flight rules (5.6.0) -----------------------------------------
+
+def _strip_c_comments(text: str) -> str:
+    """Strip C/C++ block and line comments without collapsing line boundaries."""
+    no_block = _C_BLOCK_COMMENT_RE.sub(lambda m: "\n" * m.group(0).count("\n"), text)
+    return _C_LINE_COMMENT_RE.sub("", no_block)
+
+
+def _preflight_rules(ws: Path) -> list[dict[str, Any]]:
+    """Merge deployment ``device.kernel_preflight_rules`` and optional ``<ws>/.parhelion/preflight-rules.json``."""
+    merged: dict[str, dict[str, Any]] = {}
+    sources: list[Any] = [_setting("kernel_preflight_rules")]
+    ws_rules_path = ws / ".parhelion" / "preflight-rules.json"
+    if ws_rules_path.is_file():
+        ws_doc = _load_json(ws_rules_path)
+        sources.append(ws_doc.get("rules") if isinstance(ws_doc, dict) else ws_doc)
+    for idx_src, raw_list in enumerate(sources):
+        if not isinstance(raw_list, list):
+            continue
+        for idx, item in enumerate(raw_list):
+            if not isinstance(item, dict):
+                continue
+            pattern = str(item.get("pattern") or "").strip()
+            if not pattern or item.get("enabled") is False:
+                continue
+            rule_id = str(item.get("id") or f"rule-{idx_src}-{idx}").strip()
+            merged[rule_id] = {**item, "id": rule_id, "pattern": pattern}
+    return list(merged.values())
+
+
+def _resolve_problem_repo(ws: Path, title: str) -> Path | None:
+    try:
+        from .parhelion_paths import load_problem_manifest
+        entry = load_problem_manifest(ws, title)
+        if isinstance(entry, dict) and entry.get("path"):
+            cand = (ws / str(entry["path"])).resolve()
+            if (cand / ".git").exists():
+                return cand
+    except Exception:
+        pass
+    cand = (ws / title).resolve()
+    return cand if (cand / ".git").exists() else None
+
+
+def _preflight_check(ws: Path, title: str, sha: str) -> list[dict[str, Any]]:
+    """Evaluate configured static pre-flight regex rules against the exact committed git tree of ``sha``."""
+    if not sha:
+        return []
+    rules = _preflight_rules(ws)
+    if not rules:
+        return []
+    repo = _resolve_problem_repo(ws, title)
+    if repo is None:
+        return []
+    try:
+        listed = subprocess.run(
+            ["git", "-C", str(repo), "ls-tree", "-r", "--name-only", sha],
+            capture_output=True, text=True, timeout=10, check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return []
+    if listed.returncode != 0:
+        return []
+    all_files = [line.strip() for line in listed.stdout.splitlines() if line.strip()]
+    if not all_files:
+        return []
+
+    file_cache: dict[str, str] = {}
+    stripped_cache: dict[str, str] = {}
+
+    def _read_committed(rel: str, *, strip_comments: bool) -> str:
+        if rel not in file_cache:
+            try:
+                proc = subprocess.run(
+                    ["git", "-C", str(repo), "show", f"{sha}:{rel}"],
+                    capture_output=True, text=True, encoding="utf-8", errors="replace",
+                    timeout=10, check=False,
+                )
+                file_cache[rel] = proc.stdout if proc.returncode == 0 else ""
+            except (OSError, subprocess.SubprocessError):
+                file_cache[rel] = ""
+        if not strip_comments:
+            return file_cache[rel]
+        if rel not in stripped_cache:
+            stripped_cache[rel] = _strip_c_comments(file_cache[rel])
+        return stripped_cache[rel]
+
+    violations: list[dict[str, Any]] = []
+    for rule in rules:
+        try:
+            flags = re.MULTILINE | (re.IGNORECASE if rule.get("ignore_case") else 0)
+            rx = re.compile(str(rule["pattern"]), flags)
+        except re.error:
+            continue
+        raw_globs = rule.get("files")
+        globs = tuple(str(g) for g in raw_globs if str(g).strip()) if isinstance(raw_globs, list) and raw_globs else DEFAULT_PREFLIGHT_GLOBS
+        matched_paths = [p for p in all_files if any(fnmatch.fnmatch(p, g) or fnmatch.fnmatch(Path(p).name, g) for g in globs)]
+        if not matched_paths:
+            continue
+        severity = str(rule.get("severity") or "block").strip().lower()
+        if severity not in ("block", "warn"):
+            severity = "block"
+        try:
+            max_matches = max(0, int(rule.get("max_matches", 0)))
+        except (TypeError, ValueError):
+            max_matches = 0
+        strip_comments = rule.get("strip_comments", True) is not False
+        scope = str(rule.get("scope") or "file").strip().lower()
+        reason = str(rule.get("reason") or f"Matched pre-flight rule {rule['id']}").strip()
+        step = str(rule.get("next_step") or f"Remove or guard the pattern matched by pre-flight rule {rule['id']}").strip()
+        code = "KERNEL_PREFLIGHT_BLOCK" if severity == "block" else "KERNEL_PREFLIGHT_WARN"
+
+        if scope == "repo":
+            total_hits = 0
+            hit_files: list[str] = []
+            for rel in matched_paths:
+                cnt = len(rx.findall(_read_committed(rel, strip_comments=strip_comments)))
+                if cnt > 0:
+                    total_hits += cnt
+                    hit_files.append(rel)
+            if total_hits > max_matches:
+                violations.append({
+                    "code": code, "rule_id": rule["id"], "severity": severity,
+                    "file": ", ".join(hit_files[:3]), "matches": total_hits, "max_matches": max_matches,
+                    "reason": f"[{rule['id']}] {reason} ({total_hits} matches > max {max_matches} across {', '.join(hit_files[:3])})",
+                    "next_step": step,
+                })
+        else:
+            for rel in matched_paths:
+                cnt = len(rx.findall(_read_committed(rel, strip_comments=strip_comments)))
+                if cnt > max_matches:
+                    violations.append({
+                        "code": code, "rule_id": rule["id"], "severity": severity,
+                        "file": rel, "matches": cnt, "max_matches": max_matches,
+                        "reason": f"[{rule['id']}] {reason} ({rel}: {cnt} matches > max {max_matches})",
+                        "next_step": step,
+                    })
+    return violations
+
+
 # ---- entry point -----------------------------------------------------------------------------------
 
 def check(workspace: Path | str, title: str, sha: str, board_sha: str | None = None, *,
@@ -363,28 +510,51 @@ def check(workspace: Path | str, title: str, sha: str, board_sha: str | None = N
     found = _metrics(ws, title, sha)
     board = _metrics(ws, title, str(board_sha or "")) if board_sha else {"metrics": {}}
     metrics = found["metrics"]
+    preflight = _preflight_check(ws, title, sha)
     view: dict[str, Any] = {
-        "checked": bool(metrics), "sha": sha, "board_sha": (str(board_sha) if board_sha else None),
+        "checked": bool(metrics or preflight), "sha": sha, "board_sha": (str(board_sha) if board_sha else None),
         "metrics": metrics, "board_metrics": board.get("metrics") or {},
-        "sources": found["sources"], "run_id": found.get("run_id"),
+        "sources": list(found["sources"]), "run_id": found.get("run_id"),
         "session_reuse": found.get("session_reuse"),
         "growth_pct": _growth(metrics, board.get("metrics") or {}),
-        "warnings": [], "elf_alerts": [], "time_risk": {}, "skipped": found["skipped"],
+        "warnings": [], "elf_alerts": [], "preflight_violations": preflight,
+        "time_risk": {}, "skipped": found["skipped"],
         "thresholds": {"growth_warn_pct": GROWTH_WARN_PCT, "time_margin": margin},
     }
+    if preflight and "preflight" not in view["sources"]:
+        view["sources"].append("preflight")
     compared, inversions = _compare_clocks(found["timings"], board.get("timings", {}))
-    if not metrics and not compared:
+    if not metrics and not compared and not preflight:
         return view
-    if compared:
+    if compared or preflight:
         view.update(checked=True, skipped="")
-        if "bench-run" not in view["sources"]:
+        if compared and "bench-run" not in view["sources"]:
             view["sources"].append("bench-run")
-    view["elf_alerts"] = _elf_alerts(ws, title, sha, metrics)
-    view["warnings"] = _warnings(view) + inversions
-    view["time_risk"] = _time_risk(ws, title, sha, board_sha, metrics, factor, margin)
-    view["status"] = ("redline" if any(a.get("severity") == "redline" for a in view["elf_alerts"])
+    if metrics or compared:
+        view["elf_alerts"] = _elf_alerts(ws, title, sha, metrics)
+        view["time_risk"] = _time_risk(ws, title, sha, board_sha, metrics, factor, margin)
+    view["warnings"] = _warnings(view) + inversions + [
+        {"code": v["code"], "severity": v["severity"], "metric": v["rule_id"],
+         "value": v["matches"], "reason": v["reason"]}
+        for v in preflight
+    ]
+    has_block = any(v.get("severity") == "block" for v in preflight)
+    view["status"] = ("redline" if (has_block or any(a.get("severity") == "redline" for a in view["elf_alerts"]))
                       else "warn" if view["warnings"] else "ok")
     return view
+
+
+def preflight_next_step(view: dict[str, Any] | None) -> str:
+    """The worker-facing next step of a static source pre-flight block."""
+    blocking = [v for v in ((view or {}).get("preflight_violations") or []) if v.get("severity") == "block"]
+    if not blocking:
+        return "remove the blocked pattern from the committed source and re-test"
+    first = blocking[0]
+    step = str(first.get("next_step") or "").strip()
+    reason = str(first.get("reason") or "").strip()
+    extra = f" (+{len(blocking) - 1} more)" if len(blocking) > 1 else ""
+    base = f"{reason}{extra}: {step}" if step else f"{reason}{extra}"
+    return f"{base}; or send it as intent=probe"
 
 
 def next_step(view: dict[str, Any] | None) -> str:

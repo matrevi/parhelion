@@ -70,6 +70,8 @@ def safety_badge(code: str) -> str:
         return "ESCAPE LOCK"
     if code == "JUDGE_TIME_RISK":  # 4.3 P24: held because the judge would likely time out
         return "HOLD: JUDGE TIME"
+    if code == "KERNEL_PREFLIGHT_BLOCK":  # 5.6.0: blocked by configured static source pre-flight rule
+        return "HOLD: PREFLIGHT"
     if code == "JUDGE_COMPILE_FAILED":  # P09: the judge-toolchain compile check failed
         return "COMPILE FAILED"
     if code in NOT_TESTED:
