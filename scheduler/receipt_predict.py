@@ -28,7 +28,7 @@ import pathlib
 import statistics
 from typing import Any
 
-from . import case_map, judge_cases, paired_timing, receipts, timing
+from . import case_map, judge_cases, paired_timing, pairing, plausibility, receipts, timing
 
 METHOD = "receipt_per_case"
 RATIO_CLAMP = (0.1, 10.0)  # a per-case change beyond 10x either way is treated as measurement noise
@@ -46,8 +46,14 @@ def calibrated_offset(pairs: list[dict[str, Any]], local: dict[str, float], judg
     return case_map.lower_quartile(gaps)
 
 
-def despike(pairs: list[dict[str, Any]], local: dict[str, float], judged: dict[str, float]) -> dict[str, float]:
-    """b's local readings with slow-mode spikes replaced by the reading its judged time implies."""
+def despike(pairs: list[dict[str, Any]], local: dict[str, float], judged: dict[str, float],
+            cand: dict[str, float] | None = None) -> dict[str, float]:
+    """b's local readings with one-sided slow-mode spikes replaced by the reading its judged time implies.
+
+    When ``cand`` is given, a case where ``base`` and ``cand`` sit at the same workload scale
+    (within 2x of each other) is never despiked on only one side, avoiding fake regressions on
+    scale-mismatched local cases (e.g. a 1500 us local workload mapped to a 29 us judge case).
+    """
     same = [p for p in pairs if not p.get("scale_mismatch") and p["local"] in local and p["judge"] in judged]
     logs = {p["local"]: math.log(local[p["local"]] / judged[p["judge"]]) for p in same}
     if len(logs) < 3:
@@ -55,8 +61,11 @@ def despike(pairs: list[dict[str, Any]], local: dict[str, float], judged: dict[s
     typical = statistics.median(logs.values())
     out = dict(local)
     for p in same:
-        if logs[p["local"]] - typical > math.log(SPIKE):
-            out[p["local"]] = judged[p["judge"]] * math.exp(typical)
+        lid = p["local"]
+        if logs[lid] - typical > math.log(SPIKE):
+            if cand is not None and lid in cand and cand[lid] > 0 and 0.5 <= local[lid] / cand[lid] <= 2.0:
+                continue
+            out[lid] = judged[p["judge"]] * math.exp(typical)
     return out
 
 
@@ -121,9 +130,22 @@ def predict(workspace: pathlib.Path, title: str, cand_sha: str, base_shas: list[
     mapped = [p["local"] for p in pairs]
 
     def minima(sha):
-        found = {s: case_map.local_minima(workspace, title, sha, version, strict=True, as_of=as_of, source=s)
-                 for s in timing.SOURCES}
-        return {s: m for s, (m, _) in found.items()}, max(n for _, n in found.values())
+        docs = []
+        for d in case_map._reports(workspace, title, sha):
+            if version is not None and pairing.pairing_key(d) != version:
+                continue
+            if not (d.get("verified") is True and d.get("exit_code") == 0
+                    and d.get("timing_score_eligible") is True):
+                continue
+            if as_of is not None:
+                done = judge_cases.parse_iso(d.get("finished_at"))
+                if done is None or done >= as_of:
+                    continue
+            docs.append(d)
+        blocked = plausibility.unconfirmed(docs)
+        kept = [{**d, "cases": [c for c in d.get("cases") or [] if plausibility.gate_minimum(d, c, blocked)]}
+                for d in docs]
+        return timing.minima_by_regime(kept, official_only=True, passed_only=True), len(docs)
 
     cand_by, cand_runs = minima(cand_sha)
     obs = judge_cases.observations(workspace, title, rows, order, as_of)
@@ -154,11 +176,11 @@ def _score(doc, keys, tbest, base_obs, base, cand, pairs, timed, meta, paired=No
     judged = base_obs["times"]
     paired = paired or {}
     if source == "profiler":
-        offset = 0.0  # kernel task time carries no launch overhead
+        offset = 0.0  # kernel task time carries no launch overhead and no event slow-mode spikes
     else:
         offset = doc.get("offset_us")
         offset = calibrated_offset(pairs, base, judged) if offset is None else offset
-    base = despike([p for p in pairs if p["local"] in base], base, judged)
+        base = despike([p for p in pairs if p["local"] in base], base, judged, cand=cand)
     proxy = {p["judge"]: p for p in pairs}
     predicted: dict[str, float | None] = {}
     ratios: dict[str, float] = {}

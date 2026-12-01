@@ -478,9 +478,9 @@ def test_adaptive_fast_case_boosts_under_100us_keeps_slow_at_3_and_untimed_at_1(
     work.mkdir()
     plans = case_batch.prepare(repo, cfg, work, lambda p: None)
 
-    # Timed cases allocate 7 symlink slots; untimed wa-repro allocates only 1 slot and 0 warmups.
-    assert len(plans[0]["parts"][0]["runs"]) == 7
-    assert len(plans[1]["parts"][0]["runs"]) == 7
+    # Timed cases allocate 8 (even) symlink slots; untimed wa-repro allocates only 1 slot and 0 warmups.
+    assert len(plans[0]["parts"][0]["runs"]) == 8
+    assert len(plans[1]["parts"][0]["runs"]) == 8
     assert len(plans[2]["parts"][0]["runs"]) == 1 and plans[2]["parts"][0]["warm"] == []
 
     batch = case_batch.execute_batch(repo, cfg, plans)
@@ -491,7 +491,7 @@ def test_adaptive_fast_case_boosts_under_100us_keeps_slow_at_3_and_untimed_at_1(
     slow_res = case_batch.verify(plans[1], cfg, compare)
     wa_res = case_batch.verify(plans[2], cfg, compare)
 
-    assert fast_res["status"] == "PASS" and fast_res["device_us"] == [15.0] * 7
+    assert fast_res["status"] == "PASS" and fast_res["device_us"] == [15.0] * 8
     assert slow_res["status"] == "PASS" and slow_res["device_us"] == [150.0] * 3
     assert len(plans[1]["parts"][0]["runs"]) == 3  # keep_executed trimmed unexecuted slots
     assert wa_res["status"] == "PASS" and wa_res["device_us"] == []
@@ -525,7 +525,7 @@ def test_adaptive_fast_case_fallback_lane_matches_broker(adaptive_broker_env, mo
     assert batch["broker"] is False
 
     compare = lambda got, want, tol, strict: {"pass": got == b"\x01\x02\x03\x04"}
-    assert case_batch.verify(plans[0], cfg, compare)["device_us"] == [20.0] * 7
+    assert case_batch.verify(plans[0], cfg, compare)["device_us"] == [20.0] * 8
     assert case_batch.verify(plans[1], cfg, compare)["device_us"] == [250.0] * 3
 
 
@@ -547,5 +547,5 @@ def test_verdicts_spike_trimmed_cv_prevents_sub20us_false_noisy():
 
     # 3-sample runs keep untrimmed CV behavior.
     assert verdicts.cv([2.0, 4.0, 2.0]) > verdicts.NOISY_CV
-    assert suites.fast_case_policy(3) == {"fast_case_us": 100.0, "fast_case_repeats": 7}
+    assert suites.fast_case_policy(3) == {"fast_case_us": 100.0, "fast_case_repeats": 8}
     assert suites.fast_case_policy(9) == {"fast_case_us": 100.0, "fast_case_repeats": 9}

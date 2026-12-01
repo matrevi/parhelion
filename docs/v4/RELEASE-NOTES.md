@@ -2,6 +2,22 @@
 
 > 设计：[00-OVERVIEW.md](00-OVERVIEW.md) · 详细设计：[10-DETAILED-INDEX.md](10-DETAILED-INDEX.md) · v5.0 Glass Lab：[../v5/00-MASTER-PLAN.md](../v5/00-MASTER-PLAN.md)
 
+## 5.2.0 — 计时与门控系统性修复（周期-2 双峰 `msprof` 振荡、4× 假回退与跨计时源隔离、`probe`/`final` 计时护栏）
+
+- **Bug #1 · 根治 Ascend 910B3 周期-2 双峰 `msprof` 振荡与朴素中位数锁死**：
+  - **硬件根因定位**：在全量 7,337 条历史 `msprof` 采样中定位 1,592 条双峰/984 条严格奇偶交替案例——Ascend 910B3（20 AI Core × 2 AIV = 40 AIV）对 `blockDim=1` 微内核轮询分发至相邻 AIV 对时，首个 AIV 唤醒休眠 AI Core 引入固定 `+1.5~2.4 µs`（高模），同核第二个 AIV 命中已唤醒核心运行在真实热态（低模，与线上评测一致），在连续 40 次发射后（以及大张量 I/O 空闲导致核心重新休眠后的用例 15）均呈严格奇偶交替。此前 `FAST_CASE_REPEATS = 7` 为奇数，50% 运行落入 4 高 3 低相位导致 `median_us` 锁死在高模（+100%~150% 假回退）且 `verdicts.cv()` 将 55%+ 振荡用例误标 `noisy=True`。
+  - **采样层与统计层双修复**：`scheduler/suite.py` 将 `FAST_CASE_REPEATS` 从 `7` 调整为偶数 `8`（保证 4 低 + 4 高相位对称）；`scheduler/timing.py` 新增 `lower_mode_samples()` 与 `robust_median()`（双簇各 `>=2` 样本、间距 `>=1.15×` 且 `>=0.25 µs`、簇内紧致且带反热节流单调升阶保护），接入 `source_minima()`、`scheduler/case_bench.py` 的 `warm_timing()`（记录 `bimodal=True` 与 `raw_median_us`）及 `scheduler/verdicts.py` 的 `cv()`，同时对磁盘上已有的 7 样本历史报告相位不变。
+- **Bug #2 · 根治 `case_bench_paired` 4× 假回退（`QuantScaleCalib 2fd410f`）与 `receipt_per_case` 单侧 `despike` 误伤（`BucketPackMask e3c78ef`）**：
+  - **同源与同仪器隔离**：`scheduler/timing.py` 新增 `is_profiled_run()`、`minima_by_regime()` 与更新后的 `common_source()`：只要硬件 `profiler` 覆盖达到共享 `event` 用例的 `>= 2/3`（如 14/15 vs 15/15），优先使用 `profiler` 而非因单用例 `implausible` 丢弃全部 `msprof` 读数；同时在事件计时回退路径严格拆分 `event_clean`（未开 `msprof`）与 `event_profiled`（`msprof` 注入导致 `aclrtEvent` 膨胀 4~6×），**绝不**将开 `msprof` 的 `event_us`（20–32 µs）与未开 `msprof` 的 `event_warm`（4–5 µs）交叉配对，同时消除 `QuantScaleCalib 2fd410f` 的 4× 假回退（`-24.38` → `+1.45` 投影）与 `CGTensorProduct 88ef695` 的 `-33.4 pt` 假正例。
+  - **修复 `receipt_predict.despike()`**：`scheduler/receipt_predict.py` 在 `source == "profiler"` 时跳过事件慢模式去毛刺，并在 `event` 模式下传入 `cand` 跳过基线与候选同量级（`0.5x~2.0x`）的跨规模本地用例（如 `BucketPackMask` 用例 14 本地 1518 µs vs 线上 29 µs），消除 `0.18×` 假回退。
+  - **Rule-12 多内核发射可见性**：`runtime/npu_runtime/profiler_capture.py` 新增 `assign_with_counts()`，在单次执行窗口含多于 1 个设备任务时标记 `profiler_tasks_per_exec` / `profiler_multi_kernel=True` 并在 `case_bench.build_digest()` 发出 Rule-12 单发射提示，同时保持累计任务时长完整。
+- **Bug #3 · `probe`（`aclrtEvent`）与 `standard`/`final`（`msprof`）计时源明确护栏**：
+  - `scheduler/verdicts.py`、`scheduler/case_bench.py`（`baseline_comparison()` / `compare_runs()` / `build_digest()`）、`cli/opsb_core/mcp/handlers_report.py`（`view="diff"` / `view="per_case"`）与 `cli/opsb_core/services/test_runs.py`（`level="probe"`）在检测到 `aclrtEvent` 与 `msprof` 计时源不匹配时一律显式标记 `timing_source_mismatch=True` 并附带提示，拒绝静默输出跨计时源伪加速比。
+- **验证与回测**：
+  - 148 条历史官方 `Pass` 回执全量离线回测：`receipt_per_case` MAE `2.24 → 2.03` / RMSE `4.56 → 3.54`（-22.4%），`case_bench_paired` MAE `6.50 → 5.59`（-14.0%），综合门控 MAE `2.86 → 2.60` / RMSE `5.76 → 5.05`（-12.3%），误放行 FP `10 → 9`，漏放行 FN `3 → 1`。
+  - 新增 `cli/tests/test_v5_2_timing_and_gate.py`（9 项专项回归测试），全量 `pytest` 100% 通过。
+- **运维提示**：本次改动全为 Python（`scheduler/*`、`runtime/npu_runtime/*`、`cli/opsb_core/*`），未改动 Swift 代码，**无需重编 `Parhelion.app`**；`runtime/npu_runtime/*` 随 `case_bench` 自动按哈希热下发至远端 broker；可在无在途评测窗口重启 `opsb daemon` 与 MCP 会话使新版本生效。
+
 ## 5.1.0 — 辅助席位架构（按角色路由与模型级配额隔离、OS 只读沙箱、门控校准与反投毒、两项生产缺陷修复）
 
 - **WP-1 · 按角色模型路由与 `(driver, model)` 配额隔离**：

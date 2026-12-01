@@ -15,21 +15,107 @@ import statistics
 from typing import Any, Iterable
 
 SOURCES = ("profiler", "event")
+#: Prefer hardware profiler over event timing whenever profiler covers at least this fraction
+#: of the shared event cases (prevents a single missing/implausible profiler case from discarding
+#: 14/15 clean msprof readings and falling back to noisy aclrtEvent timings).
+PROFILER_MIN_COVERAGE_NUM = 2
+PROFILER_MIN_COVERAGE_DEN = 3
+
+BIMODAL_MIN_SAMPLES = 4
+BIMODAL_MIN_RATIO = 1.15
+BIMODAL_MIN_GAP_US = 0.25
 
 
 def _positive(value: Any) -> bool:
     return type(value) in (int, float) and math.isfinite(value) and value > 0
 
 
+def lower_mode_samples(samples: Any) -> tuple[list[float], bool]:
+    """Extract the lower-mode cluster from bimodal timing samples (e.g. Ascend 910B3 period-2
+    AIV-pair cold-core wakeup oscillation where odd/even repeats alternate between ``L`` and ``L+2us``).
+
+    Returns ``(mode_samples, is_bimodal)``. Both lower and upper clusters must have at least 2
+    samples, be cleanly separated (``>= 1.15x`` and ``>= 0.25 us``), and be tighter than the gap
+    between them. To avoid masking monotone thermal throttling (``L, L, H, H``), bimodal extraction
+    requires either interleaving across the gap (``>= 2`` transitions) or settling into the lower
+    mode (last sample in the lower cluster). Unimodal arrays are returned unchanged.
+    """
+    vals = [float(v) for v in (samples or []) if _positive(v)]
+    n = len(vals)
+    if n < BIMODAL_MIN_SAMPLES:
+        return vals, False
+    ordered = sorted(vals)
+    best: tuple[float, list[float], float] | None = None
+    for k in range(2, n - 1):
+        lo, hi = ordered[:k], ordered[k:]
+        gap = hi[0] - lo[-1]
+        if gap < BIMODAL_MIN_GAP_US:
+            continue
+        ratio = hi[0] / lo[-1]
+        if ratio < BIMODAL_MIN_RATIO:
+            continue
+        if (lo[-1] - lo[0]) >= gap or (hi[-1] - hi[0]) >= 1.5 * gap:
+            continue
+        if best is None or ratio > best[0]:
+            best = (ratio, lo, 0.5 * (lo[-1] + hi[0]))
+    if best is None:
+        return vals, False
+    _, lo, thresh = best
+    labels = [0 if v < thresh else 1 for v in vals]
+    transitions = sum(1 for a, b in zip(labels, labels[1:]) if a != b)
+    if transitions >= 2 or labels[-1] == 0:
+        return lo, True
+    return vals, False
+
+
+def robust_median(samples: Any) -> float | None:
+    """Phase-invariant median: lower-mode median on bimodal oscillation, else standard median."""
+    lo, _ = lower_mode_samples(samples)
+    return float(statistics.median(lo)) if lo else None
+
+
 def source_minima(row: dict[str, Any]) -> None:
     """Add ``<source>_min_us`` / ``<source>_median_us`` for every source with samples."""
+    active = row.get("timing_source") or "event"
     for source in SOURCES:
         values = [v for v in row.get(f"{source}_us") or [] if _positive(v)]
-        if source == "event" and not values and (row.get("timing_source") or "event") == "event":
+        if source == "event" and not values and active == "event":
             values = [v for v in row.get("device_us") or [] if _positive(v)]
         if values:
+            lo, is_bimodal = lower_mode_samples(values)
             row[f"{source}_min_us"] = min(values)
-            row[f"{source}_median_us"] = statistics.median(values)
+            row[f"{source}_median_us"] = float(statistics.median(lo))
+            if is_bimodal:
+                row[f"{source}_raw_median_us"] = float(statistics.median(values))
+                if source == active:
+                    row["bimodal"] = True
+
+
+def is_profiled_run(doc: dict[str, Any]) -> bool:
+    """True when ``doc`` executed under the hardware profiler (``msprof``).
+
+    Profiler instrumentation inflates ``aclrtEvent`` (``event_us``) by ~10-25 us on small kernels,
+    so ``event_us`` from a profiled run must never be compared against ``event_us`` from an
+    unprofiled ``event_warm`` run.
+    """
+    if not isinstance(doc, dict):
+        return False
+    if doc.get("timing_source") == "profiler":
+        return True
+    return any(
+        c.get("timing_source") == "profiler" or bool(c.get("profiler_us")) or _positive(c.get("profiler_min_us"))
+        for c in (doc.get("cases") or [])
+        if isinstance(c, dict)
+    )
+
+
+def sources_compatible(before_source: str | None, after_source: str | None) -> bool:
+    """False when one run used the hardware profiler and the other used only event timing."""
+    if not before_source or not after_source:
+        return True
+    b_prof = "profiler" in str(before_source)
+    a_prof = "profiler" in str(after_source)
+    return b_prof == a_prof
 
 
 def run_source(rows: dict[str, dict[str, Any]], report: dict[str, Any]) -> str:
@@ -43,6 +129,12 @@ def run_source(rows: dict[str, dict[str, Any]], report: dict[str, Any]) -> str:
 
 def case_value(case: dict[str, Any], source: str, stat: str = "min") -> float | None:
     """A case's warm minimum (or median) in one timing source; None when that source has none."""
+    if stat == "median":
+        raw_samples = case.get(f"{source}_us")
+        if raw_samples:
+            val = robust_median(raw_samples)
+            if val is not None:
+                return val
     value = case.get(f"{source}_{stat}_us")
     if value is None and source == "event" and (case.get("timing_source") or "event") == "event":
         value = case.get(f"{stat}_us")  # schema 1 reports: the event timer only
@@ -87,19 +179,51 @@ def best_minima(docs: Iterable[dict[str, Any]], source: str, *, official_only: b
     return out
 
 
+def minima_by_regime(docs: Iterable[dict[str, Any]], *, official_only: bool = True,
+                     passed_only: bool = False) -> dict[str, dict[str, float]]:
+    """Best warm minima separated by instrumentation regime.
+
+    Separates ``event_clean`` (unprofiled ``event_warm`` runs) from ``event_profiled`` (``event_us``
+    recorded under ``msprof``) so a comparison never divides unprofiled ~4 us events by
+    profiler-inflated ~20 us events.
+    """
+    docs_list = list(docs)
+    clean_docs = [d for d in docs_list if not is_profiled_run(d)]
+    prof_docs = [d for d in docs_list if is_profiled_run(d)]
+    return {
+        "profiler": best_minima(prof_docs, "profiler", official_only=official_only, passed_only=passed_only),
+        "event_clean": best_minima(clean_docs, "event", official_only=official_only, passed_only=passed_only),
+        "event_profiled": best_minima(prof_docs, "event", official_only=official_only, passed_only=passed_only),
+    }
+
+
 def common_source(cand: dict[str, dict[str, float]], base: dict[str, dict[str, float]],
                   keys: Iterable[str] | None = None) -> tuple[str, dict[str, float], dict[str, float]] | None:
-    """The source both sides share on the most cases; the profiler wins when it covers as many.
+    """The highest-fidelity compatible timing source shared by both sides.
 
-    ``cand`` / ``base`` map a source to ``{case: minimum}``; ``keys`` restricts the cases that
-    count (for example mapped judge cases). Event minima exist for every timed case, so the
-    profiler is chosen only when its coverage is complete.
+    Accepts either regime-separated maps (``profiler``, ``event_clean``, ``event_profiled`` from
+    ``minima_by_regime``) or legacy ``{"profiler": ..., "event": ...}`` maps.
+
+    Hardware ``profiler`` wins whenever it covers at least ``2/3`` of the cases covered by the
+    best same-regime event timer (e.g. 14/15 profiler beats 15/15 event). Within event timing,
+    ``event_clean`` and ``event_profiled`` are never crossed against each other.
     """
     wanted = set(keys) if keys is not None else None
-    best = None
-    for source in SOURCES:
-        a, b = cand.get(source) or {}, base.get(source) or {}
+
+    def _match(src: str) -> tuple[int, dict[str, float], dict[str, float]]:
+        a, b = cand.get(src) or {}, base.get(src) or {}
         common = set(a) & set(b) if wanted is None else set(a) & set(b) & wanted
-        if common and (best is None or len(common) > best[0]):
-            best = (len(common), source, a, b)
-    return None if best is None else (best[1], best[2], best[3])
+        return len(common), a, b
+
+    prof_n, prof_a, prof_b = _match("profiler")
+    best_ev: tuple[int, dict[str, float], dict[str, float]] | None = None
+    for ev_src in ("event_clean", "event_profiled", "event"):
+        ev_n, ev_a, ev_b = _match(ev_src)
+        if ev_n and (best_ev is None or ev_n > best_ev[0]):
+            best_ev = (ev_n, ev_a, ev_b)
+    ev_n = best_ev[0] if best_ev is not None else 0
+    if prof_n and (ev_n == 0 or prof_n * PROFILER_MIN_COVERAGE_DEN >= ev_n * PROFILER_MIN_COVERAGE_NUM):
+        return ("profiler", prof_a, prof_b)
+    if best_ev is not None:
+        return ("event", best_ev[1], best_ev[2])
+    return None

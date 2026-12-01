@@ -20,6 +20,8 @@ import math
 import statistics
 from typing import Any
 
+from . import timing
+
 MARGIN = 0.01
 NOISY_CV = 0.03
 TRIM_MIN_SAMPLES = 7
@@ -35,7 +37,12 @@ def cv(samples: Any) -> float | None:
     values = [float(v) for v in samples or [] if _positive(v)]
     if len(values) < 2:
         return None
-    if len(values) >= TRIM_MIN_SAMPLES:
+    mode, is_bimodal = timing.lower_mode_samples(values)
+    if is_bimodal and len(mode) >= 2:
+        # Period-2 AIV-pair wakeup oscillation creates two tight modes; measure lower-mode jitter
+        # instead of mistaking the +2 us cold-core jump for random noise.
+        values = mode
+    elif len(values) >= TRIM_MIN_SAMPLES:
         # When adaptive repeats collected >=7 warm samples, trim upper dispatch/cache spikes
         # (keep lowest ceil(0.6 * N) samples, e.g. best 5 of 7) while still flagging lower-tail jitter.
         keep = max(2, math.ceil(len(values) * TRIM_KEEP_FRACTION))
@@ -62,7 +69,9 @@ def classify(delta: float, noise: float | None, margin: float = MARGIN) -> str:
 def paired(before: dict[str, Any], after: dict[str, Any], *, before_source: str | None = None,
            after_source: str | None = None, margin: float = MARGIN, noisy_cv: float = NOISY_CV
            ) -> dict[str, Any] | None:
-    """The verdict on one case, or None when either side has no warm minimum."""
+    """The verdict on one case, or None when either side has no warm minimum or timers mismatch."""
+    if not timing.sources_compatible(before_source, after_source):
+        return None
     b_us, a_us = before.get("min_us"), after.get("min_us")
     if not (_positive(b_us) and _positive(a_us)):
         return None

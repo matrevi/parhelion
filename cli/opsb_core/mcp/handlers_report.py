@@ -187,25 +187,35 @@ def _cases_of(doc: dict[str, Any]) -> dict[str, dict[str, Any]]:
 
 # ---------------------------------------------------------------- per-case evidence
 
-def _local_metrics(workspace: Path | str, title: str, sha: str, base: str) -> tuple[dict[str, Any], dict[str, Any]]:
+def _local_metrics(workspace: Path | str, title: str, sha: str, base: str) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
     _cfg.ensure_scheduler_path()
-    from scheduler import verdicts
+    from scheduler import timing, verdicts
 
     after, before = _best(_docs(workspace, title, sha)), _best(_docs(workspace, title, base))
+    before_ts = str(before.get("timing_source") or "")
+    after_ts = str(after.get("timing_source") or "")
+    mismatch = bool(before and after and timing.is_profiled_run(before) != timing.is_profiled_run(after))
     rows_before, out = _cases_of(before), {}
     for case_id, case in _cases_of(after).items():
         prior, status, bad = rows_before.get(case_id), str(case.get("status") or ""), case.get("mismatches")
-        timer = str(case.get("timing_source") or after.get("timing_source") or "")
+        timer = str(case.get("timing_source") or after_ts or "")
+        verdict = None
+        if prior and not mismatch:
+            verdict = verdicts.paired(prior, case, before_source=before_ts or None, after_source=after_ts or None)
         out[case_id] = {
             "run": _sha7(after.get("run_id")),
             "timer": "profiler" if "profiler" in timer else "event" if timer else "",
             "exit_code": case.get("exit_code"),
             "passed": True if status == "PASS" else False if status in ("WA", "RE", "TLE", "CE", "SKIP") else None,
             "mismatch_n": len(bad) if isinstance(bad, list) else bad if type(bad) is int else None,
-            "verdict": verdicts.paired(prior, case, before_source=before.get("timing_source"),
-                                       after_source=after.get("timing_source")) if prior else None,
+            "verdict": verdict,
         }
-    return out, after
+    meta = {
+        "timing_source_mismatch": mismatch,
+        "timing_source_before": before_ts or ("profiler" if timing.is_profiled_run(before) else "event_warm" if before else ""),
+        "timing_source_after": after_ts or ("profiler" if timing.is_profiled_run(after) else "event_warm" if after else ""),
+    }
+    return out, after, meta
 
 
 def _wa_flags(workspace: Path | str, title: str, head: str, receipts: list[dict[str, Any]]) -> dict[str, Any]:
@@ -247,7 +257,7 @@ def _per_case(workspace: Path | str, problem: str, args: dict[str, Any]) -> dict
         calibration = case_calibration.table(ws, title).get("cases") or {}
     except Exception:
         calibration = {}
-    metrics, after = _local_metrics(ws, title, head, base)
+    metrics, after, ts_meta = _local_metrics(ws, title, head, base)
     wa = _wa_flags(workspace, title, head, state_card_ext.receipts_rows(ws, title))
     strict = bool((after.get("settings") or {}).get("strict_fp32"))
     rows = []
@@ -273,6 +283,10 @@ def _per_case(workspace: Path | str, problem: str, args: dict[str, Any]) -> dict
         "wa_state": wa.get("state"), "wa_receipt": wa.get("receipt"), "strict_fp32": strict,
         "columns": PER_CASE_COLUMNS, "cases": rows,
     }
+    if ts_meta.get("timing_source_mismatch"):
+        out["timing_source_mismatch"] = True
+        out["timing_source_before"] = ts_meta["timing_source_before"]
+        out["timing_source_after"] = ts_meta["timing_source_after"]
     return _trim(out, "cases", BIG)
 
 
@@ -300,6 +314,8 @@ def _diff(workspace: Path | str, problem: str, args: dict[str, Any]) -> dict[str
     paired = paired_timing.load(ws, title, cand, base)
     rows: list[list[Any]] = []
     source, geomean = "separate-runs", None
+    ts_mismatch = False
+    ts_before = ts_after = None
     if paired:
         source = "paired-report"
         summary = (paired.get("digest") or {}).get("paired")
@@ -319,11 +335,21 @@ def _diff(workspace: Path | str, problem: str, args: dict[str, Any]) -> dict[str
             ])
     else:
         docs = {side: _docs(ws, title, sha) for side, sha in (("cand", cand), ("base", base))}
-        minima = {side: {src: timing.best_minima(docs[side], src) for src in timing.SOURCES} for side in docs}
+        minima = {side: timing.minima_by_regime(docs[side]) for side in docs}
         chosen = timing.common_source(minima["cand"], minima["base"])
+        best_cand, best_base = _best(docs["cand"]), _best(docs["base"])
+        if best_cand and best_base:
+            ts_after = "msprof" if timing.is_profiled_run(best_cand) else "aclrtEvent"
+            ts_before = "msprof" if timing.is_profiled_run(best_base) else "aclrtEvent"
+            if not chosen and ts_after != ts_before:
+                ts_mismatch = True
         if chosen:
             timer, cand_min, base_min = chosen
-            after_map, before_map = _cases_of(_best(docs["cand"])), _cases_of(_best(docs["base"]))
+            use_prof = timer == "profiler" or cand_min is minima["cand"].get("event_profiled")
+            cand_same = [d for d in docs["cand"] if timing.is_profiled_run(d) == use_prof]
+            base_same = [d for d in docs["base"] if timing.is_profiled_run(d) == use_prof]
+            after_map = _cases_of(_best(cand_same) if cand_same else best_cand)
+            before_map = _cases_of(_best(base_same) if base_same else best_base)
 
             def samples(case: dict[str, Any], src: str) -> list[float]:
                 values = case.get(f"{src}_us") or (case.get("device_us") if src == "event" else None)
@@ -341,6 +367,14 @@ def _diff(workspace: Path | str, problem: str, args: dict[str, Any]) -> dict[str
     stat = [_clip(line, 160) for line in output.strip().splitlines() if line.strip()][:12]
     out = {"view": "diff", "problem": title, "sha": _sha7(cand), "base": _sha7(base), "source": source,
            "geomean": geomean, "git": {"stat": stat}, "columns": DIFF_COLUMNS, "cases": rows}
+    if ts_mismatch:
+        out["timing_source_mismatch"] = True
+        out["timing_source_before"] = ts_before
+        out["timing_source_after"] = ts_after
+        out["warning"] = (
+            f"Timing source mismatch: {_sha7(cand)} has {ts_after} (probe/event_warm) while "
+            f"{_sha7(base)} has {ts_before}; run standard/final for an apples-to-apples msprof diff."
+        )
     out = _trim(out, "cases", BIG, floor=0)
     while _bytes(out) > BIG and out["git"]["stat"]:
         out["git"]["stat"].pop()

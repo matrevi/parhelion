@@ -385,7 +385,15 @@ def _finalize(ws: Path | str, record: dict[str, Any], *, returncode: int | None 
         if current.get("level") == "probe" or current.get("formal") is False:
             fields["formal"] = False
             if isinstance(fields.get("digest"), dict):
-                fields["digest"] = {**fields["digest"], "formal": False}
+                digest = {**fields["digest"], "formal": False}
+                timing_sec = digest.get("timing")
+                if current.get("level") == "probe" and isinstance(timing_sec, dict) and timing_sec.get("source") != "profiler":
+                    digest["timing"] = {
+                        **timing_sec,
+                        "timing_source": "aclrtEvent",
+                        "timer_note": "aclrtEvent (~10-20us floor; not comparable to msprof baselines — run standard/final for msprof)",
+                    }
+                fields["digest"] = digest
         is_build_only = _is_build_only(current)
         exit_code = fields.get("exit_code", returncode)
         fields["exit_code"] = exit_code

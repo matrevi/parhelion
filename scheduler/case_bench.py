@@ -887,13 +887,17 @@ def warm_timing(rows, report, cfg):
             continue
         samples = row.get("device_us") or []
         cold = row.get("cold_samples_us") or []
+        lo, is_bimodal = timing.lower_mode_samples(samples)
         row.update(
             min_us=min(samples) if samples else None,
-            median_us=statistics.median(samples) if samples else None,
+            median_us=float(statistics.median(lo)) if lo else None,
             cold_us=cold[0] if cold else None,
             samples=len(samples),
             timing_source=row.get("timing_source") or "event",
         )
+        if is_bimodal:
+            row["bimodal"] = True
+            row["raw_median_us"] = float(statistics.median(samples))
         timing.source_minima(row)
         if row["status"] != "PASS" or not samples:
             reasons.append(f"timed case {key} has no warm samples ({row['status']})")
@@ -1083,11 +1087,26 @@ def baseline_comparison(ws, ledger, report, rows):
             candidates.append(doc)
     if not candidates:
         return None, base_sha
-    base = max(candidates, key=lambda d: d.get("finished_at") or "")
-    # Best warm minimum per case over every eligible baseline run, so one run caught in a
-    # slow timer mode does not inflate the apparent speedup.
+    report_profiled = timing.is_profiled_run(report)
+    same_regime = [doc for doc in candidates if timing.is_profiled_run(doc) == report_profiled]
+    if not same_regime:
+        base = max(candidates, key=lambda d: d.get("finished_at") or "")
+        return {
+            "sha": base_sha[:7],
+            "run_id": base.get("run_id"),
+            "geomean_speedup": None,
+            "verdicts": None,
+            "cases": None,
+            "timing_source_mismatch": True,
+            "before_timing_source": base.get("timing_source") or "event_warm",
+            "after_timing_source": report.get("timing_source") or "event_warm",
+        }, None
+    base = max(same_regime, key=lambda d: d.get("finished_at") or "")
+    # Best warm minimum per case over every eligible same-regime baseline run, so one run caught
+    # in a slow timer mode does not inflate the apparent speedup and msprof-inflated event_us is
+    # never compared against unprofiled event_warm runs.
     before, before_rows = {}, {}
-    for doc in candidates:
+    for doc in same_regime:
         for c in doc.get("cases", []):
             row = rows.get(c.get("id")) or {}
             value = timing.doc_value(doc, c, row.get("timing_source") or "event")  # same timer as this run
@@ -1198,10 +1217,38 @@ def build_digest(ws, report, rows, reasons=()):
                      "the next formal run of this SHA (it runs cold) agrees within 10%")
     if missing:
         hints.append(f"run standard on {missing[:7]} first to enable baseline comparison")
+    elif baseline and baseline.get("timing_source_mismatch"):
+        hints.append(
+            f"timing source mismatch vs {baseline['sha']} "
+            f"({baseline.get('after_timing_source')} vs {baseline.get('before_timing_source')}): "
+            "run standard/final for msprof comparison"
+        )
     elif baseline and baseline.get("verdicts"):
         calls = baseline["verdicts"]
         hints.append(f"vs {baseline['sha']}: {len(calls['improved'])} improved, {len(calls['regressed'])} regressed "
                      f"beyond noise" + (f", {len(calls['noisy'])} noisy" if calls["noisy"] else ""))
+    multi_kernel = [r for r in selected if r.get("profiler_multi_kernel")]
+    if multi_kernel:
+        sample_mk = multi_kernel[0]
+        hints.append(
+            f"multi-kernel launch ({sample_mk.get('profiler_tasks_per_exec')} tasks/exec on "
+            f"{','.join(r['id'] for r in multi_kernel[:3])}): check Rule 12 single-launch"
+        )
+    timing_doc = {
+        "eligible": not reasons,
+        "source": report.get("timing_source", "event_warm"),
+        "drift": drift,
+        "noisy": noisy,
+        "implausible": report.get("implausible") or None,
+        "warmup": report.get("settings", {}).get("warmup"),
+        "repeats": report.get("settings", {}).get("repeats"),
+        "cases": {r["id"]: {"min_us": round(r["min_us"], 3),
+                            "median_us": round(r["median_us"], 3),
+                            "cold_us": None if r.get("cold_us") is None else round(r["cold_us"], 3)}
+                  for r in timed} or None,
+    }
+    if report.get("level") in ("smoke", "probe") and report.get("timing_source") != "profiler":
+        timing_doc["timer_note"] = "aclrtEvent (~10-20us floor; run standard/final for msprof)"
     doc = {
         "level": report.get("level"),
         "suite_version": report.get("suite_version"),
@@ -1209,19 +1256,7 @@ def build_digest(ws, report, rows, reasons=()):
         "summary": {k: summary.get(k) for k in ("total", "passed", "counts")},
         "failures": [hidden_final.redact(r) if hidden_final.is_hidden(r) else
                      {"id": r["id"], "status": r["status"], "detail": failure_detail(r)[:200]} for r in failures],
-        "timing": {
-            "eligible": not reasons,
-            "source": report.get("timing_source", "event_warm"),
-            "drift": drift,
-            "noisy": noisy,
-            "implausible": report.get("implausible") or None,
-            "warmup": report.get("settings", {}).get("warmup"),
-            "repeats": report.get("settings", {}).get("repeats"),
-            "cases": {r["id"]: {"min_us": round(r["min_us"], 3),
-                                "median_us": round(r["median_us"], 3),
-                                "cold_us": None if r.get("cold_us") is None else round(r["cold_us"], 3)}
-                      for r in timed} or None,
-        },
+        "timing": timing_doc,
         "public": public,
         "baseline": baseline,
         "hint": "; ".join(hints)[:200],
@@ -1302,6 +1337,9 @@ def compare_runs(left, right):
         and left["settings"]["arch"] == right["settings"]["arch"]
         and left["settings"]["device"] == right["settings"]["device"]
     )
+    before_ts = left.get("timing_source", "reference_acl_event")
+    after_ts = right.get("timing_source", "reference_acl_event")
+    source_mismatch = timing.is_profiled_run(left) != timing.is_profiled_run(right)
     before = {c["key"]: c for c in left["cases"]}
     paired = []
     for b in right["cases"]:
@@ -1316,8 +1354,9 @@ def compare_runs(left, right):
         }
         source = "profiler" if _warm_us(a, "profiler") and _warm_us(b, "profiler") else "event"
         before_us, after_us = _warm_us(a, source), _warm_us(b, source)
-        row["timing_source"] = source
-        if same_env and a["status"] == b["status"] == "PASS" and before_us and after_us:
+        row["timing_source"] = "mismatch" if source_mismatch else source
+        if (same_env and not source_mismatch and a["status"] == b["status"] == "PASS"
+                and before_us and after_us):
             row.update(before_us=before_us, after_us=after_us)
             row["speedup"] = row["before_us"] / row["after_us"]
             call = verdicts.paired({**a, "min_us": before_us}, {**b, "min_us": after_us},
@@ -1337,8 +1376,12 @@ def compare_runs(left, right):
         "before": left["run_id"],
         "after": right["run_id"],
         "same_environment": same_env,
-        "timing_source": right.get("timing_source", "reference_acl_event"),
-        "timing_score_eligible": bool(same_env and left.get("timing_score_eligible")
+        "timing_source": "mismatch" if source_mismatch else after_ts,
+        "before_timing_source": before_ts,
+        "after_timing_source": after_ts,
+        "timing_source_mismatch": source_mismatch,
+        "timing_score_eligible": bool(same_env and not source_mismatch
+                                      and left.get("timing_score_eligible")
                                       and right.get("timing_score_eligible")),
         "cases": paired,
         "buckets": groups,

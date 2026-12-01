@@ -1238,6 +1238,15 @@ class ScoreEstimator:
                 for doc in docs]
         return timing.best_minima(kept, source)
 
+    @staticmethod
+    def _group_regime_minima(docs: list[dict[str, Any]]) -> dict[str, dict[str, float]]:
+        """Best warm minima per official case split by instrumentation regime
+        (``profiler``, ``event_clean``, ``event_profiled``), excluding unconfirmed implausible readings."""
+        blocked = plausibility.unconfirmed(docs)
+        kept = [{**doc, "cases": [c for c in doc.get("cases") or [] if plausibility.gate_minimum(doc, c, blocked)]}
+                for doc in docs]
+        return timing.minima_by_regime(kept)
+
     def _case_bench_minima(self, title: str, sha: str | None, as_of: datetime.datetime | None = None,
                            key: str | None = None, source: str = "event"):
         """Best warm minimum per official case in one timing source over this SHA's formal,
@@ -1258,25 +1267,29 @@ class ScoreEstimator:
                          as_of: datetime.datetime | None = None) -> dict[str, Any] | None:
         """Pair the candidate with the board SHA case by case on platform-run official cases.
 
-        Evidence order: profiler minima of separate runs when the profiler covers every shared
-        case (run-to-run CV about 1%); else an A/B paired run of exactly these two SHAs
-        (paired_timing; its arms alternate in one job, so drift between runs cancels); else
-        event minima of separate runs. One comparison never mixes timing sources, and minima
-        pair only on the newest official-input identity both SHAs were measured under.
+        Evidence order: profiler minima of separate runs when the profiler covers at least 2/3 of
+        shared event cases (run-to-run CV about 1%); else an A/B paired run of exactly these two
+        SHAs (paired_timing; its arms alternate in one job, so drift between runs cancels); else
+        same-regime event minima of separate runs (``event_clean`` vs ``event_clean``, or
+        ``event_profiled`` vs ``event_profiled`` — never msprof-inflated ``event_us`` vs unprofiled
+        ``event_warm`` ``event_us``).
         """
         if not cand_sha or not base_sha or cand_sha == base_sha:
             return None
         cand_groups = self._case_bench_groups(title, cand_sha, as_of)
-        shared = set(cand_groups) & set(self._case_bench_groups(title, base_sha, as_of))
+        base_groups = self._case_bench_groups(title, base_sha, as_of)
+        shared = set(cand_groups) & set(base_groups)
         key = max(shared, key=lambda k: max(d.get("finished_at") or "" for d in cand_groups[k])) if shared else None
-        sides = {}
-        for source in timing.SOURCES if key is not None else ():
-            cand = self._case_bench_minima(title, cand_sha, as_of, key, source)
-            base = self._case_bench_minima(title, base_sha, as_of, key, source)
-            if cand and base:
-                sides[source] = (cand, base)
-        chosen = timing.common_source({s: c[1] for s, (c, _) in sides.items()},
-                                      {s: b[1] for s, (_, b) in sides.items()})
+        cand_by: dict[str, dict[str, float]] = {}
+        base_by: dict[str, dict[str, float]] = {}
+        cand_docs: list[dict[str, Any]] = []
+        base_docs: list[dict[str, Any]] = []
+        if key is not None:
+            cand_docs = cand_groups[key]
+            base_docs = base_groups[key]
+            cand_by = self._group_regime_minima(cand_docs)
+            base_by = self._group_regime_minima(base_docs)
+        chosen = timing.common_source(cand_by, base_by)
         paired = paired_timing.load(self.workspace, title, cand_sha, base_sha, as_of=as_of)
         paired_ratios = paired_timing.ratios(paired) if paired is not None else {}
         if paired_ratios and (chosen is None or chosen[0] != "profiler"):
@@ -1289,10 +1302,19 @@ class ScoreEstimator:
         if chosen is None:
             return None
         source, cand_min, base_min = chosen
-        cand, base = sides[source]
         common = sorted(set(cand_min).intersection(base_min))
         ratios = {cid: max(0.25, min(4.0, base_min[cid] / cand_min[cid])) for cid in common}
-        return self._pair_summary(ratios, len(set(cand_min) | set(base_min)), cand[2], base[2], source=source,
+        if source == "profiler":
+            runs_cand = sum(1 for d in cand_docs if timing.is_profiled_run(d))
+            runs_base = sum(1 for d in base_docs if timing.is_profiled_run(d))
+        elif cand_min is cand_by.get("event_clean"):
+            runs_cand = sum(1 for d in cand_docs if not timing.is_profiled_run(d))
+            runs_base = sum(1 for d in base_docs if not timing.is_profiled_run(d))
+        else:
+            runs_cand = sum(1 for d in cand_docs if timing.is_profiled_run(d))
+            runs_base = sum(1 for d in base_docs if timing.is_profiled_run(d))
+        return self._pair_summary(ratios, len(set(cand_min) | set(base_min)),
+                                  max(1, runs_cand), max(1, runs_base), source=source,
                                   base_sha=base_sha)
 
     @staticmethod

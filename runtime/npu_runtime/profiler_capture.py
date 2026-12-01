@@ -81,8 +81,8 @@ def parse_tasks(out_dir):
     return []
 
 
-def assign(tasks, windows):
-    """``{path: summed task us}`` for execution windows ``[(path, start_us, end_us)]``.
+def assign_with_counts(tasks, windows):
+    """``({path: summed task us}, {path: task count})`` for execution windows ``[(path, start_us, end_us)]``.
 
     Windows come from the host clock and the profiler reports host-aligned timestamps; a task
     starting inside a window belongs to that execution. A window without a task (an empty case
@@ -92,12 +92,19 @@ def assign(tasks, windows):
     """
     ordered = sorted(windows, key=lambda w: w[1])
     starts = [w[1] for w in ordered]
-    found = {}
+    found, counts = {}, {}
     for start, duration in tasks:
         i = bisect_right(starts, start) - 1
         if i >= 0 and start <= ordered[i][2]:
-            found[ordered[i][0]] = found.get(ordered[i][0], 0.0) + duration
-    return found
+            key = ordered[i][0]
+            found[key] = found.get(key, 0.0) + duration
+            counts[key] = counts.get(key, 0) + 1
+    return found, counts
+
+
+def assign(tasks, windows):
+    """``{path: summed task us}`` for execution windows ``[(path, start_us, end_us)]``."""
+    return assign_with_counts(tasks, windows)[0]
 
 
 def _kill_group(proc):
@@ -178,6 +185,7 @@ def sample_class(base):
         def finish(self, timeout=COLLECT_WAIT_SEC):
             """Wait for every run's export; return ``({path: kernel us}, [detail per run])``."""
             found, notes = {}, []
+            self.task_counts = {}
             for run in self.runs:
                 proc = run["proc"]
                 try:
@@ -204,9 +212,12 @@ def sample_class(base):
                 if not tasks:
                     notes.append("no kernel tasks: " + " ".join(text.split())[-160:])
                     continue
-                mapping = assign(tasks, run["windows"])
+                mapping, counts = assign_with_counts(tasks, run["windows"])
                 found.update(mapping)
-                notes.append(f"{len(tasks)} tasks, {len(mapping)} of {len(run['windows'])} executions attributed")
+                self.task_counts.update(counts)
+                multi = sum(1 for c in counts.values() if c > 1)
+                suffix = f" ({multi} multi-kernel execs)" if multi else ""
+                notes.append(f"{len(tasks)} tasks, {len(mapping)} of {len(run['windows'])} executions attributed{suffix}")
             return found, notes
 
     return ProfiledSample
@@ -256,10 +267,11 @@ class Capture:
         ``case_paths`` maps a case index to its parts' ``(warm paths, run paths)``; like the
         event samples, the r-th sample of a case is the sum over its parts' r-th runs.
         """
-        found, notes = {}, []
+        found, counts, notes = {}, {}, []
         for sample in self.samples:
             mapping, detail = sample.finish()
             found.update(mapping)
+            counts.update(getattr(sample, "task_counts", None) or {})
             notes.extend(detail)
         if self.dir is not None:
             shutil.rmtree(self.dir, ignore_errors=True)
@@ -271,8 +283,13 @@ class Capture:
                 continue
             runs = [[found[str(p)] for p in r] for _, r in parts]
             warm = [[found[str(p)] for p in w] for w, _ in parts]
-            out[index] = {"samples": [round(sum(g), 3) for g in zip(*runs)],
-                          "cold": [round(sum(g), 3) for g in zip(*warm)]}
+            run_paths = [str(p) for _, r in parts for p in r]
+            max_tasks = max((counts.get(p, 1) for p in run_paths), default=1)
+            entry = {"samples": [round(sum(g), 3) for g in zip(*runs)],
+                     "cold": [round(sum(g), 3) for g in zip(*warm)]}
+            if max_tasks > 1:
+                entry["tasks_per_exec"] = max_tasks
+            out[index] = entry
         return out, notes
 
 
@@ -302,6 +319,10 @@ def timing_fields(plan):
            "device_us": prof if use else event, "cold_us": prof_cold if use else event_cold}
     if prof:
         out.update(profiler_us=prof, profiler_cold_us=prof_cold)
+        tasks_per_exec = profile.get("tasks_per_exec")
+        if isinstance(tasks_per_exec, int) and tasks_per_exec > 1:
+            out["profiler_tasks_per_exec"] = tasks_per_exec
+            out["profiler_multi_kernel"] = True
     if above:
         out["profiler_error"] = "profiler task time above the event reading; kept event timing"
     elif plan.get("profile_error"):

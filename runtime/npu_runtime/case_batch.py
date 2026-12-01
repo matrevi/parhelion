@@ -296,7 +296,10 @@ def _execute_broker(path, repo, cfg, ready, update, watch=None):
                     elif kind == "profile":
                         plan = by_index[msg["index"]]
                         if "samples" in msg:
-                            plan["profile"] = {"samples": msg["samples"], "cold": msg.get("cold") or []}
+                            prof = {"samples": msg["samples"], "cold": msg.get("cold") or []}
+                            if msg.get("tasks_per_exec") is not None:
+                                prof["tasks_per_exec"] = msg["tasks_per_exec"]
+                            plan["profile"] = prof
                         else:
                             plan["profile_error"] = str(msg.get("error") or "no profile")
                     elif kind == "profiler":
