@@ -1,7 +1,7 @@
 {
   "version": 1,
   "created_at": "2026-11-26T02:13:09Z",
-  "updated_at": "2026-12-01T14:19:16Z",
+  "updated_at": "2026-12-01T14:26:26Z",
   "files": {
     ".gitattributes": {
       "role": "index",
@@ -83,9 +83,9 @@
     },
     "Sources/Parhelion/Core/OpsRepository+CANNLab.swift": {
       "role": "index",
-      "sha256": "0b4516d10d61ae9adcd8217117cca9d06c8eb35b40c494da215d701bf5617861",
-      "size": 6376,
-      "normalized_sha256": "0b4516d10d61ae9adcd8217117cca9d06c8eb35b40c494da215d701bf5617861"
+      "sha256": "1e896e1d96245df7a35b0f610196306abf843559bb5214208df6b38b61ec5c85",
+      "size": 6568,
+      "normalized_sha256": "1e896e1d96245df7a35b0f610196306abf843559bb5214208df6b38b61ec5c85"
     },
     "Sources/Parhelion/Core/OpsRepository+SSH.swift": {
       "role": "index",
@@ -329,9 +329,9 @@
     },
     "Sources/Parhelion/Features/Contest/ContestStore+CANNLab.swift": {
       "role": "index",
-      "sha256": "02705a12d4d6fb02ccfd4059c38705b1f2f8726d72f214b7f79af7aa520875ca",
-      "size": 11257,
-      "normalized_sha256": "02705a12d4d6fb02ccfd4059c38705b1f2f8726d72f214b7f79af7aa520875ca"
+      "sha256": "65824572b53ccf5d394c8e4a4121fa18b2d26988e649b0b28ec34dd576a6ca7f",
+      "size": 11417,
+      "normalized_sha256": "65824572b53ccf5d394c8e4a4121fa18b2d26988e649b0b28ec34dd576a6ca7f"
     },
     "Sources/Parhelion/Features/Contest/ContestStore+Reconcile.swift": {
       "role": "index",
@@ -467,9 +467,9 @@
     },
     "Sources/Parhelion/Features/Settings/CANNLabServerCardView.swift": {
       "role": "index",
-      "sha256": "0a95cdcbf460c69c98d6f591d62ffbfc9c3e3af8a5d06906c8611c92d128eee1",
-      "size": 8084,
-      "normalized_sha256": "0a95cdcbf460c69c98d6f591d62ffbfc9c3e3af8a5d06906c8611c92d128eee1"
+      "sha256": "522ff1055eb42a014ce87947ad334d9ffecbe35424326cc46a2c99069dd33b81",
+      "size": 8647,
+      "normalized_sha256": "522ff1055eb42a014ce87947ad334d9ffecbe35424326cc46a2c99069dd33b81"
     },
     "Sources/Parhelion/Features/Settings/CANNLabSettingsTab.swift": {
       "role": "index",
@@ -479,9 +479,9 @@
     },
     "Sources/Parhelion/Features/Settings/CANNLabSheets.swift": {
       "role": "index",
-      "sha256": "93e0421ec34b296cc52ceda5ea0be56434e8de737f2bb07ab6b4b6a1eae3e2e1",
-      "size": 15774,
-      "normalized_sha256": "93e0421ec34b296cc52ceda5ea0be56434e8de737f2bb07ab6b4b6a1eae3e2e1"
+      "sha256": "7f74f8f41b617e00659b697117a6e967ed5f654ba0e4c9970818fe64741f4af7",
+      "size": 15925,
+      "normalized_sha256": "7f74f8f41b617e00659b697117a6e967ed5f654ba0e4c9970818fe64741f4af7"
     },
     "Sources/Parhelion/Features/Settings/DriverSettingsTab.swift": {
       "role": "index",
@@ -527,9 +527,9 @@
     },
     "aoci.code.txt": {
       "role": "index",
-      "sha256": "734b4ab755ee1d670ec79cd21ac77680d4333e6b2ea17d7b96c42b415c1784ab",
-      "size": 237554,
-      "normalized_sha256": "734b4ab755ee1d670ec79cd21ac77680d4333e6b2ea17d7b96c42b415c1784ab"
+      "sha256": "c6db05d0a19464842f0b6f75f04de290299ae87dc8ab5cc747fe2dc6d2712e93",
+      "size": 237561,
+      "normalized_sha256": "c6db05d0a19464842f0b6f75f04de290299ae87dc8ab5cc747fe2dc6d2712e93"
     },
     "aoci.meta.txt": {
       "role": "index",
@@ -1583,9 +1583,9 @@
     },
     "cli/opsb_core/services/cannlab_tunnels.py": {
       "role": "index",
-      "sha256": "97d3e8f0ecd3aa5689683abac42ed7c099740f5bd6307f9cd899ae10b045e383",
-      "size": 12405,
-      "normalized_sha256": "97d3e8f0ecd3aa5689683abac42ed7c099740f5bd6307f9cd899ae10b045e383"
+      "sha256": "f6e6f04d39580b25cee633d380ce890d79e5c3196e042ba0300a4e3ae25ea058",
+      "size": 12308,
+      "normalized_sha256": "f6e6f04d39580b25cee633d380ce890d79e5c3196e042ba0300a4e3ae25ea058"
     },
     "cli/opsb_core/services/contest_scrape_service.py": {
       "role": "index",
@@ -1835,9 +1835,9 @@
     },
     "cli/tests/test_cannlab.py": {
       "role": "observe",
-      "sha256": "cf75dfb8cf8327b9104b08cda1112ed651db9ea3b4b79016cefe5e59a575d4ce",
-      "size": 15801,
-      "normalized_sha256": "cf75dfb8cf8327b9104b08cda1112ed651db9ea3b4b79016cefe5e59a575d4ce"
+      "sha256": "0749308d18f19619b2c62521c92c33413a865fd155082d152d12a6f42cbc8300",
+      "size": 16511,
+      "normalized_sha256": "0749308d18f19619b2c62521c92c33413a865fd155082d152d12a6f42cbc8300"
     },
     "cli/tests/test_card_stability_and_score_sync.py": {
       "role": "observe",
