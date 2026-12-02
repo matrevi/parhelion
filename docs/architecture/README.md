@@ -51,6 +51,15 @@ flowchart LR
 | 经验与指导 | [ledger](../../cli/opsb_core/ledger) 是实验记录，[knowledge](../../cli/opsb_core/knowledge) 是审核过的五元知识与进化记录，[memory](../../cli/opsb_core/memory) 管晶体和低语，[guidance](../../cli/opsb_core/guidance) 管题内诊断与建议 | 本地、配对、线上三档证据以 [evidence](../../cli/opsb_core/evidence.py) 为权威词表。题内失败和未证实推断留在相应证据层 |
 | 工具链 | [replay](../../cli/opsb_core/replay) 在只读输入或隔离副本上重放，`Package.swift` 管 SwiftPM，[scripts](../../scripts) 管发布，[tools](../../tools) 管隔离席位镜像 | Python 全量、Swift 单测和离线交付链是基础验证，默认发现和导入路径来自 [pytest.ini](../../pytest.ini)，[GitHub CI](../../.github/workflows/verify.yml) 在 macOS 运行两套测试。真机和判题联网验收按改动领域单独安排 |
 
+## 目录命名
+
+- SwiftPM 使用 `Sources` 和 `Tests`。模块和 Swift 分组目录使用 PascalCase，例如 `Sources/Parhelion/Features/NpuMonitor`。
+- `cli`、`runtime` 和 `scheduler` 下的 Python 目录使用小写 `snake_case`，例如 `opsb_core` 和 `npu_runtime`。
+- 文档、工具和其他仓库目录使用小写。允许版本点号及连字符，例如 `docs/v4.2` 和 `tools/codex-seat`。
+- 测试夹具内部保留外部题名和采集器原始目录名，例如 `Op` 和 `PROF_000001`。整个库都避免只有大小写不同的目录路径。
+
+CI 运行 `python scripts/architecture_audit.py --check-directory-names`，检查 Git 跟踪的路径。改动已有目录时，同步更新构建、脚本、路径引用及 AOCI。
+
 ## 状态所有权
 
 `<状态>` 指 `PARHELION_HOME/workspaces/<workspace-id>/state`。`<比赛>` 为已登记比赛根。权威状态与投影可有独立生命周期。

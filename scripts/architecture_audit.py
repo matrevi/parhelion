@@ -1,14 +1,46 @@
 #!/usr/bin/env python3
-"""Report local Python imports and cycles without importing production code."""
+"""Check tracked directory names and report local Python import cycles."""
 from __future__ import annotations
 
 import argparse
 import ast
 import json
-from pathlib import Path
+import re
+import subprocess
+from pathlib import Path, PurePosixPath
 
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE_DIRS = ("cli/opsb_core", "runtime", "scheduler")
+SWIFT_ROOTS = {"sources": "Sources", "tests": "Tests"}
+
+
+def directory_naming_issues(paths: list[str]) -> list[str]:
+    """Check Git directory spellings, including paths a case-insensitive checkout could merge."""
+    directories = sorted({parent for path in paths for parent in PurePosixPath(path).parents if parent.parts})
+    folded: dict[str, PurePosixPath] = {}
+    issues = []
+    for directory in directories:
+        parts = directory.parts
+        swift_root = SWIFT_ROOTS.get(parts[0].casefold())
+        earlier = folded.setdefault(directory.as_posix().casefold(), directory)
+        if earlier != directory:
+            issues.append(f"{directory} conflicts with {earlier} on a case-insensitive filesystem")
+        if ("tests", "fixtures") in zip(parts[:-1], parts[1:-1]) or (
+            swift_root == "Tests" and "Fixtures" in parts[:-1]
+        ):
+            continue
+        name = directory.name
+        if swift_root:
+            if len(parts) == 1 and name != swift_root:
+                issues.append(f"{directory} must use the SwiftPM root {swift_root}")
+            elif not re.fullmatch(r"[A-Z][A-Za-z0-9]*", name):
+                issues.append(f"{directory} must use PascalCase")
+        elif parts[0] in ("cli", "runtime", "scheduler"):
+            if not re.fullmatch(r"[a-z][a-z0-9]*(?:_[a-z0-9]+)*", name):
+                issues.append(f"{directory} must use lowercase snake_case")
+        elif name != name.lower():
+            issues.append(f"{directory} must be lowercase")
+    return issues
 
 
 def module_name(path: Path) -> str:
@@ -78,8 +110,17 @@ def cycles(graph: dict[str, set[str]]) -> list[list[str]]:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--dot", action="store_true", help="emit the module graph in Graphviz DOT format")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--dot", action="store_true", help="emit the module graph in Graphviz DOT format")
+    mode.add_argument("--check-directory-names", action="store_true", help="check tracked directory names")
     args = parser.parse_args()
+    if args.check_directory_names:
+        tracked = subprocess.check_output(["git", "ls-files", "-z"], cwd=ROOT)
+        issues = directory_naming_issues(tracked.decode("utf-8", errors="surrogateescape").split("\0"))
+        if issues:
+            raise SystemExit("\n".join(issues))
+        print("Tracked directory names pass")
+        return
     graph = import_edges()
     if args.dot:
         print("digraph imports {")
