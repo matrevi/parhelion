@@ -1,7 +1,8 @@
 """Durable stdlib SQLite (WAL) store for Multi-Harness Agent Mesh state & message bus."""
 from __future__ import annotations
 
-from contextlib import closing
+from collections.abc import Iterator
+from contextlib import closing, contextmanager
 
 import json
 import os
@@ -37,6 +38,7 @@ CREATE TABLE IF NOT EXISTS agents (
     branch TEXT NOT NULL DEFAULT '',
     native_session_id TEXT NOT NULL DEFAULT '',
     status TEXT NOT NULL DEFAULT 'spawning',
+    lifecycle_mode TEXT NOT NULL DEFAULT 'pooled_session',
     pid INTEGER,
     pgid INTEGER,
     turn_count INTEGER NOT NULL DEFAULT 0,
@@ -95,11 +97,89 @@ CREATE TABLE IF NOT EXISTS board_cursors (
     pending_wake_seq INTEGER NOT NULL DEFAULT 0,
     updated_at TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS event_inbox (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    inbox_key TEXT NOT NULL,
+    event_type TEXT NOT NULL,
+    dedup_key TEXT,
+    payload_json TEXT NOT NULL DEFAULT '{}',
+    status TEXT NOT NULL DEFAULT 'pending',
+    lease_owner TEXT NOT NULL DEFAULT '',
+    lease_until REAL NOT NULL DEFAULT 0,
+    error TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    epoch REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_event_inbox_key_status ON event_inbox (inbox_key, status, id);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_event_inbox_dedup ON event_inbox (dedup_key);
+
+CREATE TABLE IF NOT EXISTS timers (
+    timer_id TEXT PRIMARY KEY,
+    workspace TEXT NOT NULL DEFAULT '',
+    target_inbox TEXT NOT NULL,
+    event_type TEXT NOT NULL,
+    payload_json TEXT NOT NULL DEFAULT '{}',
+    fire_at REAL NOT NULL,
+    interval_sec REAL NOT NULL DEFAULT 0,
+    status TEXT NOT NULL DEFAULT 'armed',
+    created_by TEXT NOT NULL DEFAULT 'platform',
+    dedup_key TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_timers_status_fire ON timers (status, fire_at);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_timers_dedup ON timers (dedup_key);
+
+CREATE TABLE IF NOT EXISTS outbox_events (
+    seq INTEGER PRIMARY KEY AUTOINCREMENT,
+    severity TEXT NOT NULL DEFAULT 'info',
+    category TEXT NOT NULL,
+    problem TEXT NOT NULL DEFAULT '',
+    title TEXT NOT NULL,
+    body TEXT NOT NULL,
+    meta_json TEXT NOT NULL DEFAULT '{}',
+    dedup_key TEXT,
+    acknowledged_at TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    epoch REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_outbox_ack_seq ON outbox_events (acknowledged_at, seq);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_outbox_dedup ON outbox_events (dedup_key);
+
+CREATE TABLE IF NOT EXISTS pending_approvals (
+    approval_id TEXT PRIMARY KEY,
+    problem TEXT NOT NULL,
+    sha TEXT NOT NULL DEFAULT '',
+    action TEXT NOT NULL,
+    risk_code TEXT NOT NULL,
+    summary TEXT NOT NULL,
+    options_json TEXT NOT NULL DEFAULT '["APPROVE","REJECT"]',
+    meta_json TEXT NOT NULL DEFAULT '{}',
+    requested_by TEXT NOT NULL DEFAULT '',
+    inbox_key TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'pending',
+    decision TEXT NOT NULL DEFAULT '',
+    decided_by TEXT NOT NULL DEFAULT '',
+    note TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    decided_at TEXT NOT NULL DEFAULT '',
+    epoch REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_approvals_status ON pending_approvals (status, epoch);
 """
 
 
 def _row_to_agent(row: sqlite3.Row) -> dict[str, Any]:
     return dict(row)
+
+
+def _decode_json_columns(row: sqlite3.Row, *fields: str) -> dict[str, Any]:
+    result = dict(row)
+    for field in fields:
+        result[field] = json.loads(result.pop(f"{field}_json"))
+    return result
 
 
 def _row_to_msg(row: sqlite3.Row) -> dict[str, Any]:
@@ -131,6 +211,13 @@ class AgentBusStore:
         conn.execute("PRAGMA busy_timeout=5000;")
         return conn
 
+    @contextmanager
+    def _runtime_transaction(self) -> Iterator[sqlite3.Connection]:
+        """Keep coupled runtime writes atomic across store instances and processes."""
+        with self._lock, closing(self._connect()) as conn, conn:
+            conn.execute("BEGIN IMMEDIATE")
+            yield conn
+
     def _init_db(self) -> None:
         with self._lock:
             conn = self._connect()
@@ -147,6 +234,7 @@ class AgentBusStore:
                     ("no_gain_streak", "INTEGER NOT NULL DEFAULT 0"),
                     ("context_percent", "INTEGER"),
                     ("boundary_flags", "TEXT NOT NULL DEFAULT '[]'"),
+                    ("lifecycle_mode", "TEXT NOT NULL DEFAULT 'pooled_session'"),
                 ):
                     if col not in a_cols:
                         conn.execute(f"ALTER TABLE agents ADD COLUMN {col} {ddl}")
@@ -182,6 +270,7 @@ class AgentBusStore:
             "branch": str(record.get("branch") or ""),
             "native_session_id": str(record.get("native_session_id") or ""),
             "status": str(record.get("status") or "spawning"),
+            "lifecycle_mode": str(record.get("lifecycle_mode") or "pooled_session"),
             "pid": record.get("pid"),
             "pgid": record.get("pgid"),
             "turn_count": int(record.get("turn_count") or 0),
@@ -224,7 +313,7 @@ class AgentBusStore:
             "model", "role_label", "problem", "collab_mode", "axis", "seat", "worktree", "branch", "native_session_id", "status",
             "pid", "pgid", "turn_count", "no_gain_streak", "unread_for_orch", "last_tool", "last_summary",
             "last_commit_sha", "error", "last_active_epoch", "last_msg_epoch", "last_msg_dir", "context_percent",
-            "boundary_flags",
+            "boundary_flags", "lifecycle_mode",
         }
         updates = {k: v for k, v in fields.items() if k in allowed}
         updates["updated_at"] = _cfg.utc_now().isoformat()
