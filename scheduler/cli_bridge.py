@@ -217,6 +217,10 @@ class SchedulerEngine:
         self.state_file = self.state_dir / "scheduler_state.json"
         self.npu_host = npu_host
         self._state_corrupt: bool = False
+        self._load_policy()
+        self.refresh_models()
+
+    def _load_policy(self) -> None:
         self._raw_state = self._load_state()
         cfg_dict = dict(self._raw_state.get("config", {}))
         ph_sched = read_parhelion_scheduler_config()
@@ -236,7 +240,6 @@ class SchedulerEngine:
         self.overrides: dict[str, dict[str, Any]] = dict(self._raw_state.get("overrides", {}))
         self.held_items: dict[str, dict[str, Any]] = dict(self._raw_state.get("held_items", {}))
         self.verified_escapes: dict[str, dict[str, Any]] = dict(self._raw_state.get("verified_escapes", {}))
-        self.refresh_models()
 
     def refresh_models(self) -> None:
         # Capture before loading the model so a concurrent receipt or board update invalidates the next view.
@@ -1277,7 +1280,15 @@ class SchedulerEngine:
 
     def drain(self, once: bool = True, interval_sec: int = 180, dry_run: bool = False) -> dict[str, Any]:
         """Single-consumer WSPT priority drain loop over `results/submit-queue.jsonl`."""
+        interval = max(30, interval_sec)
         while True:
+            if not once and not dry_run:
+                # Gate switches and overrides may change in another process between ticks.
+                self._load_policy()
+                if self._state_corrupt:
+                    print(f"Skipping drain tick: unreadable scheduler state {self.state_file}", file=sys.stderr)
+                    time.sleep(interval)
+                    continue
             self.refresh_models()
 
             outcomes = self.estimator.outcomes
@@ -1406,7 +1417,7 @@ class SchedulerEngine:
                     "submitted": dispatched,
                     "held_or_rejected": held_plan,
                 }
-            time.sleep(max(30, interval_sec))
+            time.sleep(interval)
 
     def calibrate(self, title: str | None = None) -> dict[str, Any]:
         """Fit Simplex MAP calibration across one or all 10 problems and persist `calibration.json`."""
