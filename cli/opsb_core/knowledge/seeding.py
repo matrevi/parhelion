@@ -34,22 +34,26 @@ def ensure_triad_kb_seeded(
         (dst_dir / ("code" if pillar == "snippets" else "entries")).mkdir(parents=True, exist_ok=True)
         src_idx, dst_idx = src_dir / "index.json", dst_dir / "index.json"
 
-        if not dst_idx.is_file():
-            if src_idx.is_file():
-                def _seed_idx(cur: dict[str, Any], _src: Path = src_idx) -> tuple[dict[str, Any], bool]:
-                    loaded = read_json(_src, {"schema_version": 1, "entries": []})
-                    if isinstance(loaded, dict) and isinstance(loaded.get("entries"), list):
-                        return loaded, True
-                    return cur, False
-
-                if _with_index_lock(dst_idx, _seed_idx):
-                    seeded_pillars.append(pillar)
-                    copied_files.append(str(dst_idx))
-            else:
-                _with_index_lock(dst_idx, lambda cur: (cur, True))
-                seeded_pillars.append(pillar)
-        else:
+        if dst_idx.is_file():
             skipped_pillars.append(pillar)
+        else:
+            has_template = src_idx.is_file()
+
+            def _seed_idx(cur: dict[str, Any]) -> tuple[dict[str, Any], bool]:
+                if not has_template:
+                    return cur, True
+                loaded = read_json(src_idx, {"schema_version": 1, "entries": []})
+                if isinstance(loaded, dict) and isinstance(loaded.get("entries"), list):
+                    return loaded, True
+                return cur, False
+
+            seeded = _with_index_lock(dst_idx, _seed_idx, only_if_missing=True)
+            if seeded is None:
+                skipped_pillars.append(pillar)
+            elif seeded:
+                seeded_pillars.append(pillar)
+                if has_template:
+                    copied_files.append(str(dst_idx))
 
         if src_dir.is_dir():
             for sub_name in ("code", "entries"):

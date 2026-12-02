@@ -93,11 +93,19 @@ def _atomic_write_json(path: Path, payload: Any) -> None:
     _atomic_write_text(path, json.dumps(payload, indent=2, ensure_ascii=False) + "\n")
 
 
-def _with_index_lock(index_path: Path, mutator: Callable[[dict[str, Any]], tuple[dict[str, Any], Any]]) -> Any:
+def _with_index_lock(
+    index_path: Path,
+    mutator: Callable[[dict[str, Any]], tuple[dict[str, Any], Any]],
+    *,
+    only_if_missing: bool = False,
+) -> Any:
+    """Apply an index mutation under lock. Return None if creation finds an existing index."""
     index_path.parent.mkdir(parents=True, exist_ok=True)
     with (index_path.parent / ".index.lock").open("a", encoding="utf-8") as lf:
         fcntl.flock(lf, fcntl.LOCK_EX)
         try:
+            if only_if_missing and index_path.is_file():
+                return None
             current = read_json(index_path, {"schema_version": 1, "entries": []})
             if not isinstance(current, dict):
                 current = {"schema_version": 1, "entries": []}

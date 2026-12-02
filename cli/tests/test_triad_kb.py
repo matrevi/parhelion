@@ -48,6 +48,30 @@ def _run_kb_cli(argv: list[str]) -> tuple[int, str, str]:
 
 
 class TriadKBTests(unittest.TestCase):
+    def test_seed_keeps_index_published_while_waiting_for_lock(self) -> None:
+        from opsb_core.knowledge import seeding, store
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td).resolve()
+            templates = root / "templates"
+            template = templates / "community" / "index.json"
+            template.parent.mkdir(parents=True)
+            template.write_text('{"entries": [{"id": "from-template"}]}', encoding="utf-8")
+            home = root / "state"
+            late_index = home / "community" / "index.json"
+            published = '{"schema_version": 1, "entries": [{"id": "published-by-writer"}]}\n'
+
+            def publish_before_lock(path, mutator, **options):
+                if path == late_index:
+                    path.write_text(published, encoding="utf-8")
+                return store._with_index_lock(path, mutator, **options)
+
+            with mock.patch.object(seeding, "_with_index_lock", side_effect=publish_before_lock):
+                result = ensure_triad_kb_seeded(home, templates)
+            self.assertIn("community", result["skipped_pillars"])
+            self.assertNotIn(str(late_index), result["copied_files"])
+            self.assertEqual(late_index.read_text(encoding="utf-8"), published)
+
     def test_seed_is_idempotent_and_non_destructive(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             p_home = Path(td) / "parhelion_home"
