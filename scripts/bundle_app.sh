@@ -4,6 +4,21 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 
+APP_VERSION="$(python3 -IB -c '
+import sys
+sys.path.insert(0, sys.argv[1])
+from opsb_core import __version__
+print(__version__)
+' "$REPO_ROOT/cli")"
+if [[ ! "$APP_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+    echo "Error: invalid opsb_core version '$APP_VERSION'" >&2
+    exit 1
+fi
+if [[ "${1:-}" == "--print-version" ]]; then
+    printf '%s\n' "$APP_VERSION"
+    exit 0
+fi
+
 # Build the bundle OUTSIDE the repository: anything under a Spotlight-indexed tree
 # gets re-registered in LaunchServices by mdworker within seconds of every build,
 # which makes the artifact compete with the installed /Applications copy for the
@@ -77,8 +92,6 @@ cat > "$APP_BUNDLE/Contents/Info.plist" <<'PLIST'
     <string>Parhelion</string>
     <key>CFBundlePackageType</key>
     <string>APPL</string>
-    <key>CFBundleShortVersionString</key>
-    <string>5.6.10</string>
     <key>CFBundleVersion</key>
     <string>72</string>
     <key>LSMinimumSystemVersion</key>
@@ -92,6 +105,7 @@ cat > "$APP_BUNDLE/Contents/Info.plist" <<'PLIST'
 </dict>
 </plist>
 PLIST
+plutil -insert CFBundleShortVersionString -string "$APP_VERSION" "$APP_BUNDLE/Contents/Info.plist"
 
 echo "==> [4/4] Ad-hoc signing Parhelion.app..."
 codesign --force --deep --sign - "$APP_BUNDLE"

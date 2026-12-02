@@ -146,3 +146,5 @@ chmod +x scripts/bundle_app.sh scripts/build_dmg.sh
 ```
 
 This builds `Parhelion.app`, installs it to `/Applications/Parhelion.app`, and symlinks `~/.local/bin/opsb`.
+
+The app bundle and DMG use `__version__` in `cli/opsb_core/__init__.py`. Increment the separate macOS build number (`CFBundleVersion`) in `scripts/bundle_app.sh` when cutting a release.

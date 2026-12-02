@@ -10,33 +10,27 @@ mkdir -p "$DIST_DIR"
 BUILD_DIR="${PARHELION_BUILD_DIR:-${TMPDIR:-/tmp}/parhelion-build}"
 APP_BUNDLE="$BUILD_DIR/Parhelion.app"
 
-VERSION_ARG="${1:-}"
-REPO_VERSION="$(sed -n 's/^__version__ = "\([^"]*\)".*/\1/p' "$REPO_ROOT/cli/opsb_core/__init__.py" 2>/dev/null | head -1)"
-BUNDLE_VERSION=""
-if [[ -f "$APP_BUNDLE/Contents/Info.plist" ]]; then
-    BUNDLE_VERSION="$(plutil -extract CFBundleShortVersionString raw -o - "$APP_BUNDLE/Contents/Info.plist" 2>/dev/null || true)"
-fi
-
-# A cached $TMPDIR bundle from an older release must not be packaged under the new
-# version number: rebuild whenever it is missing, explicitly requested, or stale.
-if [[ ! -d "$APP_BUNDLE" || "${REBUILD_APP:-0}" == "1" || -n "$REPO_VERSION" && "$BUNDLE_VERSION" != "$REPO_VERSION" ]]; then
-    echo "==> Building Parhelion.app before DMG packaging (bundle=${BUNDLE_VERSION:-none} repo=$REPO_VERSION)..."
-    "$SCRIPT_DIR/bundle_app.sh"
-fi
-
-# Resolve the version only after the bundle exists: PlistBuddy prints a
-# "File Doesn't Exist, Will Create:" banner on stdout for a missing plist,
-# which used to be captured as $VERSION and produced unusable DMG names.
-VERSION="$VERSION_ARG"
-if [[ -z "$VERSION" && -f "$APP_BUNDLE/Contents/Info.plist" ]]; then
-    VERSION="$(plutil -extract CFBundleShortVersionString raw -o - "$APP_BUNDLE/Contents/Info.plist" 2>/dev/null || true)"
-fi
-if [[ -z "$VERSION" ]]; then
-    VERSION="$(sed -n 's/^__version__ = "\([^"]*\)".*/\1/p' "$REPO_ROOT/cli/opsb_core/__init__.py" 2>/dev/null | head -1)"
-fi
-VERSION="${VERSION:-2.0.0}"
+REPO_VERSION="$("$SCRIPT_DIR/bundle_app.sh" --print-version)"
+VERSION="${1:-$REPO_VERSION}"
 if [[ ! "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
     echo "Error: cannot resolve a valid semantic version (got '$VERSION'); pass it as \$1" >&2
+    exit 1
+fi
+
+bundle_version() {
+    plutil -extract CFBundleShortVersionString raw -o - "$APP_BUNDLE/Contents/Info.plist" 2>/dev/null || true
+}
+
+BUNDLE_VERSION="$(bundle_version)"
+# A cached $TMPDIR bundle from an older release must not be packaged under the new
+# version number: rebuild whenever it is missing, explicitly requested, or stale.
+if [[ "${REBUILD_APP:-0}" == "1" || "$BUNDLE_VERSION" != "$REPO_VERSION" ]]; then
+    echo "==> Building Parhelion.app before DMG packaging (bundle=${BUNDLE_VERSION:-none} repo=$REPO_VERSION)..."
+    "$SCRIPT_DIR/bundle_app.sh"
+    BUNDLE_VERSION="$(bundle_version)"
+fi
+if [[ "$BUNDLE_VERSION" != "$REPO_VERSION" ]]; then
+    echo "Error: built bundle version '${BUNDLE_VERSION:-none}' does not match opsb_core $REPO_VERSION" >&2
     exit 1
 fi
 

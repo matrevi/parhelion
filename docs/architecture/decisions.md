@@ -60,6 +60,10 @@
 
 CLI 已使用 `opsb_core`。直属调度器命令从相邻的 `cli/` 目录发现同一包，迁移了所有已知生产调用方和测试。本地构建运行器沿用调度器的 CPU 主机判定。独立调度器保留可选 CLI 依赖的回退，部署到设备主机的伴随脚本继续独立运行。两种加载顺序均验证配置仓库类一致，实际签名的 App 包也通过 CLI 和调度器启动检查。静态扫描约束生产代码用标准包名。
 
+## 接受 · 发布语义版本取自 Python 包
+
+App 构建和 DMG 共用现有 `opsb_core.__version__`。打包器查询该值，如果缓存 App 版本滞后则重建，再核对实际 plist 才生成镜像。macOS 构建序号单独管理，DMG 可继续接受显式文件名版本。用隔离源码树、改过的包版本和旧缓存 App 验证实际镜像、校验和及签名。
+
 ## 待论证 · 控制端传输与工作流框架
 
 当前本机 HTTP、SSE 和 MCP JSON-RPC 在标准库上自行组装。优先评估 Starlette 的路由、流响应与官方 MCP Python SDK 的传输能力。独立原型需回放 Swift 的 ETag、SSE 重连、worker 工具权限、响应上限、stdio 长等待及无额外常驻服务的打包启动。算净复杂度时包含部署和兼容适配，以及能实际删除的通用协议代码。[Starlette](https://starlette.dev/responses/)、[MCP Python SDK](https://py.sdk.modelcontextprotocol.io/run/asgi/)
