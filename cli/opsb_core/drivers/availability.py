@@ -10,6 +10,7 @@ the key every driver except Claude is available (the 4.3 behaviour). The older C
 from __future__ import annotations
 
 import os
+from collections.abc import Collection
 from typing import Any
 
 from .catalog import VALID_DRIVERS
@@ -47,6 +48,14 @@ def available(cfg: dict[str, Any] | None = None) -> list[str]:
 
 def is_available(kind: str, cfg: dict[str, Any] | None = None) -> bool:
     return str(kind or "").strip().lower() in available(cfg)
+
+
+def is_target_suspended(keys: Collection[str] | None, driver: str, model: str | None = "") -> bool:
+    if not keys:
+        return False
+    driver = str(driver or "").strip().lower()
+    model = str(model or "").strip()
+    return driver in keys or (bool(model) and f"{driver}:{model}" in keys)
 
 
 def refusal(kind: str, cfg: dict[str, Any] | None = None) -> str:

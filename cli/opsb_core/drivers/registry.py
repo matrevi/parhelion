@@ -106,18 +106,6 @@ def set_role_model(
     return {"ok": True, "role": norm_role, "driver": drv, "model": mod, "entry": entry}
 
 
-def _target_is_suspended(driver: str, model: str | None, suspended: set[str] | None) -> bool:
-    if not suspended:
-        return False
-    drv = str(driver or "").strip().lower()
-    mod = str(model or "").strip()
-    if drv in suspended:
-        return True
-    if mod and f"{drv}:{mod}" in suspended:
-        return True
-    return False
-
-
 def resolve_role_target(
     role: str,
     explicit_driver: str = "",
@@ -165,7 +153,7 @@ def resolve_role_target(
 
     if exp_drv:
         for c_drv, c_mod in candidates:
-            if c_drv == exp_drv and c_mod and not _target_is_suspended(c_drv, c_mod, suspended):
+            if c_drv == exp_drv and c_mod and not availability.is_target_suspended(suspended, c_drv, c_mod):
                 return exp_drv, c_mod
         return exp_drv, _default_model(exp_drv)
 
@@ -173,14 +161,14 @@ def resolve_role_target(
     for c_drv, c_mod in candidates:
         if avail is not None and c_drv not in avail:
             continue
-        if _target_is_suspended(c_drv, c_mod, suspended):
+        if availability.is_target_suspended(suspended, c_drv, c_mod):
             continue
         return c_drv, c_mod
 
     default_drv = get_active_driver_kind(loaded)
     if avail is not None and default_drv not in avail:
         for cand in sorted(avail):
-            if cand in VALID_DRIVERS and not _target_is_suspended(cand, _default_model(cand), suspended):
+            if cand in VALID_DRIVERS and not availability.is_target_suspended(suspended, cand, _default_model(cand)):
                 return cand, _default_model(cand)
         if avail:
             first = next((d for d in VALID_DRIVERS if d in avail), default_drv)
@@ -430,19 +418,15 @@ def _run_worker_job(job_path: Path) -> int:
 
 
 def _record_failure(ws: Path, session_id: str, driver: str, error: str) -> None:
-    """4.4.8: a provider fault of a background session suspends its driver like a mesh seat's would.
-
-    Without this the orchestrator died alone on Insufficient Balance: no banner, and lifting a
-    suspension could not know there was an orchestrator to bring back.
-    """
-    from ..agents.manager import PROVIDER_FAULT, AgentMeshManager
+    """Persist the failed session before publishing a shared provider alert."""
+    from ..agents import provider_health
 
     text = " ".join(error.split())[:300]
-    fault = "provider" if PROVIDER_FAULT.search(text) else ""
+    fault = "provider" if provider_health.PROVIDER_FAULT.search(text) else ""
     update_session(ws, session_id, status="failed", clear_pid=True, error=text, fault=fault)
     if fault:
         try:
-            AgentMeshManager().suspend_driver(ws, driver, text)
+            provider_health.suspend(ws, driver, reason=text)
         except Exception:
             pass
 

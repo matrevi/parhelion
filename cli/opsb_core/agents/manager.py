@@ -22,7 +22,7 @@ from typing import Any, Callable
 from .. import config as _cfg
 from .. import evidence as _evidence
 from .. import worker_boundary
-from ..drivers.base import resolve_session_logs_dir, resolve_workspace_state_dir
+from ..drivers.base import resolve_session_logs_dir
 from ..drivers.brief import (
     SEAT_CONTRACTS,
     compose_bench_author_brief,
@@ -49,7 +49,7 @@ from ..memory_v6 import dreamer, redlines, war_room
 from ..services.git_fast import read_head_fast
 from ..services.workspace_meta import resolve_problem_repo
 from .adapters import BaseWorkerAdapter, create_worker_adapter, worker_runtime_dir
-from . import blackboard, inbox_runtime, outbox
+from . import blackboard, inbox_runtime, outbox, provider_health
 from .bus_store import AgentBusStore
 from .compact_window import (
     DEFAULT_CONTEXT_WINDOW as DEFAULT_CONTEXT_WINDOW,
@@ -57,6 +57,7 @@ from .compact_window import (
     compact_threshold as compact_threshold,
 )
 from .concurrency_pool import LLMConcurrencyPool, P1_REVIEWER, P2_ARCHITECT, P3_DREAMER
+from .provider_health import AUTH_OR_QUOTA_FAULT, PROVIDER_FAULT as PROVIDER_FAULT, RATE_LIMIT_FAULT
 from .event_hub import EventHub, inbox_predicate
 from .judge_feedback import build_receipt_board_payload, calibration_evidence, epoch_gains, judge_feedback, receipt_stamp
 from .ownership import claim_runner, owned_groups, reap_groups
@@ -80,17 +81,6 @@ REVIEWER_BRIEF = (
 )
 MAX_BACKFILL_CALIBRATION = 3
 MAX_STOPPED_SEATS_PER_PROBLEM = 2
-AUTH_BILLING_FAULT = re.compile(
-    r"insufficient balance|billing|payment required|\b402\b|\b401\b"
-    r"|unauthori[sz]ed|invalid api key", re.I)
-QUOTA_CAPACITY_FAULT = re.compile(
-    r"insufficient[_ ]quota|quota (?:exceeded|exhausted)|exceeded your current quota|individual quota reached"
-    r"|model capacity|\b1308\b|5\s*小时的使用上限", re.I)
-AUTH_OR_QUOTA_FAULT = re.compile(
-    f"{AUTH_BILLING_FAULT.pattern}|{QUOTA_CAPACITY_FAULT.pattern}", re.I)
-RATE_LIMIT_FAULT = re.compile(r"rate[-_ ]limit|\b429\b|too many requests", re.I)
-# Full provider-fault vocabulary retained for compatibility across adapters and callers.
-PROVIDER_FAULT = re.compile(f"{AUTH_OR_QUOTA_FAULT.pattern}|{RATE_LIMIT_FAULT.pattern}", re.I)
 TURN_RATE_LIMIT_RETRIES = 3
 INBOX_COALESCE_SEC = 0.15
 _LOG = logging.getLogger(__name__)
@@ -520,7 +510,6 @@ class AgentMeshManager:
         )
         self._lock = threading.Lock()
         self.sprint_lock = threading.Lock()
-        self._suspend_lock = threading.Lock()
         self.last_outage_resume: dict[str, Any] = {}
         self._cond = threading.Condition(self._lock)
         self._stores: dict[str, AgentBusStore] = {}
@@ -769,47 +758,11 @@ class AgentMeshManager:
         return self.event_hub(ws).wait_board(**filters)
 
     # ---- provider fault circuit breaker -------------------------------------------------
-    @staticmethod
-    def _suspensions_path(ws: Path) -> Path:
-        return resolve_workspace_state_dir(Path(ws).expanduser().resolve()) / "driver_suspensions.json"
-
-    def _read_suspensions(self, ws: Path) -> dict[str, Any]:
-        doc = _cfg.read_json(self._suspensions_path(ws), {})
-        return doc if isinstance(doc, dict) else {}
-
-    def _write_suspensions(self, ws: Path, doc: dict[str, Any]) -> None:
-        path = self._suspensions_path(ws)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = path.with_name(f".{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
-        tmp.write_text(json.dumps(doc, ensure_ascii=False, indent=2), encoding="utf-8")
-        os.replace(tmp, path)
-
-    @staticmethod
-    def suspension_key(driver: str, model: str = "", reason: str = "") -> tuple[str, str]:
-        """Return ``(key, scoped_model)`` for a provider fault.
-
-        Auth/billing faults (401/402/invalid api key/insufficient balance) suspend the whole
-        ``driver``. Quota/capacity/rate-limit faults (429/quota/capacity/1308) suspend only
-        ``f"{driver}:{model}"`` when ``model`` is known so other models on the same driver keep
-        running.
-        """
-        drv = str(driver or "").strip().lower()
-        mod = str(model or "").strip()
-        if AUTH_BILLING_FAULT.search(str(reason or "")):
-            return drv, ""
-        text = str(reason or "")
-        if mod and (QUOTA_CAPACITY_FAULT.search(text) or RATE_LIMIT_FAULT.search(text) or not text.strip()):
-            return f"{drv}:{mod}", mod
-        return drv, ""
-
     def suspended_keys(self, ws: Path) -> set[str]:
-        return set(self._read_suspensions(ws).keys())
+        return set(provider_health.read(ws))
 
     def is_target_suspended(self, ws: Path, driver: str, model: str = "") -> bool:
-        doc = self._read_suspensions(ws)
-        drv = str(driver or "").strip().lower()
-        mod = str(model or "").strip()
-        return drv in doc or (bool(mod) and f"{drv}:{mod}" in doc)
+        return availability.is_target_suspended(provider_health.read(ws), driver, model)
 
     def driver_suspended(self, ws: Path, driver: str, model: str = "") -> bool:
         """True when ``driver`` (or its requested/default model) is suspended."""
@@ -820,7 +773,7 @@ class AgentMeshManager:
     def suspension_rows(self, ws: Path, workers: list[dict[str, Any]]) -> list[dict[str, Any]]:
         """Provider-fault suspensions with the workers they stopped, for the hot mesh."""
         rows = []
-        for key, entry in sorted(self._read_suspensions(ws).items()):
+        for key, entry in sorted(provider_health.read(ws).items()):
             entry = entry if isinstance(entry, dict) else {}
             drv = str(entry.get("driver") or (key.split(":", 1)[0] if ":" in key else key)).lower()
             mod = str(entry.get("model") or (key.split(":", 1)[1] if ":" in key else ""))
@@ -842,35 +795,10 @@ class AgentMeshManager:
         return rows
 
     def clear_driver_suspension(self, ws: Path, driver: str, model: str = "") -> bool:
-        raw = str(driver or "").strip()
-        mod = str(model or "").strip()
-        if ":" in raw and not mod:
-            drv, mod = raw.split(":", 1)
-            drv = drv.strip().lower()
-            mod = mod.strip()
-        else:
-            drv = raw.lower()
-        with self._suspend_lock:
-            doc = self._read_suspensions(ws)
-            removed = False
-            if mod:
-                scoped = f"{drv}:{mod}"
-                if scoped in doc:
-                    doc.pop(scoped, None)
-                    removed = True
-                if drv in doc:
-                    doc.pop(drv, None)
-                    removed = True
-            else:
-                if drv in doc:
-                    doc.pop(drv, None)
-                    removed = True
-                for k in [k for k in list(doc) if k.startswith(f"{drv}:")]:
-                    doc.pop(k, None)
-                    removed = True
-            if not removed:
-                return False
-            self._write_suspensions(ws, doc)
+        cleared = provider_health.clear(ws, driver, model)
+        if cleared is None:
+            return False
+        drv, mod = cleared
         self._notify()
         try:
             self.last_outage_resume = self.resume_after_outage(ws, drv, model=mod)
@@ -976,33 +904,9 @@ class AgentMeshManager:
     def suspend_target(self, ws: Path, driver: str, model: str = "", reason: str = "") -> dict[str, Any]:
         """Pause dispatch to ``driver`` (auth/billing) or ``driver:model`` (quota/capacity) after a fault."""
         ws = Path(ws).expanduser().resolve()
-        drv = str(driver or "").strip().lower()
-        key, scoped_model = self.suspension_key(drv, model, reason)
-        text = " ".join(str(reason or "").split())[:300]
-        with self._suspend_lock:
-            doc = self._read_suspensions(ws)
-            entry = doc.get(key)
-            fresh = not isinstance(entry, dict)
-            if fresh:
-                entry = {
-                    "since": _cfg.utc_now().strftime("%Y-%m-%dT%H:%M:%SZ"),
-                    "reason": text,
-                    "driver": drv,
-                    "model": scoped_model,
-                    "outage_id": uuid.uuid4().hex,
-                }
-                doc[key] = entry
-                self._write_suspensions(ws, doc)
+        result = provider_health.suspend(ws, driver, model, reason, store_for=self._store)
+        drv, scoped_model = result["driver"], result["model"]
         store = self._store(ws)
-        target_label = f"{drv}:{scoped_model}" if scoped_model else drv
-        outbox.emit_outbox(store, "PROVIDER_DEGRADED", f"Provider suspended: {target_label}", entry["reason"],
-                           severity="warning", meta={"driver": drv, "model": scoped_model, "since": entry["since"]},
-                           dedup_key=f"outbox:provider:{key}:{entry.get('outage_id') or entry['since']}")
-        if fresh:
-            store.append_message(
-                "platform", "worker_to_orch", "error",
-                f"驱动 {target_label} 因供应商故障暂停：{entry['reason']}。恢复后用 sprint_start 或 agent_spawn 重新派发。",
-                priority="strategic", event_key=f"suspend:{key}:{str(entry['since'])[:13]}")
         with self._lock:
             runners = [
                 r for r in self._runners.values()
@@ -1032,8 +936,7 @@ class AgentMeshManager:
             if updated and updated["status"] == "error":
                 stopped.append(runner.agent_id)
         self._notify()
-        return {"ok": True, "key": key, "driver": drv, "model": scoped_model,
-                "since": entry["since"], "stopped": stopped, "new": fresh}
+        return {**result, "stopped": stopped}
 
     def suspend_driver(self, ws: Path, driver: str, reason: str, *, model: str = "") -> dict[str, Any]:
         """Pause dispatch to ``driver`` (or ``driver:model`` for quota faults) after a provider fault."""
