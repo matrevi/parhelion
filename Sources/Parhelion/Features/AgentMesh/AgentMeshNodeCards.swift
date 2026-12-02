@@ -167,6 +167,8 @@ struct AgentExternalWorkerCard: View {
         let stateColor: Color = {
             switch worker.status {
             case "working", "spawning": return badgeAccent
+            case "sleeping": return .indigo
+            case "queued": return .orange
             case "waiting_input": return .orange
             case "error": return .red
             case "idle": return .green
@@ -214,6 +216,13 @@ struct AgentExternalWorkerCard: View {
                             .lineLimit(1)
                     }
                     Spacer(minLength: 2)
+                    if worker.lifecycleMode == "sleep_wake" {
+                        Image(systemName: "bolt.circle")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(.indigo)
+                            .help(lang.tr("事件驱动唤醒", "Event-driven wake"))
+                            .accessibilityLabel(lang.tr("事件驱动唤醒", "Event-driven wake"))
+                    }
                     if !worker.boundaryFlags.isEmpty {
                         // 4.2 K: this worker reached platform internals or judge credentials.
                         Text("K")
@@ -274,6 +283,9 @@ struct AgentExternalWorkerCard: View {
                         .foregroundStyle(worker.lastTool.isEmpty ? Color.secondary.opacity(0.75) : style.accent)
                         .lineLimit(1)
                 }
+                if worker.isSleeping || worker.isQueued {
+                    AlwaysOnWorkerStatusPill(worker: worker, lang: lang)
+                }
             }
         }
         .padding(.horizontal, 9)
@@ -303,6 +315,25 @@ struct AgentExternalWorkerCard: View {
             with: "",
             options: [.regularExpression, .caseInsensitive]
         )
+    }
+}
+
+struct AlwaysOnWorkerStatusPill: View {
+    let worker: AgentWorkerHot
+    let lang: AppLanguage
+
+    var body: some View {
+        let accent: Color = worker.isSleeping ? .indigo : .orange
+        Label(
+            worker.isSleeping ? "SLEEPING · 0 tok" : lang.tr("QUEUED · 排队", "QUEUED · Pool"),
+            systemImage: worker.isSleeping ? "moon.zzz.fill" : "hourglass"
+        )
+        .font(.system(size: 9, weight: .bold, design: .monospaced))
+        .foregroundStyle(accent)
+        .padding(.horizontal, 6)
+        .padding(.vertical, 3)
+        .background(accent.opacity(0.15), in: Capsule())
+        .fixedSize()
     }
 }
 

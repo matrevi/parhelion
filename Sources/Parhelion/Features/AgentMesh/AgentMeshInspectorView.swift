@@ -1,9 +1,17 @@
 import SwiftUI
 
+enum AgentMeshInspectorTab: Hashable {
+    case blackboard, inbox, warRoom, bus
+}
+
 struct AgentMeshInspectorView: View {
+    @EnvironmentObject private var store: ContestStore
+
     let mesh: AgentMeshHotState
     let lang: AppLanguage
     let selection: AgentMeshSelection
+    @Binding var tab: AgentMeshInspectorTab
+    let inboxFocus: AlwaysOnInboxFocus?
     let messages: [AgentBusMessage]
     let diffStat: String
     let isSending: Bool
@@ -16,9 +24,6 @@ struct AgentMeshInspectorView: View {
 
     @UIState private var draftMessage: String = ""
     @UIState private var broadcastDirective: Bool = true
-    @UIState private var tab: Tab = .blackboard
-
-    private enum Tab: Hashable { case blackboard, bus }
 
     private var selectedWorker: AgentWorkerHot? {
         guard case .worker(let wid) = selection else { return nil }
@@ -28,6 +33,17 @@ struct AgentMeshInspectorView: View {
     private var selectedSquad: AgentSquadHot? {
         guard case .squad(let prob) = selection else { return nil }
         return mesh.squads.first { $0.problem == prob }
+    }
+
+    private var selectedProblem: String? {
+        if case .squad(let problem) = selection, !problem.isEmpty { return problem }
+        if let problem = selectedWorker?.problem, !problem.isEmpty { return problem }
+        return nil
+    }
+
+    private var warRoomProblems: [String] {
+        let contestProblems = store.snapshot?.problems.map(\.title) ?? []
+        return Set(contestProblems + mesh.squads.map(\.problem)).filter { !$0.isEmpty }.sorted()
     }
 
     var body: some View {
@@ -43,22 +59,35 @@ struct AgentMeshInspectorView: View {
             Divider()
 
             Picker(lang.tr("协作视图", "Collaboration view"), selection: $tab) {
-                Text(lang.tr("共享黑板", "Blackboard")).tag(Tab.blackboard)
-                Text(lang.tr("总线日志", "Bus Log")).tag(Tab.bus)
+                Text(lang.tr("黑板", "Blackboard")).tag(AgentMeshInspectorTab.blackboard)
+                Text(lang.tr("收件箱", "Inbox")).tag(AgentMeshInspectorTab.inbox)
+                Text(lang.tr("作战室", "War Room")).tag(AgentMeshInspectorTab.warRoom)
+                Text(lang.tr("日志", "Log")).tag(AgentMeshInspectorTab.bus)
             }
             .pickerStyle(.segmented)
+            .controlSize(.small)
             .labelsHidden()
             .padding(.horizontal, 12)
             .padding(.vertical, 8)
 
-            if tab == .blackboard {
+            switch tab {
+            case .blackboard:
                 BlackboardFeedView(
-                    scope: selectedWorker.flatMap { $0.problem.isEmpty ? nil : $0.problem }
-                        ?? selectedSquad?.problem ?? "global",
+                    scope: selectedProblem ?? "global",
                     latestSeq: mesh.boardLatestSeq ?? 0,
                     lang: lang
                 )
-            } else {
+            case .inbox:
+                Divider()
+                OutboxAndApprovalsInspectorPanel(target: store.alwaysOnTarget, focus: inboxFocus)
+                    .id(store.alwaysOnTarget)
+            case .warRoom:
+                Divider()
+                WarRoomInspectorPanel(
+                    target: store.alwaysOnTarget, selectedProblem: selectedProblem, problems: warRoomProblems
+                )
+                .id(store.alwaysOnTarget)
+            case .bus:
                 Divider()
                 busLog
             }
@@ -145,6 +174,7 @@ struct AgentMeshInspectorView: View {
                 DifficultyBadge(difficulty: squad.difficulty)
                 Text(squad.problem)
                     .font(.system(size: 13, weight: .bold))
+                    .lineLimit(1)
                 Text(squad.collabMode.uppercased())
                     .font(.system(size: 8.5, weight: .heavy, design: .monospaced))
                     .foregroundStyle(.cyan)
@@ -195,15 +225,19 @@ struct AgentMeshInspectorView: View {
                     HStack(spacing: 5) {
                         Text(w.roleLabel)
                             .font(.system(size: 12.5, weight: .bold))
+                            .lineLimit(1)
                         if !w.axis.isEmpty {
                             Text(w.axis)
                                 .font(.system(size: 9, weight: .semibold, design: .monospaced))
                                 .foregroundStyle(style.accent)
+                                .lineLimit(1)
                                 .padding(.horizontal, 5)
                                 .padding(.vertical, 1)
                                 .background(Capsule().fill(style.accent.opacity(0.14)))
                         }
-                        SemanticPill(text: w.status.uppercased(), compact: true)
+                        if !w.isSleeping && !w.isQueued {
+                            SemanticPill(text: w.status.uppercased(), compact: true)
+                        }
                         if !w.boundaryFlags.isEmpty {
                             // 4.2 K: platform-boundary classes this worker tripped.
                             Text(lang.tr("边界 \(w.boundaryFlags.count)", "BOUNDARY \(w.boundaryFlags.count)"))
@@ -215,15 +249,21 @@ struct AgentMeshInspectorView: View {
                                 .help(w.boundaryFlags.joined(separator: " · "))
                         }
                     }
+                    if w.isSleeping || w.isQueued {
+                        AlwaysOnWorkerStatusPill(worker: w, lang: lang)
+                    }
                     HStack(spacing: 6) {
                         Button(w.problem) { onSelect(.squad(w.problem)) }
                             .buttonStyle(.plain)
                             .font(.system(size: 10, weight: .semibold, design: .monospaced))
                             .foregroundStyle(.secondary)
+                            .lineLimit(1)
                         if !w.lastCommitSha.isEmpty {
                             Text(w.lastCommitSha)
                                 .font(.system(size: 10, design: .monospaced))
                                 .foregroundStyle(style.accent)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
                         }
                         Text("streak \(w.noGainStreak)/6")
                             .font(.system(size: 9.5, design: .monospaced))
@@ -244,6 +284,7 @@ struct AgentMeshInspectorView: View {
                                 .font(.caption2.monospacedDigit())
                         }
                     }
+                    .lineLimit(1)
                     if let cache = w.cache {
                         cacheLine(cache)
                     }
