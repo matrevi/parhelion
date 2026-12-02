@@ -8,16 +8,19 @@ since the previous one (intermediate agent or test states may collapse into the 
 - ``agent``: ``status`` transitions in ``list_agents``;
 - ``test``: status transitions of test-run registry records (active runs are refreshed so a
   finished subprocess settles; per-case progress feeds ``waiting_for`` but wakes nobody);
-- ``judge``: newly judged rows in ``results/submit-queue-outcome.jsonl``, once per ``submission_id``.
+- ``judge``: newly judged rows in ``results/submit-queue-outcome.jsonl``, once per ``submission_id``;
+- ``outbox`` and ``approvals``: new Outbox rows and new or resolved approval tickets.
 """
 from __future__ import annotations
 
 import json
 import os
+from contextlib import closing
 from pathlib import Path
 from typing import Any
 
 from ..services import test_runs
+from . import outbox
 from .bus_store import AgentBusStore
 
 BUS_PAGE = 200
@@ -52,6 +55,9 @@ class SourceScanner:
         self.store = store
         self.bus_seq = store.latest_seq()
         self.board_seq = store.latest_board_seq()
+        with closing(store._connect()) as conn:
+            self.outbox_seq = conn.execute("SELECT COALESCE(MAX(seq), 0) FROM outbox_events").fetchone()[0]
+        self.approvals = {row["approval_id"]: row["status"] for row in outbox.list_approvals(store, status=None, limit=-1)}
         self.agents = {a["agent_id"]: str(a["status"]) for a in store.list_agents(limit=-1)}
         self.tests: dict[str, dict[str, Any]] = {}
         for rid, mtime, rec in self._registry(prime=True):
@@ -65,7 +71,7 @@ class SourceScanner:
     # ------------------------------------------------------------------ scans
     def scan(self) -> list[dict[str, Any]]:
         out: list[dict[str, Any]] = []
-        for part in (self._bus, self._agents, self._tests, self._judge, self._board):
+        for part in (self._bus, self._agents, self._tests, self._judge, self._board, self._outbox, self._approvals):
             try:
                 out.extend(part())
             except Exception:
@@ -79,6 +85,24 @@ class SourceScanner:
         return [{"source": "board", "problem": row["scope"], "ref": str(row["seq"]),
                  "kind": row["tag"], "line": f"Board #{row['seq']} {row['tag']} {_preview(row['body'])}"}
                 for row in messages]
+
+    def _outbox(self) -> list[dict[str, Any]]:
+        rows = outbox.list_outbox(self.store, since_seq=self.outbox_seq, limit=-1)
+        if rows:
+            self.outbox_seq = rows[-1]["seq"]
+        return [{"source": "outbox", "problem": row["problem"], "ref": str(row["seq"]),
+                 "agent_id": str(row["meta"].get("agent_id") or ""), "kind": row["category"],
+                 "line": f"outbox #{row['seq']} {row['category']} {_preview(row['title'])}"}
+                for row in rows]
+
+    def _approvals(self) -> list[dict[str, Any]]:
+        rows = list(reversed(outbox.list_approvals(self.store, status=None, limit=-1)))
+        changed = [row for row in rows if self.approvals.get(row["approval_id"]) != row["status"]]
+        self.approvals = {row["approval_id"]: row["status"] for row in rows}
+        return [{"source": "approvals", "problem": row["problem"], "ref": row["approval_id"],
+                 "agent_id": row["requested_by"], "kind": row["status"],
+                 "line": f"approval {row['approval_id']} {row['status']} {row['problem']} {_preview(row['summary'])}"}
+                for row in changed]
 
     def _bus(self) -> list[dict[str, Any]]:
         out = []
@@ -249,6 +273,10 @@ class SourceScanner:
                 parts.append("judge receipts" + (f" for {problem}" if problem else ""))
             if "agent" in sources:
                 parts.append("worker status changes")
+            if "outbox" in sources:
+                parts.append("Outbox alerts")
+            if "approvals" in sources:
+                parts.append("approval requests and decisions")
         return "Waiting for " + "; ".join(parts) + "." if parts else "Waiting."
 
     def snapshot(self, role: str, agent_id: str | None) -> dict[str, Any]:

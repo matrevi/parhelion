@@ -4,12 +4,13 @@ from __future__ import annotations
 import logging
 
 from ..worker_access import REVIEWER_ROLES
+from . import inbox_runtime
 
 BOARD_TAGS = ("SUBMIT_REQ", "GATE_DECISION", "RECEIPT", "BENCH_UPDATE", "ESCAPE",
               "BREAKTHROUGH", "INSIGHT", "DIRECTIVE")
 HIGH_PRIORITY_TAGS = frozenset({"GATE_DECISION", "RECEIPT", "ESCAPE", "BREAKTHROUGH"})
 AUTO_INJECT_TAGS = frozenset({"BENCH_UPDATE", "RECEIPT", "ESCAPE"})
-BOARD_SYNC_PROMPT = "New blackboard updates arrived while you were busy; review the injected updates above and act accordingly."
+BOARD_SYNC_PROMPT = "New blackboard updates arrived while you were busy. Review the updates below and act accordingly."
 _INJECTION_LIMIT = 8000
 _LOG = logging.getLogger(__name__)
 
@@ -62,7 +63,7 @@ def resolve_target_agents(store, scope, mentions, *, author_id="", tag=""):
 
 
 def post_board_message(store, *, scope, author_id, author_role, tag, body, mentions=None,
-                       meta=None, event_key=None, wake_callback=None):
+                       meta=None, event_key=None, wake_callback=None, reviewer_event_type=None):
     scope, tag, body = str(scope or "").strip(), str(tag or "").strip().upper(), str(body or "").strip()
     if tag not in BOARD_TAGS or not scope or not body:
         raise ValueError("scope, body and a valid board tag are required")
@@ -78,11 +79,22 @@ def post_board_message(store, *, scope, author_id, author_role, tag, body, menti
     woken = []
     if message.pop("duplicate", False):
         targets = []
-    elif wake_callback:
-        try:
-            woken = list(wake_callback(targets, message) or [])
-        except Exception:
-            _LOG.debug("Deferred board wake for #%s", message["seq"], exc_info=True)
+    else:
+        seq = message["seq"]
+        if scope != "global" and tag in ("SUBMIT_REQ", "RECEIPT", "ESCAPE"):
+            payload = {**message["meta"], "board_seq": seq, "body": body,
+                       "author_id": author_id, "tag": tag}
+            inbox_runtime.enqueue_event(store, inbox_runtime.reviewer_inbox_key(scope), reviewer_event_type or tag,
+                                        payload, dedup_key=f"board:{seq}:reviewer")
+            if tag == "ESCAPE" or (tag == "RECEIPT" and message["meta"].get("drift_alerts")):
+                inbox_runtime.enqueue_event(store, inbox_runtime.dreamer_inbox_key(scope),
+                                            "ESCAPE" if tag == "ESCAPE" else "DRIFT_ALERT", payload,
+                                            dedup_key=f"board:{seq}:dreamer")
+        if wake_callback:
+            try:
+                woken = list(wake_callback(targets, message) or [])
+            except Exception:
+                _LOG.debug("Deferred board wake for #%s", seq, exc_info=True)
     return {"ok": True, "seq": message["seq"], "message": message, "woken_targets": woken,
             "queued_targets": [agent for agent in targets if agent not in woken]}
 

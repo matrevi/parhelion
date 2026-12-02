@@ -33,7 +33,7 @@ from .blackboard import HIGH_PRIORITY_TAGS, mention_matches_agent
 from .bus_store import AgentBusStore
 from .event_sources import SourceScanner
 
-SOURCES = ("inbox", "test", "agent", "judge", "board")
+SOURCES = ("inbox", "test", "agent", "judge", "board", "outbox", "approvals")
 #: Below the 60 s request timeout of a managed DSH worker (4.3.1: 100 s timed out every long wait).
 MAX_BLOCK_SEC = 50.0
 DEFAULT_BLOCK_SEC = 25.0
@@ -187,6 +187,8 @@ class EventHub:
         if ev.source not in sources:
             return False
         if role == "worker":
+            if ev.source in ("outbox", "approvals"):
+                return False
             if ev.source == "inbox":
                 return ev.audience == "worker" and ev.agent_id == agent_id
             if ev.source == "judge":
@@ -238,12 +240,12 @@ class EventHub:
 
     def wait(self, *, role: str = "orchestrator", agent_id: str | None = None, since: Any = None, until: Any = None,
              timeout: float | None = None, agent_ids: list[str] | None = None, problem: str | None = None,
-             strategic_only: bool = False) -> dict[str, Any]:
+             strategic_only: bool = False, sources: Any = None) -> dict[str, Any]:
         role = "worker" if role == "worker" else "orchestrator"
         me = str(agent_id or "")
         if role == "worker" and not me:
             raise ValueError("A worker wait needs its bound agent_id")
-        sources = normalize_sources(until)
+        sources = normalize_sources(sources if sources is not None else until)
         key = (role, me or "orchestrator")
         if role == "worker":
             rec = self.store.get_agent(me) or {}
