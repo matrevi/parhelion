@@ -856,7 +856,7 @@ class ScoreEstimator:
         return records
 
     def _load_snapshot(self) -> dict[str, dict[str, Any]]:
-        from cli.opsb_core.services.board_refresh_service import current_board
+        from opsb_core.services.board_refresh_service import current_board
         snap, matched, scope = current_board(self.workspace, self.problems_meta)
         self._board_scope = scope
         self._board_matched = bool(matched)

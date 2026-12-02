@@ -44,7 +44,7 @@ def test_simultaneous_producers_and_held_writers(tmp_path):
 import sys, time
 from pathlib import Path
 from scheduler.cli_bridge import SchedulerEngine
-from cli.opsb_core.services.queue_service import enqueue_once
+from opsb_core.services.queue_service import enqueue_once
 ws, title = Path(sys.argv[1]), sys.argv[2]
 engine = SchedulerEngine(ws, state_dir=ws/'state')
 (ws/title).touch()

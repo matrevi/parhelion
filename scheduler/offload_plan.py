@@ -24,17 +24,21 @@ def committed_sources(repo, sha):
     return sources, modes
 
 
-def require_execution_host(host):
-    from cli.opsb_core.config import ConfigRepository
-    from cli.opsb_core.device_hosts import cpu_hosts
+def is_cpu_host(host: str) -> bool:
+    from opsb_core.config import ConfigRepository
+    from opsb_core.device_hosts import cpu_hosts
 
-    if host in cpu_hosts(ConfigRepository.load()):
+    return host in cpu_hosts(ConfigRepository.load())
+
+
+def require_execution_host(host: str) -> None:
+    if is_cpu_host(host):
         raise ValueError("NPU timing requires an NPU execution host")
 
 
 def prepare(repo, cfg, npu_host):
-    from cli.opsb_core.config import ConfigRepository
-    from cli.opsb_core.device_hosts import cpu_host_for
+    from opsb_core.config import ConfigRepository
+    from opsb_core.device_hosts import cpu_host_for
 
     deployment = ConfigRepository.load()
     mode = deployment.get("cpu_compile_offload", "auto")

@@ -84,7 +84,7 @@ def _extract_error(lines: list[str], output: str, errors: list[str], mismatches:
 
 def run(ws: Path, title: str, repo: Path, rev: str | None, *, cfg: dict,
         dry_run: bool = False, timeout: float = 120.0) -> dict:
-    from cli.opsb_core.device_hosts import cpu_host_for
+    from opsb_core.device_hosts import cpu_host_for
     from .case_bench import announce, committed
 
     host = cpu_host_for(cfg, problem=title)

@@ -37,8 +37,8 @@ def probe_host_abi(host: str) -> tuple[str, str, str]:
 
 @functools.lru_cache(maxsize=32)
 def _probe(host: str, window: int) -> tuple[str, str, str]:
-    from cli.opsb_core.config import ConfigRepository
-    from cli.opsb_core.device_hosts import host_role
+    from opsb_core.config import ConfigRepository
+    from opsb_core.device_hosts import host_role
 
     cfg = ConfigRepository.load()
     device = cfg.get("device") or {}

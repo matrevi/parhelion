@@ -45,13 +45,12 @@ _ERROR_LINE = re.compile(r"(?:^|\s)(?:fatal )?error[:\s]", re.IGNORECASE)
 
 
 def _device(key: str) -> Any:
-    """Deployment setting; `scheduler` may run without the CLI package on `sys.path`."""
-    for module in ("opsb_core.device_env", "cli.opsb_core.device_env"):
-        try:
-            return __import__(module, fromlist=["device"]).device(key)
-        except (ImportError, KeyError):
-            continue
-    return None
+    """Read a typed deployment setting when the CLI package is available."""
+    try:
+        from opsb_core.device_env import device
+        return device(key)
+    except (ImportError, KeyError):
+        return None
 
 
 def settings() -> dict[str, Any]:
@@ -64,8 +63,8 @@ def settings() -> dict[str, Any]:
 
 
 def _cpu_host() -> str | None:
-    from cli.opsb_core.config import ConfigRepository
-    from cli.opsb_core.device_hosts import cpu_host_for
+    from opsb_core.config import ConfigRepository
+    from opsb_core.device_hosts import cpu_host_for
 
     return cpu_host_for(ConfigRepository.load())
 
@@ -185,7 +184,7 @@ def _write(ws: Path, record: dict[str, Any]) -> dict[str, Any]:
 
 def _host() -> str:
     try:
-        from cli.opsb_core.config import ConfigRepository  # type: ignore
+        from opsb_core.config import ConfigRepository  # type: ignore
         return str(ConfigRepository.load().get("npu_ssh_host") or "npu")
     except Exception:
         return "npu"

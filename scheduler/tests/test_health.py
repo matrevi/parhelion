@@ -191,7 +191,7 @@ def test_no_compile_record_skips_the_risk(home, ws):
 # ---- the snapshot helpers, the remote runner and the case-bench record -----------------------------
 
 def test_judge_rules_reads_seconds_and_iterations(ws):
-    from cli.opsb_core.services import judge_rules
+    from opsb_core.services import judge_rules
 
     _snapshot(ws, iterations="5", time_limit={"field": "time_limit_ms", "value": 420_000})
     assert judge_rules.time_limit_sec(ws, "Op") == 420.0

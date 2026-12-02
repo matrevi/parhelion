@@ -19,8 +19,8 @@ import unittest
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2]))
 
-from cli.opsb_core.device_env import device_text  # noqa: E402
 from scheduler.backfill import spec_placeholder_reason  # noqa: E402
+from opsb_core.device_env import device_text  # noqa: E402
 from scheduler.estimator import parse_validation_perf  # noqa: E402
 
 #: Deployment vocabulary is configured, never hard-coded.  A plain checkout (no

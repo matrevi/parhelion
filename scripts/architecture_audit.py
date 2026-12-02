@@ -30,19 +30,22 @@ def import_edges() -> dict[str, set[str]]:
         tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
         for node in ast.walk(tree):
             if isinstance(node, ast.Import):
-                targets = {item.name.removeprefix("cli.") for item in node.names}
+                references = targets = {item.name for item in node.names}
             elif isinstance(node, ast.ImportFrom):
-                module_or_package = node.module or ""
+                stem = node.module or ""
                 if node.level:
                     base = package[:len(package) + 1 - node.level]
-                    module_or_package = ".".join(filter(None, [*base, module_or_package]))
-                stem = module_or_package.removeprefix("cli.")
+                    stem = ".".join(filter(None, [*base, stem]))
                 # A from-import may name a child module or a symbol on its parent.
-                targets = {f"{stem}.{item.name}" for item in node.names} & sources.keys()
-                if not targets:
-                    targets = {stem}
+                children = {f"{stem}.{item.name}" for item in node.names}
+                targets = (children & sources.keys()) or {stem}
+                references = {stem, *children}
+            elif isinstance(node, ast.Constant) and isinstance(node.value, str):
+                references, targets = {node.value}, set()
             else:
                 continue
+            if any(name == "cli.opsb_core" or name.startswith("cli.opsb_core.") for name in references):
+                raise ValueError(f"{path.relative_to(ROOT)}:{node.lineno} must import opsb_core")
             graph[module].update((targets & sources.keys()) - {module})
     return graph
 

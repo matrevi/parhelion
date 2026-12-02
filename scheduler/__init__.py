@@ -9,6 +9,15 @@ and the `opsb` CLI to manage:
   5. Active CLI & JSON IPC Bridge (`cli_bridge.py`)
 """
 
+import sys
+from pathlib import Path
+
+# Direct scheduler commands start with the checkout or Resources on sys.path.
+# Share the sibling CLI package under the same name as the opsb entrypoint.
+_cli_dir = Path(__file__).resolve().parents[1] / "cli"
+if (_cli_dir / "opsb_core" / "__init__.py").is_file() and str(_cli_dir) not in sys.path:
+    sys.path.insert(0, str(_cli_dir))
+
 from .backfill import (
     LANE_BACKFILL,
     TICKET_TIER,

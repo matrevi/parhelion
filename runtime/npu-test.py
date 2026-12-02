@@ -1750,10 +1750,9 @@ def run_3phase_validation(
     if supervisor and str(supervisor) not in sys.path:
         sys.path.insert(0, str(supervisor))
     if supervisor and not sync_only:
-        from cli.opsb_core.config import ConfigRepository
-        from cli.opsb_core.device_hosts import cpu_hosts
+        from scheduler.offload_plan import is_cpu_host
 
-        on_cpu = npu_host in cpu_hosts(ConfigRepository.load())
+        on_cpu = is_cpu_host(npu_host)
         if on_cpu and not build_only:
             raise ValueError("NPU timing requires an NPU execution host")
         is_template = (

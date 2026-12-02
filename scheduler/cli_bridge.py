@@ -73,7 +73,7 @@ def _pending_queue_row(workspace: pathlib.Path, title: str, sha: str) -> dict[st
 
 def _append_jsonl(path: pathlib.Path, record: dict[str, Any]) -> bool:
     if path.name == "submit-queue.jsonl":
-        from cli.opsb_core.services.queue_service import enqueue_once
+        from opsb_core.services.queue_service import enqueue_once
         return enqueue_once(path.parent.parent, record)
     path.parent.mkdir(parents=True, exist_ok=True)
     line = json.dumps(sanitize_json_value(record), ensure_ascii=False, allow_nan=False) + "\n"

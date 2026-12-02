@@ -24,7 +24,6 @@ import unittest
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2]))
 
-from cli.opsb_core.device_env import device_text  # noqa: E402
 from scheduler.bench_evolution import (  # noqa: E402
     append_buckets_to_spec,
     apply_proxy_aliases,
@@ -36,6 +35,7 @@ from scheduler.bench_evolution import (  # noqa: E402
     evaluate_explore_eligibility,
     fit_pairwise_simplex_map,
 )
+from opsb_core.device_env import device_text  # noqa: E402
 from scheduler.calibration import BenchmarkCalibrator  # noqa: E402
 from scheduler.estimator import ProblemLedger, parse_validation_perf, resolve_sha  # noqa: E402
 from scheduler.gate import SubmissionGate  # noqa: E402

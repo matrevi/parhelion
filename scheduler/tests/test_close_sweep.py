@@ -11,8 +11,8 @@ import pytest
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2]))
 
-from cli.opsb_core.device_env import device_text  # noqa: E402
 from scheduler import close_sweep  # noqa: E402
+from opsb_core.device_env import device_text  # noqa: E402
 from scheduler.estimator import ScoreEstimator  # noqa: E402
 
 WORK_PREFIX = device_text("work_prefix")
@@ -227,7 +227,7 @@ def test_the_window_message_is_sent_once_per_window(tmp_path: pathlib.Path) -> N
     assert first["sent"] is True and first["event_key"] == f"closing:{doc['closing']['window_id']}"
     again = close_sweep.window_notice(ws, doc)
     assert again["sent"] is False and "already sent" in again["reason"]
-    from cli.opsb_core.agents.bus_store import AgentBusStore
+    from opsb_core.agents.bus_store import AgentBusStore
 
     assert AgentBusStore(ws).has_message(first["event_key"]) is True
     outside = close_sweep.window_notice(ws, {**doc, "closing": {"in_window": False}})

@@ -40,7 +40,7 @@ def device_setting(key: str, default: str = "") -> str:
     accessor is imported lazily and a missing CLI falls back to the neutral default.
     """
     try:
-        from cli.opsb_core.device_env import device_text
+        from opsb_core.device_env import device_text
         return device_text(key) or default
     except Exception:
         return default

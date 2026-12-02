@@ -16,8 +16,8 @@ from unittest import mock
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2]))
 
-from cli.opsb_core.device_env import device_text  # noqa: E402
 from scheduler import cli_bridge  # noqa: E402
+from opsb_core.device_env import device_text  # noqa: E402
 from scheduler.backfill import BackfillScheduler  # noqa: E402
 from scheduler.calibration import BenchmarkCalibrator  # noqa: E402
 from scheduler.cli_bridge import SchedulerEngine  # noqa: E402

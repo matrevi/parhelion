@@ -18,7 +18,7 @@ snapshot is re-scored against a tbest that keeps moving after the contest, so it
 result the G5 gap is defined on (00-PLAN §2). The live refresh is still shown per row as
 ``live_score`` when a snapshot exists.
 
-Git is read the way ``cli.opsb_core.services.git_fast`` reads HEAD: loose refs and ``packed-refs``
+Git is read the way ``opsb_core.services.git_fast`` reads HEAD: loose refs and ``packed-refs``
 directly, no subprocess, except one bounded ``git branch --contains`` per problem that needs the
 branch list. The repositories are treated as read-only; the sweep never writes to them and never
 merges.
@@ -124,7 +124,7 @@ def window_state(config: dict[str, Any], now: datetime.datetime | None = None) -
 
 def repo_facts(repo: pathlib.Path, best_sha: str, want_branches: bool) -> dict[str, Any]:
     """``main`` HEAD, the ``best/*`` tag and, when asked, the branches holding ``best_sha``."""
-    from cli.opsb_core.services.git_fast import best_tag_of, branches_containing, main_head, read_refs
+    from opsb_core.services.git_fast import best_tag_of, branches_containing, main_head, read_refs
 
     if not (repo / ".git").is_dir():
         return {"repo": str(repo), "main_sha": "", "tag": {}, "branches": [], "git_error": "no repository"}
@@ -154,7 +154,7 @@ def _sigma(workspace: pathlib.Path, title: str) -> tuple[float, str, int | None]
 def _repo_of(workspace: pathlib.Path, meta: dict[str, Any], title: str) -> pathlib.Path:
     if meta.get("path"):
         return workspace / str(meta["path"])
-    from cli.opsb_core.device_env import device_text
+    from opsb_core.device_env import device_text
 
     return workspace / device_text("work_prefix") / title
 
@@ -308,7 +308,7 @@ def window_notice(workspace: pathlib.Path | str, doc: dict[str, Any]) -> dict[st
         return {"sent": False, "reason": "outside the closing window"}
     key = f"closing:{window.get('window_id') or ''}"
     try:
-        from cli.opsb_core.agents.bus_store import AgentBusStore
+        from opsb_core.agents.bus_store import AgentBusStore
 
         store = AgentBusStore(pathlib.Path(workspace))
         if store.has_message(key):

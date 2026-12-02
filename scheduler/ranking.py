@@ -19,7 +19,7 @@ Three ideas, one module:
   by a shrinkage coefficient fitted on this problem's own earlier receipts -- strictly the ones
   judged before ``as_of``.
 
-The tier decision runs ``git diff --numstat`` through :mod:`cli.opsb_core.ledger.gitref`, whose
+The tier decision runs ``git diff --numstat`` through :mod:`opsb_core.ledger.gitref`, whose
 ``git_out`` is bounded by a five second timeout, and treats **any** failure as a cross-generation
 change: "I could not measure the change" is never "nothing changed".
 """
@@ -82,7 +82,7 @@ def kernel_source(rel: str) -> bool:
 
 def _numstat(repo: pathlib.Path, baseline: str, sha: str) -> list[tuple[int, int, str]] | None:
     """``git diff --numstat`` rows, or ``None`` when the diff cannot be measured."""
-    from cli.opsb_core.ledger.gitref import git_out
+    from opsb_core.ledger.gitref import git_out
 
     out = git_out(repo, "diff", "--numstat", "--no-color", "--no-renames", baseline, sha)
     if out is None:

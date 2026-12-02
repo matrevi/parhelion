@@ -1,6 +1,13 @@
 """Worker worktrees share their contest's platform state."""
-from cli.opsb_core import config
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
 from scheduler import parhelion_paths
+from opsb_core import config
 
 
 def test_worktree_paths_map_to_the_contest_workspace(tmp_path):
@@ -39,3 +46,32 @@ def test_scheduler_entrypoints_share_workspace_discovery(tmp_path, monkeypatch):
     override = tmp_path / "selected"
     monkeypatch.setenv("OPSB_WORKSPACE", str(override))
     assert detect() == override.resolve()
+
+
+@pytest.mark.parametrize("scheduler_first", [True, False])
+def test_scheduler_and_cli_share_active_config_modules(tmp_path, scheduler_first):
+    root = Path(__file__).resolve().parents[2]
+    env = dict(os.environ, PARHELION_HOME=str(tmp_path), OPSB_VENV_BOOTSTRAPPED="1")
+    env.pop("PYTHONPATH", None)
+    probe = """
+import runpy
+import sys
+from unittest.mock import patch
+
+if sys.argv[1] == "True":
+    import scheduler
+runpy.run_path("cli/opsb")
+
+from opsb_core import config, device_env
+from scheduler import health, judge_compile, offload_plan, parhelion_paths
+
+with patch.object(config.ConfigRepository, "load", return_value={"cpu_ssh_hosts": ["fixture-cpu"]}):
+    assert judge_compile._cpu_host() == "fixture-cpu"
+    assert offload_plan.is_cpu_host("fixture-cpu")
+with patch.object(device_env, "device_text", return_value="fixture-arch"):
+    assert parhelion_paths.device_setting("arch") == "fixture-arch"
+assert health._cli("device_env", "device_text") is device_env.device_text
+assert not any(name == "cli.opsb_core" or name.startswith("cli.opsb_core.") for name in sys.modules)
+"""
+    subprocess.run([sys.executable, "-c", probe, str(scheduler_first)], env=env, cwd=root,
+                   check=True, capture_output=True, text=True, timeout=15)

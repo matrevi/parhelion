@@ -14,8 +14,8 @@ from unittest import mock
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2]))
 
-from cli.opsb_core.device_env import device_text  # noqa: E402
 from scheduler import submit_intent  # noqa: E402
+from opsb_core.device_env import device_text  # noqa: E402
 from scheduler.estimator import ScoreEstimate, ScoreEstimator, _normal_cdf  # noqa: E402
 from scheduler.gate import (  # noqa: E402
     GATE_SWITCHES, GateConfig, STAGE_NEXT_STEPS, StageResult, SubmissionGate, with_next_step,
@@ -592,7 +592,7 @@ class GateViewTest(unittest.TestCase):
         }
 
     def test_probe_and_restore_codes_get_their_badge_and_next_step(self) -> None:
-        from cli.opsb_core.services import gate_view
+        from opsb_core.services import gate_view
 
         probe = self._verdict_dict("PROBE_INTENT", tag="PROBE", next_step="roll back with x")
         self.assertEqual(gate_view.badge(probe), "PROBE")
@@ -603,7 +603,7 @@ class GateViewTest(unittest.TestCase):
         self.assertEqual(gate_view.badge(critical), "CRITICAL RESTORE")
 
     def test_a_held_restore_reads_as_a_hold(self) -> None:
-        from cli.opsb_core.services import gate_view
+        from opsb_core.services import gate_view
 
         held = self._verdict_dict("RESTORE_INTENT", tag="HOLD_LOW_GAIN", passed=False)
         self.assertEqual(gate_view.badge(held), "HOLD: LOW GAIN")

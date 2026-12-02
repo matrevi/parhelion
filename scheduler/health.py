@@ -64,13 +64,11 @@ BUILD_FIELDS = (("compile_sec", "compile_sec"), ("phase_a_cpu_sec", "compile_sec
 # ---- optional CLI modules (deployment settings, the two fast-feedback probes) ----------------------
 
 def _cli(module: str, name: str) -> Any:
-    """A CLI helper; the scheduler may run without the CLI package on ``sys.path``."""
-    for prefix in ("cli.opsb_core", "opsb_core"):
-        try:
-            return getattr(__import__(f"{prefix}.{module}", fromlist=[name]), name)
-        except (ImportError, AttributeError):
-            continue
-    return None
+    """A CLI helper, when the sibling CLI package is available."""
+    try:
+        return getattr(__import__(f"opsb_core.{module}", fromlist=[name]), name)
+    except (ImportError, AttributeError):
+        return None
 
 
 def _home() -> Path:
