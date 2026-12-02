@@ -99,62 +99,10 @@ struct SubmissionQueueView: View {
             }
 
             ScrollView {
-                switch selectedTab {
-                case .waiting:
-                    // VStack (not LazyVStack) lets matchedGeometryEffect glide candidate → active.
-                    WaitingQueueContentView(
-                        waitingItems: waitingItems,
-                        heldItems: heldItems,
-                        coldInflightItems: coldInflightItems,
-                        fallbackPipeline: pipeline,
-                        clock: clock,
-                        emptyText: lang.tr("当前没有待提交的候选版本", "No pending candidates in queue"),
-                        onOpenHeldTab: { selectedTab = .held }
-                    )
-                    .padding(10)
-                case .held:
-                    HeldQueueContentView(
-                        heldItems: heldItems,
-                        coldInflightItems: coldInflightItems,
-                        fallbackPipeline: pipeline,
-                        clock: clock,
-                        emptyText: lang.tr("没有被防抖门禁暂缓的候选版本", "No candidates currently held by noise gate")
-                    )
-                    .padding(10)
-                case .breakthrough:
-                    LazyVStack(spacing: 9) {
-                        let keyed = deduplicatedByItemId(breakthroughItems)
-                        if keyed.isEmpty {
-                            emptyHint(lang.tr(
-                                String(format: "当前阈值 (Δ ≥ %.1f pts) 下暂无突破提交，可调低阈值查看", btThreshold),
-                                String(format: "No breakthrough submissions at Δ ≥ %.1f pts", btThreshold)
-                            ))
-                        } else {
-                            ForEach(Array(keyed.enumerated()), id: \.element.id) { idx, entry in
-                                if entry.item.kind == "completed" {
-                                    CompletedSubmissionCardView(
-                                        item: entry.item,
-                                        experience: matchedExperience(for: entry.item),
-                                        onInspectExperience: { inspectedExperience = $0 }
-                                    )
-                                } else {
-                                    CandidateSubmissionCardView(item: entry.item, rankIndex: idx + 1, clock: clock)
-                                }
-                            }
-                        }
-                    }
-                    .padding(10)
-                case .history:
-                    HistoryQueueContentView(
-                        completedItems: completedItems,
-                        coldInflightItems: coldInflightItems,
-                        fallbackPipeline: pipeline,
-                        clock: clock,
-                        emptyText: lang.tr("暂无历史评测记录", "No historical evaluations yet"),
-                        matchedExperience: matchedExperience(for:),
-                        onInspectExperience: { inspectedExperience = $0 }
-                    )
-                    .padding(10)
+                VStack(spacing: 0) {
+                    PendingApprovalsBannerView(target: store.alwaysOnTarget)
+                        .id(store.alwaysOnTarget)
+                    queueContent
                 }
             }
         }
@@ -177,6 +125,67 @@ struct SubmissionQueueView: View {
                     .environmentObject(store)
             }
             .frame(width: 680, height: 520)
+        }
+    }
+
+    @ViewBuilder
+    private var queueContent: some View {
+        switch selectedTab {
+        case .waiting:
+            // VStack (not LazyVStack) lets matchedGeometryEffect glide candidate → active.
+            WaitingQueueContentView(
+                waitingItems: waitingItems,
+                heldItems: heldItems,
+                coldInflightItems: coldInflightItems,
+                fallbackPipeline: pipeline,
+                clock: clock,
+                emptyText: lang.tr("当前没有待提交的候选版本", "No pending candidates in queue"),
+                onOpenHeldTab: { selectedTab = .held }
+            )
+            .padding(10)
+        case .held:
+            HeldQueueContentView(
+                heldItems: heldItems,
+                coldInflightItems: coldInflightItems,
+                fallbackPipeline: pipeline,
+                clock: clock,
+                emptyText: lang.tr("没有被防抖门禁暂缓的候选版本", "No candidates currently held by noise gate")
+            )
+            .padding(10)
+        case .breakthrough:
+            LazyVStack(spacing: 9) {
+                let keyed = deduplicatedByItemId(breakthroughItems)
+                if keyed.isEmpty {
+                    emptyHint(lang.tr(
+                        String(format: "当前阈值 (Δ ≥ %.1f pts) 下暂无突破提交，可调低阈值查看", btThreshold),
+                        String(format: "No breakthrough submissions at Δ ≥ %.1f pts", btThreshold)
+                    ))
+                } else {
+                    ForEach(Array(keyed.enumerated()), id: \.element.id) { idx, entry in
+                        if entry.item.kind == "completed" {
+                            CompletedSubmissionCardView(
+                                item: entry.item,
+                                experience: matchedExperience(for: entry.item),
+                                onInspectExperience: { inspectedExperience = $0 }
+                            )
+                        } else {
+                            CandidateSubmissionCardView(item: entry.item, rankIndex: idx + 1, clock: clock)
+                        }
+                    }
+                }
+            }
+            .padding(10)
+        case .history:
+            HistoryQueueContentView(
+                completedItems: completedItems,
+                coldInflightItems: coldInflightItems,
+                fallbackPipeline: pipeline,
+                clock: clock,
+                emptyText: lang.tr("暂无历史评测记录", "No historical evaluations yet"),
+                matchedExperience: matchedExperience(for:),
+                onInspectExperience: { inspectedExperience = $0 }
+            )
+            .padding(10)
         }
     }
 

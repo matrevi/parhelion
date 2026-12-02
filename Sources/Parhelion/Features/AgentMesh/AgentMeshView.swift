@@ -6,6 +6,8 @@ struct AgentMeshView: View {
 
     @UIState private var grouping: AgentMeshGrouping = .byProblem
     @UIState private var selection: AgentMeshSelection = .orchestrator
+    @UIState private var inspectorTab: AgentMeshInspectorTab = .blackboard
+    @UIState private var inboxFocus: AlwaysOnInboxFocus?
     @UIState private var messages: [AgentBusMessage] = []
     @UIState private var messageScope = ""
     @UIState private var diffStat: String = ""
@@ -56,6 +58,8 @@ struct AgentMeshView: View {
                     mesh: activeMesh,
                     lang: lang,
                     selection: selection,
+                    tab: $inspectorTab,
+                    inboxFocus: inboxFocus,
                     messages: messages,
                     diffStat: diffStat,
                     isSending: isSending,
@@ -77,6 +81,9 @@ struct AgentMeshView: View {
         }
         .task(id: "\(store.selectedWorkspace)::\(selectionKey)::\(activeMesh.latestSeq)") {
             await reloadMessages()
+        }
+        .onChange(of: inspectorTab) { _, tab in
+            if tab != .inbox { inboxFocus = nil }
         }
         .onAppear {
             Task {
@@ -121,6 +128,28 @@ struct AgentMeshView: View {
     }
 
     private var topControlBar: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 10) {
+                meshStatus
+                alwaysOnControls
+                Spacer(minLength: 0)
+                meshActions
+            }
+            VStack(alignment: .leading, spacing: 7) {
+                HStack(spacing: 10) {
+                    meshStatus
+                    Spacer(minLength: 0)
+                    meshActions
+                }
+                alwaysOnControls
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 14)
+        .padding(.vertical, 8)
+    }
+
+    private var meshStatus: some View {
         let orchStyle = AgentDriverStyle.forDriver(activeMesh.orchestrator.driver)
         return HStack(spacing: 10) {
             Menu {
@@ -142,6 +171,8 @@ struct AgentMeshView: View {
                     HarnessLogoView(driver: activeMesh.orchestrator.driver, appPath: activeMesh.orchestrator.guiAppPath, size: 17)
                     Text(activeMesh.orchestrator.displayName)
                         .font(.system(size: 11.5, weight: .bold))
+                        .lineLimit(1)
+                        .frame(maxWidth: 115)
                     Image(systemName: "chevron.down")
                         .font(.system(size: 8.5))
                         .foregroundStyle(.secondary)
@@ -166,9 +197,52 @@ struct AgentMeshView: View {
                 .padding(.vertical, 4)
                 .background(Color.teal.opacity(0.10), in: Capsule())
                 .help(lang.tr("最新黑板序号", "Latest blackboard sequence"))
+        }
+    }
 
-            Spacer()
+    private var alwaysOnControls: some View {
+        HStack(spacing: 6) {
+            if let pool = activeMesh.concurrencyPool {
+                ConcurrencyPoolHudPill(pool: pool, lang: lang)
+            }
+            if activeMesh.pendingApprovalsCount > 0 {
+                inboxBadge(
+                    count: activeMesh.pendingApprovalsCount, icon: "circle.fill", tint: .red,
+                    title: lang.tr("待审批", "Pending Approvals"), section: .approvals
+                )
+            }
+            if activeMesh.outboxUnackedCount > 0 {
+                inboxBadge(
+                    count: activeMesh.outboxUnackedCount, icon: "tray.full.fill", tint: .teal,
+                    title: lang.tr("未读通知", "Unread Outbox"), section: .outbox
+                )
+            }
+        }
+    }
 
+    private func inboxBadge(
+        count: Int, icon: String, tint: Color, title: String, section: AlwaysOnInboxFocus.Section
+    ) -> some View {
+        Button {
+            inboxFocus = AlwaysOnInboxFocus(section: section)
+            inspectorTab = .inbox
+        } label: {
+            Label(count.formatted(), systemImage: icon)
+                .font(.system(size: 10, weight: .bold, design: .monospaced))
+                .foregroundStyle(tint)
+                .padding(.horizontal, 7)
+                .padding(.vertical, 4)
+                .background(tint.opacity(0.13), in: Capsule())
+                .fixedSize()
+        }
+        .buttonStyle(.plain)
+        .help(title)
+        .accessibilityLabel(title)
+        .accessibilityValue(count.formatted())
+    }
+
+    private var meshActions: some View {
+        HStack(spacing: 8) {
             Picker("", selection: $grouping) {
                 Text(lang.tr("按赛题", "By Problem")).tag(AgentMeshGrouping.byProblem)
                 Text(lang.tr("按 Harness", "By Harness")).tag(AgentMeshGrouping.byHarness)
@@ -200,8 +274,6 @@ struct AgentMeshView: View {
             .controlSize(.small)
             .disabled(activeMesh.readyDrivers.allSatisfy { !$0.installed || !$0.hasCli })
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 8)
     }
 
     private func refreshMeshOnce() async {

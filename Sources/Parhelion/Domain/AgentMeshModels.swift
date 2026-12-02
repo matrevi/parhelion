@@ -242,6 +242,9 @@ struct AgentMeshHotState: Codable, Equatable {
     let suspensions: [DriverSuspension]
     let latestSeq: Int
     let boardLatestSeq: Int?
+    let concurrencyPool: ConcurrencyPoolHot?
+    let outboxUnackedCount: Int
+    let pendingApprovalsCount: Int
     let ts: Double
 
     enum CodingKeys: String, CodingKey {
@@ -251,6 +254,13 @@ struct AgentMeshHotState: Codable, Equatable {
         case strategicAlerts = "strategic_alerts"
         case latestSeq = "latest_seq"
         case boardLatestSeq = "board_latest_seq"
+        case concurrencyPool = "concurrency_pool"
+        case outboxUnackedCount = "outbox_unacked_count"
+        case pendingApprovalsCount = "pending_approvals_count"
+    }
+
+    private enum WorkerCodingKeys: String, CodingKey {
+        case externalWorkers = "external_workers"
     }
 
     init(
@@ -264,6 +274,9 @@ struct AgentMeshHotState: Codable, Equatable {
         suspensions: [DriverSuspension] = [],
         latestSeq: Int,
         boardLatestSeq: Int? = 0,
+        concurrencyPool: ConcurrencyPoolHot? = nil,
+        outboxUnackedCount: Int = 0,
+        pendingApprovalsCount: Int = 0,
         ts: Double
     ) {
         self.orchestrator = orchestrator
@@ -276,6 +289,9 @@ struct AgentMeshHotState: Codable, Equatable {
         self.suspensions = suspensions
         self.latestSeq = latestSeq
         self.boardLatestSeq = boardLatestSeq
+        self.concurrencyPool = concurrencyPool
+        self.outboxUnackedCount = outboxUnackedCount
+        self.pendingApprovalsCount = pendingApprovalsCount
         self.ts = ts
     }
 
@@ -286,11 +302,17 @@ struct AgentMeshHotState: Codable, Equatable {
         nativeSubagents = try c.decodeIfPresent([AgentNativeSubagentHot].self, forKey: .nativeSubagents) ?? []
         squads = try c.decodeIfPresent([AgentSquadHot].self, forKey: .squads) ?? []
         strategicAlerts = try c.decodeIfPresent([AgentStrategicAlertHot].self, forKey: .strategicAlerts) ?? []
-        workers = try c.decodeIfPresent([AgentWorkerHot].self, forKey: .workers) ?? []
+        // Accept the v6 wire key and the legacy hot-frame key.
+        let workerFields = try decoder.container(keyedBy: WorkerCodingKeys.self)
+        workers = try workerFields.decodeIfPresent([AgentWorkerHot].self, forKey: .externalWorkers)
+            ?? c.decodeIfPresent([AgentWorkerHot].self, forKey: .workers) ?? []
         pulses = try c.decodeIfPresent([AgentPulseHot].self, forKey: .pulses) ?? []
         suspensions = try c.decodeIfPresent([DriverSuspension].self, forKey: .suspensions) ?? []
         latestSeq = try c.decodeIfPresent(Int.self, forKey: .latestSeq) ?? 0
         boardLatestSeq = try c.decodeIfPresent(Int.self, forKey: .boardLatestSeq) ?? 0
+        concurrencyPool = try c.decodeIfPresent(ConcurrencyPoolHot.self, forKey: .concurrencyPool)
+        outboxUnackedCount = try c.decodeIfPresent(Int.self, forKey: .outboxUnackedCount) ?? 0
+        pendingApprovalsCount = try c.decodeIfPresent(Int.self, forKey: .pendingApprovalsCount) ?? 0
         ts = try c.decodeIfPresent(Double.self, forKey: .ts) ?? 0
     }
 }

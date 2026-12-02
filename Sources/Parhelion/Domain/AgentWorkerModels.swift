@@ -12,6 +12,7 @@ struct AgentWorkerHot: Codable, Identifiable, Hashable {
     let jumpMode: String
     let roleLabel: String
     let status: String
+    let lifecycleMode: String
     let problem: String
     let collabMode: String
     let axis: String
@@ -38,6 +39,9 @@ struct AgentWorkerHot: Codable, Identifiable, Hashable {
     let guide: AgentGuideHot?
 
     var isLive: Bool { status == "working" || status == "spawning" || status == "waiting_input" }
+    var isSleeping: Bool { status == "sleeping" }
+    var isQueued: Bool { status == "queued" }
+    /// Sleeping and queued workers still hold their seats.
     var isActive: Bool { status != "stopped" && status != "error" }
     var isStagnated: Bool { noGainStreak >= 6 && isActive }
 
@@ -50,6 +54,7 @@ struct AgentWorkerHot: Codable, Identifiable, Hashable {
         case resumeCommand = "resume_command"
         case jumpMode = "jump_mode"
         case roleLabel = "role_label"
+        case lifecycleMode = "lifecycle_mode"
         case collabMode = "collab_mode"
         case worktreeMode = "worktree_mode"
         case turnCount = "turn_count"
@@ -79,6 +84,7 @@ struct AgentWorkerHot: Codable, Identifiable, Hashable {
         jumpMode = try c.decodeIfPresent(String.self, forKey: .jumpMode) ?? "deeplink"
         roleLabel = try c.decodeIfPresent(String.self, forKey: .roleLabel) ?? "worker"
         status = try c.decodeIfPresent(String.self, forKey: .status) ?? "idle"
+        lifecycleMode = try c.decodeIfPresent(String.self, forKey: .lifecycleMode) ?? "pooled_session"
         problem = try c.decodeIfPresent(String.self, forKey: .problem) ?? ""
         collabMode = try c.decodeIfPresent(String.self, forKey: .collabMode) ?? "solo"
         axis = try c.decodeIfPresent(String.self, forKey: .axis) ?? ""
