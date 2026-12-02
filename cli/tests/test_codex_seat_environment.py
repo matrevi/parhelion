@@ -459,7 +459,7 @@ def test_start_sdk_mount_and_readonly_boundary_check(tmp_path, monkeypatch, with
 
     def fake_exec(*args, data=None):
         if args[:1] == ("sha256sum",):
-            return b"0936cecfd672fba979fa045d4b1b96a2fa21f45fe87eb2821e99493a08998c7d  /usr/local/bin/codex-exec-server\n"
+            return seat_environment.EXEC_SHA256 + b"  /usr/local/bin/codex-exec-server\n"
         if args[:2] == ("cat", "/proc/net/route"):
             return b"Iface\tDestination\n"
         if args[:3] == ("git", "symbolic-ref", "--short"):
