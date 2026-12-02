@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from .antigravity_acp import AcpSessionClient, build_acp_mcp_servers
 from .antigravity_driver import AntigravityDriver
-from .base import BaseDriver, DriverDiagnostic, SessionRecord
+from .base import BaseDriver, DriverDiagnostic
 from .brief import compose_session_brief, prepare_session_worktree
 from .claude_driver import ClaudeDriver, ClaudeStreamJsonClient, coerce_claude_uuid
 from .codex_appserver import CodexAppServerClient
@@ -31,7 +31,9 @@ from .registry import (
     select_active_driver,
     sync_driver_workspace,
 )
-from .session_store import get_session, list_sessions, load_sessions, save_session, sessions_file_path, update_session
+from .session_store import (
+    SessionRecord, get_session, list_sessions, load_sessions, save_session, sessions_file_path, update_session,
+)
 
 __all__ = [
     "AcpSessionClient",

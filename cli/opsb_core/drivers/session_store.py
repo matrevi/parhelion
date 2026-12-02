@@ -4,11 +4,73 @@ from __future__ import annotations
 import fcntl
 import json
 import os
+from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
 
 from .. import config as _cfg
-from .base import SessionRecord, resolve_workspace_state_dir
+
+
+def resolve_parhelion_home() -> Path:
+    """Resolve active PARHELION_HOME dynamically (honors env overrides in tests)."""
+    override = os.environ.get("PARHELION_HOME") or os.environ.get("OPSB_HOME")
+    return Path(override).expanduser().resolve() if override else _cfg.PARHELION_HOME
+
+
+def resolve_workspace_data_dir(workspace: Path | str) -> Path:
+    return resolve_parhelion_home() / "workspaces" / _cfg.workspace_id(workspace)
+
+
+def resolve_workspace_state_dir(workspace: Path | str) -> Path:
+    return resolve_workspace_data_dir(workspace) / "state"
+
+
+@dataclass
+class SessionRecord:
+    session_id: str
+    driver: str
+    workspace: str
+    problem: str
+    worktree: str
+    native_session_id: str
+    status: str
+    pid: int | None
+    created_at: str
+    updated_at: str
+    brief_preview: str
+    launch_mode: str = "headless"
+    deep_link: str = ""
+    project_id: str = ""
+    brief_path: str = ""
+    observed_steps: int = 0
+    tokens_used: int = 0
+    #: 4.4.8: why the session ended (first 300 chars), ``provider`` when it was a provider fault
+    #: (``provider-resumed`` once the platform relaunched it), and whether ``--resume`` reloaded the
+    #: old conversation (``loaded``) or fell back to a fresh session with a handoff (``fresh``).
+    error: str = ""
+    fault: str = ""
+    resume: str = ""
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> SessionRecord:
+        return cls(
+            session_id=str(data.get("session_id") or ""), driver=str(data.get("driver") or ""),
+            workspace=str(data.get("workspace") or ""), problem=str(data.get("problem") or ""),
+            worktree=str(data.get("worktree") or ""), native_session_id=str(data.get("native_session_id") or ""),
+            status=str(data.get("status") or "idle"),
+            pid=int(data["pid"]) if data.get("pid") is not None else None,
+            created_at=str(data.get("created_at") or ""), updated_at=str(data.get("updated_at") or ""),
+            brief_preview=str(data.get("brief_preview") or ""),
+            launch_mode=str(data.get("launch_mode") or "headless"),
+            deep_link=str(data.get("deep_link") or ""), project_id=str(data.get("project_id") or ""),
+            brief_path=str(data.get("brief_path") or ""),
+            observed_steps=int(data.get("observed_steps") or 0), tokens_used=int(data.get("tokens_used") or 0),
+            error=str(data.get("error") or ""), fault=str(data.get("fault") or ""),
+            resume=str(data.get("resume") or ""),
+        )
 
 
 def sessions_file_path(workspace: Path) -> Path:
