@@ -1,0 +1,205 @@
+"""Regression tests for Parhelion v6.0.1 bugfixes."""
+
+from __future__ import annotations
+
+import json
+import subprocess
+import sys
+from pathlib import Path
+from unittest import mock
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from opsb_core.agents import manager as mgr_mod
+from opsb_core.agents import outbox, seat_environment
+from opsb_core.memory_v6 import dreamer, war_room
+from opsb_core.services import cannlab_tunnels, ssh_service
+
+
+def test_pareto_canonicalizes_legacy_positional_keys_and_drops_unmapped_local(tmp_path, monkeypatch):
+    monkeypatch.setenv("PARHELION_HOME", str(tmp_path / "home"))
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    old_sha, fast_sha, wa_sha, local_sha = "1" * 40, "2" * 40, "4" * 40, "3" * 40
+    journal = ws / "results" / "submit-queue-outcome.jsonl"
+    journal.parent.mkdir(parents=True)
+    rows = [
+        {
+            "title": "FFT3D", "sha": old_sha, "submission_id": "s1", "status": "Pass", "score": 13.9,
+            "time_by_case": {"#01": 8000.0, "#02": 4000.0},
+            "tbest_by_case": {"#01": 20.0, "#02": 10.0},
+        },
+        {
+            "title": "FFT3D", "sha": fast_sha, "submission_id": "s2", "status": "Pass", "score": 41.0,
+            "time_by_case": {"6aec0001": 60.0, "6aec0002": 30.0},
+            "tbest_by_case": {"6aec0001": 20.0, "6aec0002": 10.0},
+        },
+        {
+            "title": "FFT3D", "sha": wa_sha, "submission_id": "s3", "status": "Wrong Answer", "score": 0,
+            "case_results": [
+                {"testcase_id": "6aec0001", "status": "Pass", "time_us": 5.0, "tbest_us": 20.0},
+                {"testcase_id": "6aec0002", "status": "Wrong Answer", "time_us": 5.0, "tbest_us": 10.0},
+            ],
+        },
+    ]
+    journal.write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8")
+    report = ws / "results" / "FFT3D" / local_sha / "bench-runs" / "r1" / "report.json"
+    report.parent.mkdir(parents=True)
+    report.write_text(json.dumps({
+        "title": "FFT3D", "sha": local_sha, "formal": True, "verified": True,
+        "cases": [{"id": "05", "status": "PASS", "min_us": 9470.0}],
+    }), encoding="utf-8")
+
+    env = war_room.build_pareto_envelope(ws, "FFT3D")
+    assert [c["case"] for c in env["cases"]] == ["6aec0001", "6aec0002"]
+    assert all(c["best_sha"] == fast_sha for c in env["cases"])
+    assert old_sha not in env["unique_winners"]
+    assert wa_sha not in env["unique_winners"]
+    assert local_sha not in env["unique_winners"]
+
+
+def test_dreamer_purges_score_log_spam_and_limits_breakthrough_facts(tmp_path, monkeypatch):
+    monkeypatch.setenv("PARHELION_HOME", str(tmp_path / "home"))
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    journal = ws / "results" / "submit-queue-outcome.jsonl"
+    journal.parent.mkdir(parents=True)
+    rows = [
+        {"title": "Op", "sha": f"{i + 1:040x}", "submission_id": f"s{i}", "status": "Pass",
+         "score": 20.0 + i, "beat_board": True, "submitted_at": f"2026-12-01T00:{i:02d}:00Z"}
+        for i in range(15)
+    ]
+    journal.write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8")
+    war_room.refresh_war_room(ws, "Op", verified_facts=[
+        "[ONLINE] " + ("a" * 40) + " refreshed the official best to 25.0 (receipt:old).",
+        "[LOCAL] Keep tiling stride aligned to 32B",
+    ])
+    res = dreamer.run_dream(ws, "Op", reason="manual")
+    assert res["ok"]
+    text = war_room.read_war_room(ws, "Op")
+    assert "refreshed the official best to" not in text
+    assert text.count("[ONLINE] Top Pass ") <= 2
+    assert "Keep tiling stride aligned to 32B" in text
+    assert "## Refuted Dead Ends" in text
+
+
+def test_sleep_wake_reviewers_do_not_hit_aux_worker_cap(tmp_path, monkeypatch):
+    monkeypatch.setenv("PARHELION_HOME", str(tmp_path / "home"))
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    cfg_path = tmp_path / "home" / "config.json"
+    cfg_path.parent.mkdir(parents=True, exist_ok=True)
+    cfg_path.write_text(json.dumps({
+        "agents": {
+            "max_aux_workers": 2,
+            "available_drivers": ["codex"],
+            "role_models": {"bench_reviewer": {"driver": "codex", "model": "gpt-6.2-astra"}},
+        },
+        "always_on": {"reviewer_sleep_wake": True},
+    }), encoding="utf-8")
+    probs = [f"Op{i}" for i in range(6)]
+    for p in probs:
+        (ws / p).mkdir()
+    (ws / "opsb.workspace.json").write_text(
+        json.dumps({"problems": [{"title": p, "path": p} for p in probs]}), encoding="utf-8",
+    )
+    manager = mgr_mod.AgentMeshManager()
+    spawned = []
+    for p in probs:
+        res = manager.spawn_agent(
+            ws, driver="codex", model="gpt-6.2-astra", role_label="bench_reviewer",
+            problem=p, worktree_mode="readonly", task="Review submissions.",
+        )
+        assert res["ok"]
+        assert res["agent"]["lifecycle_mode"] == "sleep_wake"
+        assert res["agent"]["status"] == "sleeping"
+        spawned.append(res["agent"]["agent_id"])
+    assert len(spawned) == 6
+
+
+def test_deliver_judgements_skips_historical_receipt_and_resolved_escape_tsunami(tmp_path, monkeypatch):
+    monkeypatch.setenv("PARHELION_HOME", str(tmp_path / "home"))
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    journal = ws / "results" / "submit-queue-outcome.jsonl"
+    journal.parent.mkdir(parents=True)
+    rows = []
+    for day in range(1, 5):
+        sha = f"{day:040x}"
+        local = ws / "results" / "Op" / sha
+        local.mkdir(parents=True)
+        (local / "result.json").write_text('{"exit_code": 0}', encoding="utf-8")
+        (local / "validation.log").write_text("VERIFY OK\n", encoding="utf-8")
+        rows.append({
+            "title": "Op", "sha": sha, "submission_id": f"old-wa-{day}",
+            "submitted_at": f"2026-11-{20 + day:02d}T10:00:00Z",
+            "status": "Wrong Answer", "score": 0,
+        })
+    # Recent resolved failure 10 minutes before latest Pass (should NOT fire ESCAPE)
+    sha_rec_wa = "e" * 40
+    local = ws / "results" / "Op" / sha_rec_wa
+    local.mkdir(parents=True)
+    (local / "result.json").write_text('{"exit_code": 0}', encoding="utf-8")
+    (local / "validation.log").write_text("VERIFY OK\n", encoding="utf-8")
+    rows.append({
+        "title": "Op", "sha": sha_rec_wa, "submission_id": "rec-wa",
+        "submitted_at": "2026-12-02T10:00:00Z", "status": "Wrong Answer", "score": 0,
+    })
+    rows.append({
+        "title": "Op", "sha": "f" * 40, "submission_id": "latest-pass",
+        "submitted_at": "2026-12-02T10:10:00Z", "status": "Pass", "score": 88.5,
+    })
+    journal.write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8")
+
+    manager = mgr_mod.AgentMeshManager()
+    manager.deliver_judgements(ws, 5.0)
+    store = manager._store(ws)
+    board_cards = store.list_board_messages(scope="Op", include_global=False, limit=100)
+    assert [c["tag"] for c in board_cards].count("ESCAPE") == 0
+    assert [c["tag"] for c in board_cards].count("RECEIPT") == 2
+    outbox_rows = outbox.list_outbox(store, limit=100)
+    assert [e["category"] for e in outbox_rows].count("ESCAPE_DETECTED") == 0
+    assert len(outbox_rows) == 2
+
+
+def test_cannlab_multi_key_symlinks_and_ssh_keygen_sync(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("PARHELION_HOME", str(tmp_path / ".parhelion"))
+    acct = {"id": "acct-3", "use_system_home": False}
+    keys_dir = cannlab_tunnels.account_cannlab_dir(acct) / "keys"
+    keys_dir.mkdir(parents=True)
+    k1 = keys_dir / "account-v1-11111111aaaaaaaa"
+    k2 = keys_dir / "account-v1-22222222bbbbbbbb"
+    subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", str(k1)], check=True)
+    subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", str(k2)], check=True)
+    # CANNLab does not store .pub files next to account-v1-* private keys.
+    k1.with_suffix(".pub").unlink()
+    k2.with_suffix(".pub").unlink()
+
+    refs = cannlab_tunnels.ensure_account_key_symlinks(acct)
+    assert refs == ["~/.ssh/cannlab_key_acct-3", "~/.ssh/cannlab_key_acct-3_bbbbbbbb"]
+    assert cannlab_tunnels.ensure_account_key_symlink(acct) == "~/.ssh/cannlab_key_acct-3"
+
+    ssh_service.upsert_ssh_config_block({
+        "alias": "cpu2", "hostname": "127.0.0.1", "port": 22042, "user": "developer",
+        "identity_files": refs, "identities_only": True,
+    })
+    cfg_text = (tmp_path / ".ssh" / "config").read_text(encoding="utf-8")
+    assert "IdentityFile ~/.ssh/cannlab_key_acct-3\n" in cfg_text
+    assert "IdentityFile ~/.ssh/cannlab_key_acct-3_bbbbbbbb\n" in cfg_text
+
+    captured = {}
+
+    def fake_runner(_acct, args, timeout=15.0):
+        captured["args"] = args
+        return {"ok": True}
+
+    assert cannlab_tunnels.sync_account_authorized_keys(acct, "env-1", runner=fake_runner)
+    script = captured["args"][-1]
+    assert script.count("ssh-ed25519 ") == 2
+
+
+def test_codex_seat_version_is_pinned_to_0_173():
+    assert seat_environment.VERSION == "0.173.0-alpha.4.1"

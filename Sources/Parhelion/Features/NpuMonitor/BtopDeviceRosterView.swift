@@ -6,9 +6,15 @@ struct BtopDeviceRosterView: View {
 
     var body: some View {
         let hosts = hotStore.deviceHosts
+        let onlineCount = hosts.filter(\.isOnline).count
         let busy = hosts.filter(\.isBusy).count
+        let free = max(0, onlineCount - busy)
+        let offline = hosts.count - onlineCount
+        let statusLine = offline > 0
+            ? store.tr("\(busy) 占用 · \(free) 空闲 · \(offline) 离线", "\(busy) busy · \(free) free · \(offline) off")
+            : store.tr("\(busy) 占用 · \(free) 空闲", "\(busy) busy · \(free) free")
         return BtopBox(keyIndex: "3", title: store.tr("设备 · \(hosts.count)", "Devices · \(hosts.count)"), accent: BtopPalette.violet) {
-            Text(store.tr("\(busy) 占用 · \(hosts.count - busy) 空闲", "\(busy) busy · \(hosts.count - busy) free"))
+            Text(statusLine)
                 .font(.system(size: 9.5, design: .monospaced))
                 .foregroundStyle(BtopPalette.textDim)
         } content: {

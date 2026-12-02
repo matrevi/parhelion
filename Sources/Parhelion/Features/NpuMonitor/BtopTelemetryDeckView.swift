@@ -103,8 +103,12 @@ struct BtopTelemetryDeckView: View {
 
             if multiHost {
                 let hosts = hotStore.deviceHosts
+                let onlineCount = hosts.filter(\.isOnline).count
                 let busy = hosts.filter(\.isBusy).count
-                Text(store.tr("\(hosts.count) 设备 · \(busy) 占用", "\(hosts.count) devices · \(busy) busy"))
+                let summary = onlineCount < hosts.count
+                    ? store.tr("\(onlineCount)/\(hosts.count) 在线 · \(busy) 占用", "\(onlineCount)/\(hosts.count) online · \(busy) busy")
+                    : store.tr("\(hosts.count) 设备 · \(busy) 占用", "\(hosts.count) devices · \(busy) busy")
+                Text(summary)
                     .font(.system(size: 10, weight: .semibold, design: .monospaced))
                     .foregroundStyle(BtopPalette.violet)
                     .padding(.horizontal, 8)
@@ -112,7 +116,7 @@ struct BtopTelemetryDeckView: View {
                     .background(Capsule().fill(BtopPalette.violet.opacity(0.14)))
             }
 
-            if curNpu.online && slots > 0 {
+            if !device.isCPU && curNpu.online && slots > 0 {
                 Text(store.tr(
                     String(format: "理论 %.0f 次/h · 均持锁 %.2fs · 锁浪费 %.0f%%", slots, avgHold, wastePct),
                     String(format: "Capacity %.0f/h · Mean hold %.2fs · Waste %.0f%%", slots, avgHold, wastePct)
@@ -124,7 +128,50 @@ struct BtopTelemetryDeckView: View {
                 .background(Capsule().fill(BtopPalette.sky.opacity(0.13)))
             }
 
-            if let lk = die0 {
+            if device.isCPU {
+                let online = device.isOnline
+                let busy = device.isBusy
+                let builds = device.cpuBuildCount
+                let sims = curNpu.cpuSimSlotsActive ?? 0
+                let c = !online ? BtopPalette.coral : (busy ? BtopPalette.amber : BtopPalette.emerald)
+                let label: String = if !online {
+                    store.tr("\(device.host) CPU 离线", "\(device.host) CPU OFFLINE")
+                } else if busy {
+                    store.tr("\(device.host) CPU 忙碌 · 编 \(builds) · 仿 \(sims)/4",
+                             "\(device.host) CPU BUSY · B \(builds) · Sim \(sims)/4")
+                } else {
+                    store.tr("\(device.host) CPU 空闲 · 就绪", "\(device.host) CPU FREE · READY")
+                }
+                HStack(spacing: 5) {
+                    Image(systemName: online ? "cpu" : "wifi.slash")
+                        .font(.system(size: 10, weight: .bold))
+                    Text(label)
+                        .font(.system(size: 10.5, weight: .bold, design: .monospaced))
+                }
+                .foregroundStyle(c)
+                .padding(.horizontal, 9)
+                .padding(.vertical, 3.5)
+                .background(
+                    Capsule()
+                        .fill(c.opacity(0.14))
+                        .overlay(Capsule().strokeBorder(c.opacity(0.4), lineWidth: 0.8))
+                )
+            } else if !device.isOnline {
+                HStack(spacing: 5) {
+                    Image(systemName: "wifi.slash")
+                        .font(.system(size: 10, weight: .bold))
+                    Text(store.tr("\(dieLabel) 离线", "\(dieLabel) OFFLINE"))
+                        .font(.system(size: 10.5, weight: .bold, design: .monospaced))
+                }
+                .foregroundStyle(BtopPalette.coral)
+                .padding(.horizontal, 9)
+                .padding(.vertical, 3.5)
+                .background(
+                    Capsule()
+                        .fill(BtopPalette.coral.opacity(0.14))
+                        .overlay(Capsule().strokeBorder(BtopPalette.coral.opacity(0.4), lineWidth: 0.8))
+                )
+            } else if let lk = die0 {
                 let held = lk.state == "HELD"
                 let duration = lk.elapsedSec.map { (lk.stage == "UNREGISTERED" ? "≥" : "") + Formatters.duration($0) } ?? store.tr("持锁起点未记录", "Start unrecorded")
                 let c = held ? BtopPalette.amber : BtopPalette.emerald

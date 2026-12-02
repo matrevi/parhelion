@@ -6,9 +6,9 @@ import tempfile
 import urllib.request
 from pathlib import Path
 
-VERSION = "0.171.0-alpha.13.2"
+VERSION = "0.173.0-alpha.4.1"
 ASSET = "codex-exec-server-aarch64-unknown-linux-musl.zst"
-SHA256 = "1dd83c7dd1461044b59243d289fde7270a7e4c5084d6e4a6a9023d7b32e42636"
+SHA256 = "0470366895eff2a60c504d06eaadba6bca7aa8b1a4b7f19699bbf30ace6a6888"
 INGRESS = "haproxy@sha256:7816a9801a6846b912bc37e48529808e2fa87c3c47992441940f68e393ebcfeb"
 
 

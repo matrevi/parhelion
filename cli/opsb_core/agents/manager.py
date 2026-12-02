@@ -1107,10 +1107,17 @@ class AgentMeshManager:
 
             dream_threshold = max(1, int(_cfg.ConfigRepository.load().get("always_on", {}).get(
                 "dreamer_no_gain_threshold", 3)))
+            historical_window_sec = 3600.0
+            max_initial_board_receipts = 8
+            last_pass_idx = max((idx for idx, (r, _) in enumerate(results) if receipts.is_pass(r)), default=-1)
+            has_board_history = bool(store.list_board_messages(
+                scope=title, tags=["RECEIPT", "ESCAPE"], include_global=False, limit=1,
+            ))
             no_gain = 0
             calibration_seqs = []
             for i, (row, events) in enumerate(results):
-                if events and (latest_stamp - receipt_stamp(row)).total_seconds() > 86400:
+                age_from_latest = (latest_stamp - receipt_stamp(row)).total_seconds()
+                if events and age_from_latest > 86400:
                     events = [(kind, message) for kind, message in events if kind != "stagnation"]
                 sha, sid = row.get("sha") or "", row["submission_id"]
                 agent = row.get("agent_id") or requests.get((title, sha, row.get("queued_at")))
@@ -1121,26 +1128,33 @@ class AgentMeshManager:
                 body = f"{title} {sha[:7]} · {row['status']} · score {row.get('score')} · submission {sid}"
                 facts = {"submission_id": sid, "sha": sha, "status": row["status"], "score": row.get("score"),
                          "agent_id": agent or ""}
-                outbox.emit_outbox(store, "OFFICIAL_RECEIPT", f"Official receipt for {title}", body,
-                                   problem=title, meta=facts, dedup_key=f"outbox:receipt:{sid}")
                 no_gain = 0 if receipts.beat_board(row) else no_gain + 1
-                if no_gain == dream_threshold:
-                    inbox_runtime.enqueue_event(store, inbox_runtime.dreamer_inbox_key(title), "NO_GAIN",
-                                                {**facts, "no_gain_streak": no_gain},
-                                                dedup_key=f"dreamer:no-gain:{sid}")
+                # Prevent cold-start historical receipt / escape tsunamis while always delivering live receipts.
+                is_historical_backfill = (
+                    (age_from_latest > historical_window_sec and i < len(results) - 1)
+                    or (not has_board_history and len(results) > max_initial_board_receipts
+                        and i < len(results) - max_initial_board_receipts)
+                )
                 revision = ":unscored" if row["status"] == "Pass" and row.get("score") is None else ""
-                board_key = f"board:receipt:{sid}{revision}"
-                if not store.has_board_message(board_key):
-                    try:
-                        board_body, meta = build_receipt_board_payload(ws, row)
-                    except (OSError, TypeError, KeyError, ValueError):
-                        board_body, meta = body, {"submission_id": sid, "sha": sha, "status": row["status"],
-                                                  "score": row.get("score"), "per_case": [], "drift_alerts": []}
-                    meta["drift_alerts"] = meta.get("drift_alerts") or row.get("drift_alerts") or row.get("drift_alert") or []
-                    self.board_post(ws, dispatch_inboxes=False, scope=title, author_id="platform", author_role="platform",
-                                    tag="RECEIPT", body=board_body, meta=meta, event_key=board_key,
-                                    reviewer_event_type="JUDGE_RECEIPT",
-                                    mentions=[f"@{title}:reviewer", f"@{title}:architects", "@orchestrator"])
+                if not is_historical_backfill:
+                    outbox.emit_outbox(store, "OFFICIAL_RECEIPT", f"Official receipt for {title}", body,
+                                       problem=title, meta=facts, dedup_key=f"outbox:receipt:{sid}")
+                    if no_gain == dream_threshold:
+                        inbox_runtime.enqueue_event(store, inbox_runtime.dreamer_inbox_key(title), "NO_GAIN",
+                                                    {**facts, "no_gain_streak": no_gain},
+                                                    dedup_key=f"dreamer:no-gain:{sid}")
+                    board_key = f"board:receipt:{sid}{revision}"
+                    if not store.has_board_message(board_key):
+                        try:
+                            board_body, meta = build_receipt_board_payload(ws, row)
+                        except (OSError, TypeError, KeyError, ValueError):
+                            board_body, meta = body, {"submission_id": sid, "sha": sha, "status": row["status"],
+                                                      "score": row.get("score"), "per_case": [], "drift_alerts": []}
+                        meta["drift_alerts"] = meta.get("drift_alerts") or row.get("drift_alerts") or row.get("drift_alert") or []
+                        self.board_post(ws, dispatch_inboxes=False, scope=title, author_id="platform", author_role="platform",
+                                        tag="RECEIPT", body=board_body, meta=meta, event_key=board_key,
+                                        reviewer_event_type="JUDGE_RECEIPT",
+                                        mentions=[f"@{title}:reviewer", f"@{title}:architects", "@orchestrator"])
                 if author and i >= calibration_start:
                     key = f"calibration:{sid}:{sha}:{author}{revision}"
                     if not store.has_message(key):
@@ -1153,12 +1167,13 @@ class AgentMeshManager:
                     from ..services.queue_service import check_commit_safety_gate
                     if sha and check_commit_safety_gate(ws, title, sha):
                         events.append(("escape_zero", "Review the local/online divergence, add a regression case, and assign an independent KB review."))
-                        outbox.emit_outbox(store, "ESCAPE_DETECTED", f"Online escape for {title}", body,
-                                           problem=title, severity="warning", meta=facts,
-                                           dedup_key=f"outbox:escape:{sid}")
-                        self.board_post(ws, dispatch_inboxes=False, scope=title, author_id="platform",
-                                        author_role="platform", tag="ESCAPE",
-                                        body=body, meta=facts, event_key=f"board:escape:{sid}")
+                        if not is_historical_backfill and i > last_pass_idx:
+                            outbox.emit_outbox(store, "ESCAPE_DETECTED", f"Online escape for {title}", body,
+                                               problem=title, severity="warning", meta=facts,
+                                               dedup_key=f"outbox:escape:{sid}")
+                            self.board_post(ws, dispatch_inboxes=False, scope=title, author_id="platform",
+                                            author_role="platform", tag="ESCAPE",
+                                            body=body, meta=facts, event_key=f"board:escape:{sid}")
                 if agent:
                     self._note_boundary(agent, "judged")  # a hypothesis just got its conclusion
                     feedback = body + " " + " ".join(message for _, message in events)
@@ -1170,7 +1185,7 @@ class AgentMeshManager:
                             self._enqueue_to_worker(ws, target, feedback, spawn_runner=False)
                         self._notify()
                 for kind, message in events:
-                    if kind == "stagnation":
+                    if kind == "stagnation" and not is_historical_backfill:
                         outbox.emit_outbox(store, "STAGNATION_HANDOFF", f"Stagnation handoff for {title}",
                                            f"{body} {message}", problem=title, meta=facts,
                                            dedup_key=f"outbox:stagnation:{sid}")
@@ -1588,7 +1603,7 @@ class AgentMeshManager:
             live_count = len(live_agents)
             if live_count >= self.max_workers:
                 raise RuntimeError(f"External worker limit reached ({live_count}/{self.max_workers}); stop an idle worker first.")
-        if is_aux_role:
+        if is_aux_role and lifecycle_mode != SLEEP_WAKE:
             agents_cfg = cfg.get("agents") if isinstance(cfg.get("agents"), dict) else {}
             raw_cap = agents_cfg.get("max_aux_workers", 4)
             try:
@@ -1596,7 +1611,11 @@ class AgentMeshManager:
             except (TypeError, ValueError):
                 max_aux = 4
             if max_aux > 0:
-                live_aux = sum(1 for a in live_agents if str(a.get("role_label") or "").lower() in AUX_ROLES)
+                live_aux = sum(
+                    1 for a in live_agents
+                    if str(a.get("role_label") or "").lower() in AUX_ROLES
+                    and str(a.get("lifecycle_mode") or "") != SLEEP_WAKE
+                )
                 if live_aux >= max_aux:
                     raise RuntimeError(
                         f"Auxiliary worker limit reached ({live_aux}/{max_aux}); stop an idle aux worker first."
