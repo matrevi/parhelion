@@ -57,3 +57,10 @@ def test_account_projection_does_not_import_submission_dispatch():
     graph = import_edges()
     for module in ("opsb_core.services.quota_helpers", "opsb_core.services.judge_sync"):
         assert "opsb_core.services.submit_runner" not in reachable(graph, module), module
+
+
+def test_case_specs_and_report_checks_do_not_import_the_runner():
+    graph = import_edges()
+    for module in ("scheduler.case_reference", "scheduler.suite", "scheduler.cpu_sim", "scheduler.case_feedback"):
+        assert "scheduler.case_bench" not in reachable(graph, module), module
+    assert "scheduler.calibration" not in reachable(graph, "scheduler.case_bench")

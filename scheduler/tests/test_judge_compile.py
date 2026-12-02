@@ -156,7 +156,7 @@ class JudgeCompileTest(unittest.TestCase):
         calibrator = types.SimpleNamespace(inspect_escape_state=lambda *a, **k: {})
         report = {"run_id": "a" * 32, "cases": [{"id": "01"}, {"id": "02"}]}
         with mock.patch.object(gate.estimator, "get_calibrator", return_value=calibrator), \
-                mock.patch("scheduler.case_bench.formal_evidence", return_value=report):
+                mock.patch("scheduler.suite.formal_evidence", return_value=report):
             self.device = {}
             unconfigured = gate.evaluate_safety("Op", SHA)
             self.device = dict(DEVICE)

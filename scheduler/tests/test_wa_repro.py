@@ -166,7 +166,7 @@ def test_stage_one_reads_the_reproducer_state(ws, state):
     lock = {"escape_lock": True, "escape_submission_id": SID, "escape_sha": BAD, "escape_status": "Wrong Answer"}
     calibrator = types.SimpleNamespace(inspect_escape_state=lambda title, as_of=None: lock)
     with mock.patch.object(gate, "_verify_git_commit_exists", return_value=(True, "")), \
-            mock.patch("scheduler.case_bench.formal_evidence", return_value={"run_id": "9" * 32, "cases": []}), \
+            mock.patch("scheduler.suite.formal_evidence", return_value={"run_id": "9" * 32, "cases": []}), \
             mock.patch.object(gate.estimator, "get_calibrator", return_value=calibrator):
         result = gate.evaluate_safety("Op", FIX)
     expected = {"none": ("ESCAPE_LOCK_ACTIVE", False, "reproduce the failure"),
@@ -317,7 +317,7 @@ def test_stage_one_releases_an_unreproduced_lock(ws):
     lock = {"escape_lock": True, "escape_submission_id": SID, "escape_sha": BAD, "escape_status": "Wrong Answer"}
     calibrator = types.SimpleNamespace(inspect_escape_state=lambda title, as_of=None: lock)
     with mock.patch.object(gate, "_verify_git_commit_exists", return_value=(True, "")), \
-            mock.patch("scheduler.case_bench.formal_evidence", return_value={"run_id": "9" * 32, "cases": []}), \
+            mock.patch("scheduler.suite.formal_evidence", return_value={"run_id": "9" * 32, "cases": []}), \
             mock.patch.object(gate.estimator, "get_calibrator", return_value=calibrator):
         other = gate.evaluate_safety("Op", FIX)
         same = gate.evaluate_safety("Op", BAD)
@@ -431,7 +431,7 @@ def test_tle_and_error_reproduce_escape_and_pass_fixes_gate(ws, local_status):
     calibrator = types.SimpleNamespace(inspect_escape_state=lambda title, as_of=None: lock)
 
     with mock.patch.object(gate, "_verify_git_commit_exists", return_value=(True, "")), \
-            mock.patch("scheduler.case_bench.formal_evidence", return_value={"run_id": "9" * 32, "cases": []}), \
+            mock.patch("scheduler.suite.formal_evidence", return_value={"run_id": "9" * 32, "cases": []}), \
             mock.patch.object(gate.estimator, "get_calibrator", return_value=calibrator):
         held = gate.evaluate_safety("Op", FIX)
         assert (held.code, held.passed) == ("ESCAPE_LOCK_ACTIVE", False)

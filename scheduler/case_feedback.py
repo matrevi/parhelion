@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import datetime
 import fcntl
 import hashlib
 import re
@@ -9,8 +10,9 @@ import subprocess
 import tempfile
 from pathlib import Path
 
-from .case_bench import catalog, committed, digest, load_profile, now, read_doc
-from .parhelion_paths import atomic_write_json, workspace_bench_specs_dir
+from .case_reference import catalog, committed, digest
+from .suite import load_profile
+from .parhelion_paths import atomic_write_json, read_json_object as read_doc, workspace_bench_specs_dir
 
 FAILURES = {"Wrong Answer": "WA", "Runtime Error": "RE", "Time Limit Exceeded": "TLE"}
 
@@ -256,7 +258,7 @@ def evolve(ws, title, repo, outcomes, apply):
                 atomic_write_json(
                     dest / "feedback.json",
                     {
-                        "generated_at": now(),
+                        "generated_at": datetime.datetime.now(datetime.timezone.utc).isoformat(),
                         "oracle": oracle,
                         "head": head,
                         "observations": observations,

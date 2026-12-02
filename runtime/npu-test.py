@@ -1679,10 +1679,13 @@ def run_3phase_validation(
             supervisor = _resolve_parhelion_root()
         if supervisor and str(supervisor) not in sys.path:
             sys.path.insert(0,str(supervisor))
-        from scheduler.case_bench import has_reference,run
+        from scheduler.case_reference import has_reference
+
         if has_reference(repo,sha):
             if pmu_mode:
                 raise ValueError("Use opsb test --timing all for reference template device timing")
+            from scheduler.case_bench import run
+
             return run(workspace,title,repo,sha,npu_host,stream=stream_stdout)
     try:
         branch_ref = git(repo, "rev-parse", "--abbrev-ref", "HEAD")

@@ -21,7 +21,8 @@ from ict_cli import ICTClient  # noqa: E402
 from project_files import submission_file_hashes  # noqa: E402
 sys.path.insert(0, str(RUNTIME_DIR.parent))
 from scheduler.probes import OPENING_PROBES, compile_evidence, submitted_attempts
-from scheduler.case_bench import formal_evidence, has_reference
+from scheduler.case_reference import has_reference
+from scheduler.suite import formal_evidence
 from scheduler.parhelion_paths import atomic_write_json, read_json_safe
 
 

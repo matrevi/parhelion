@@ -177,7 +177,7 @@ def escape_ws(tmp_path, monkeypatch):
                                              "settings": {"strict_fp32": True}, "run_id": "r-" + folder.name[:7],
                                              "sha": folder.name}
     monkeypatch.setattr(handlers_escape, "_escape_state", lambda workspace, title: state)
-    monkeypatch.setattr("scheduler.case_bench.formal_evidence", evidence)
+    monkeypatch.setattr("scheduler.suite.formal_evidence", evidence)
     AgentBusStore(ws).create_agent({"agent_id": "w-op", "driver": "fake", "problem": "Op"})
     AgentBusStore(ws).create_agent({"agent_id": "w-other", "driver": "fake", "problem": "Other"})
     return ws, shas

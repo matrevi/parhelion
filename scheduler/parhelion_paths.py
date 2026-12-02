@@ -154,6 +154,15 @@ def read_json_safe(
     return None, False
 
 
+def read_json_object(path: pathlib.Path) -> dict[str, Any]:
+    """Read a report or manifest object, treating missing or invalid data as empty."""
+    try:
+        data = json.loads(path.read_text())
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
 def get_parhelion_home() -> pathlib.Path:
     override = os.environ.get("PARHELION_HOME") or os.environ.get("OPSB_HOME")
     if override:
@@ -212,6 +221,21 @@ def workspace_data_dir(workspace: pathlib.Path | str) -> pathlib.Path:
 
 def workspace_bench_specs_dir(workspace: pathlib.Path | str) -> pathlib.Path:
     return workspace_data_dir(workspace) / "bench-specs"
+
+
+def legacy_bench_spec_paths(
+    workspace: pathlib.Path, title: str, specs_root: pathlib.Path | None = None,
+) -> tuple[pathlib.Path, pathlib.Path]:
+    """Resolve the two legacy specs independently, preferring a checked-in file for each."""
+    workspace = workspace.resolve()
+    legacy = workspace / device_setting("work_prefix") / title / "bench"
+    platform = (specs_root if specs_root is not None else workspace_bench_specs_dir(workspace)) / title
+    correctness = legacy / "cases_correctness.json"
+    performance = legacy / "cases_perf.json"
+    return (
+        correctness if correctness.is_file() else platform / correctness.name,
+        performance if performance.is_file() else platform / performance.name,
+    )
 
 
 def workspace_state_dir(workspace: pathlib.Path | str) -> pathlib.Path:

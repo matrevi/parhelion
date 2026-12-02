@@ -8,7 +8,9 @@ import shlex
 import subprocess
 import tarfile
 import tempfile
+from collections.abc import Sequence
 from contextlib import contextmanager
+from pathlib import Path
 
 # The source archive contains exactly the named commit. The remote process owns and
 # removes its scratch directory; even concurrent runs of the same SHA never share files.
@@ -75,6 +77,18 @@ with tempfile.TemporaryDirectory(prefix='opsb-case-', dir=tmp_parent) as temp:
 """
 
 
+def announce(run_id, folder, level, selected):
+    """The `OPSB_RUN_STARTED` line of the `opsb test` stdout protocol."""
+    print("OPSB_RUN_STARTED " + json.dumps(
+        {"run_id": run_id, "dir": str(Path(folder).resolve()), "level": level, "selected": selected}),
+        flush=True)
+
+
+def ssh_command(host: str, script: str, *, connect_timeout: int = 10,
+                options: Sequence[str] = ()) -> list[str]:
+    return ["ssh", "-o", "BatchMode=yes", "-o", f"ConnectTimeout={connect_timeout}",
+            *options, "--", host, "bash -lc " + shlex.quote(script)]
+
 
 def write_archive(out, repo, sha, base_sha=None):
     """``git archive`` of ``sha``; a paired run also carries ``base_sha``, both under a prefix."""
@@ -102,8 +116,7 @@ def remote_case_process(repo, sha, host, cfg, env_script):
         multiplex = [] if os.environ.get("OPSB_SSH_MULTIPLEX") == "0" else [
             "-o", "ControlMaster=auto", "-o", "ControlPersist=120", "-o", "ControlPath=/tmp/opsb-ssh-%C",
         ]
-        cmd = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=15", *multiplex,
-               "--", host, "bash -lc " + shlex.quote(shell)]
+        cmd = ssh_command(host, shell, connect_timeout=15, options=multiplex)
         with subprocess.Popen(cmd, stdin=payload, stdout=subprocess.PIPE,
                               stderr=subprocess.STDOUT, text=True, errors="replace") as proc:
             yield proc

@@ -462,7 +462,7 @@ def ingest(ws, row) -> dict[str, Any] | None:
     if row.get("status") not in FAILED or not title or not row.get("submission_id"):
         return None
     try:
-        from .case_bench import has_reference, problem_repo
+        from .case_reference import has_reference, problem_repo
 
         repo = problem_repo(ws, title)
         return apply(ws, title, receipts.normalize(row), repo=repo if has_reference(repo, "HEAD") else None)

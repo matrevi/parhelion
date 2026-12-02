@@ -1029,17 +1029,22 @@ class NpuTaskScheduler:
 
         pmeta = self.estimator.problems_meta[title]
         repo = self.workspace / pmeta.get("path", f"{device_setting('work_prefix')}/{title}")
-        from . import case_bench
-        reference_suite = case_bench.has_reference(repo,sha or 'HEAD')
+        from .case_reference import has_reference
+
+        reference_suite = has_reference(repo, sha or 'HEAD')
         if reference_suite and pmu:
             raise ValueError("This template supports device event timing; use --timing all for a timing experiment")
         if reference_suite and not (fast or build_only):
             priority, _, _, _ = self.compute_wspt(title, fast=False, wait_sec=0)
-            res = case_bench.run(self.workspace,title,repo,sha,self.npu_host,
-                                 worker_request=os.getenv("PARHELION_MCP_ROLE") == "worker",
-                                 agent_id=(os.getenv("PARHELION_AGENT_ID") or "").strip() or None,
-                                 wspt_base=priority, aging_tau=self.config.aging_tau_sec,
-                                 dry_run=dry_run,stream=stream_stdout,**(case_options or {}))
+            from .case_bench import run
+
+            res = run(
+                self.workspace, title, repo, sha, self.npu_host,
+                worker_request=os.getenv("PARHELION_MCP_ROLE") == "worker",
+                agent_id=(os.getenv("PARHELION_AGENT_ID") or "").strip() or None,
+                wspt_base=priority, aging_tau=self.config.aging_tau_sec,
+                dry_run=dry_run, stream=stream_stdout, **(case_options or {}),
+            )
             return res if dry_run else {"title":title,"result":res}
         if not reference_suite and case_options and case_options.keys() == {"suite"}:
             case_options = None

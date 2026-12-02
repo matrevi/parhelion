@@ -586,7 +586,8 @@ def check_commit_safety_gate(workspace: Path, title: str, sha: str) -> bool:
         return False
     if str(SUPERVISOR_ROOT) not in sys.path:
         sys.path.insert(0,str(SUPERVISOR_ROOT))
-    from scheduler.case_bench import formal_evidence, has_reference
+    from scheduler.case_reference import has_reference
+    from scheduler.suite import formal_evidence
     problems = resolve_workspace_meta(workspace)["problems"]
     repo = workspace / next((p["path"] for p in problems if p["title"]==title),f"{device_text('work_prefix')}/{title}")
     if r_data.get("scheme")=="reference" or has_reference(repo,sha):

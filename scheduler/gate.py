@@ -144,7 +144,8 @@ def with_next_step(stage: StageResult) -> StageResult:
 
 def _missing_validation_guidance(folder: pathlib.Path, repo: pathlib.Path) -> dict[str, str]:
     """Suggest a standalone final only when the current reference candidate can use it."""
-    from .case_bench import has_reference, read_doc
+    from .case_reference import has_reference
+    from .parhelion_paths import read_json_object as read_doc
 
     title, sha = folder.parent.name, folder.name
     pointer = folder / "latest-bench.json"
@@ -907,7 +908,8 @@ class SubmissionGate:
                 reason="validation.log missing alongside result.json",
             )
 
-        from .case_bench import formal_evidence, has_reference
+        from .case_reference import has_reference
+        from .suite import formal_evidence
         if res_data.get("scheme") == "reference" or has_reference(repo,sha):
             report = formal_evidence(val_dir, repo, res_data)
             if not report:
@@ -916,7 +918,7 @@ class SubmissionGate:
             state = self._escape_state(title, as_of=as_of)
             prior = self._prior_online_pass_shas.get((title, sha))
             if state.get("escape_lock") and not (prior and (as_of is None or prior < as_of)):
-                from .case_bench import read_doc
+                from .parhelion_paths import read_json_object as read_doc
                 from .case_feedback import trial_path
                 sid = state.get("escape_submission_id")
                 bad = state.get("escape_sha") or ""

@@ -54,7 +54,12 @@ from .estimator import (
     parse_validation_perf,
     resolve_sha,
 )
-from .parhelion_paths import atomic_write_json, device_setting, read_json_safe, workspace_bench_specs_dir
+from .case_reference import has_reference
+from .parhelion_paths import (
+    atomic_write_json, device_setting, legacy_bench_spec_paths, read_json_object as read_doc, read_json_safe,
+    workspace_bench_specs_dir,
+)
+from .suite import formal_evidence
 from .timing import normalize_validation_cases
 
 
@@ -134,17 +139,10 @@ class BenchmarkCalibrator:
         # arms the escape lock (GateConfig.tle_arms_escape_lock restores the old behaviour).
         self.tle_arms_escape_lock = False
 
-    def _spec_paths(self, title: str) -> tuple[pathlib.Path, pathlib.Path]:
-        repo_bench = self.workspace / device_setting("work_prefix") / title / "bench"
-        sup_bench = self.specs_root / title
-        corr = (repo_bench / "cases_correctness.json") if (repo_bench / "cases_correctness.json").is_file() else (sup_bench / "cases_correctness.json")
-        perf = (repo_bench / "cases_perf.json") if (repo_bench / "cases_perf.json").is_file() else (sup_bench / "cases_perf.json")
-        return corr, perf
-
     def load_perf_spec(self, title: str) -> dict[str, Any]:
         if title in self._perf_spec_cache:
             return self._perf_spec_cache[title]
-        _, perf_path = self._spec_paths(title)
+        _, perf_path = legacy_bench_spec_paths(self.workspace, title, self.specs_root)
         doc: dict[str, Any] = {"problem": title, "public_anchors": [], "hidden_buckets": []}
         if perf_path.is_file():
             try:
@@ -155,7 +153,7 @@ class BenchmarkCalibrator:
         return doc
 
     def build_coverage_grid(self, title: str) -> dict[str, Any]:
-        corr_path, _ = self._spec_paths(title)
+        corr_path, _ = legacy_bench_spec_paths(self.workspace, title, self.specs_root)
         cells = [[0 for _ in DATA_COLS] for _ in GEOM_ROWS]
         case_counts = [[0 for _ in DATA_COLS] for _ in GEOM_ROWS]
         d5_escapes: list[dict[str, Any]] = []
@@ -679,7 +677,6 @@ class BenchmarkCalibrator:
                 vlog = self.workspace / "results" / title / csha / "validation.log"
                 local_passed = vlog.is_file() and "EXTENDED_PASSED" in vlog.read_text(errors="replace")
                 if not local_passed:
-                    from .case_bench import read_doc
                     record = read_doc(vlog.parent/"result.json")
                     local_passed = record.get("layout")=="template" and record.get("verified") is True
                 if local_passed and csha not in seen_esc:
@@ -1706,7 +1703,6 @@ class BenchmarkCalibrator:
         self._cal_cache.clear()
         self._perf_spec_cache.pop(title, None)
 
-        from .case_bench import has_reference
         from .case_feedback import evolve
         repo = self.workspace / self.estimator.problems_meta.get(title,{}).get("path",f"{device_setting('work_prefix')}/{title}")
         if has_reference(repo,"HEAD"):
@@ -1801,7 +1797,6 @@ class BenchmarkCalibrator:
         good_record = json.loads(good_res.read_text())
         g_rc = good_record.get("exit_code")
         g_txt = good_log.read_text(errors="replace")
-        from .case_bench import has_reference,formal_evidence
         from .case_feedback import regression_evidence
         repo = self.workspace / self.estimator.problems_meta.get(title,{}).get("path",f"{device_setting('work_prefix')}/{title}")
         reference_suite = has_reference(repo,c_good)
@@ -1811,7 +1806,6 @@ class BenchmarkCalibrator:
             if good:
                 evidence = regression_evidence(good_res.parent.parent/c_bad,good)
             if not evidence and review.strip() and good and good["settings"].get("strict_fp32"):
-                from .case_bench import formal_evidence, read_doc
                 from .case_feedback import authorize_review_trial
                 bad_folder = good_res.parent.parent / c_bad
                 bad = formal_evidence(bad_folder, repo, read_doc(bad_folder / "result.json"))
@@ -1844,7 +1838,7 @@ class BenchmarkCalibrator:
         has_validation_update = any(
             f.startswith(("validation/", "bench/")) for f in diff_files
         )
-        corr_path, _ = self._spec_paths(title)
+        corr_path, _ = legacy_bench_spec_paths(self.workspace, title, self.specs_root)
         spec_mentions_bad = False
         if corr_path.is_file():
             spec_mentions_bad = c_bad[:7] in corr_path.read_text(errors="replace")

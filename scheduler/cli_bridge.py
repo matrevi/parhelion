@@ -1467,7 +1467,7 @@ class SchedulerEngine:
             if t not in self.estimator.problems_meta:
                 raise ValueError(f"Unknown problem title: {t}")
             doc = self.calibrator.calibrate_problem(t, persist=True)
-            from .case_bench import has_reference
+            from .case_reference import has_reference
             repo = self.workspace/self.estimator.problems_meta[t]["path"]
             if has_reference(repo):
                 doc["case_experiment"] = self.calibrator.evolve_bench(t)
@@ -1995,14 +1995,14 @@ def _worker_suite_violation(args) -> str | None:
 
 
 def _suite_command(args) -> int:
-    from . import case_bench
+    from .case_reference import has_reference, problem_repo
     from .suite import manage
 
     ws = pathlib.Path(args.workspace).resolve()
     try:
         try:
-            repo = case_bench.problem_repo(ws, args.title)
-            repo = repo if case_bench.has_reference(repo, "HEAD") else None
+            repo = problem_repo(ws, args.title)
+            repo = repo if has_reference(repo, "HEAD") else None
         except (ValueError, OSError, KeyError, subprocess.CalledProcessError):
             repo = None
         payload = manage(ws, args.title, args.op, args.variant_json, repo)

@@ -2,16 +2,16 @@
 from __future__ import annotations
 
 import re
-import shlex
 import subprocess
 import time
 import uuid
 from pathlib import Path
 
+from .case_reference import committed
+from .case_transport import announce, ssh_command
 from .parhelion_paths import atomic_write_json
 
 NO_CPU_HOST = "No CPU host configured in cpu_ssh_hosts; add one via opsb ssh pool --cpu --add <alias>"
-SSH_OPTIONS = ("-o", "BatchMode=yes", "-o", "ConnectTimeout=10")
 REMOTE_SIM = r"""
 set -e
 work=$(mktemp -d)
@@ -85,7 +85,6 @@ def _extract_error(lines: list[str], output: str, errors: list[str], mismatches:
 def run(ws: Path, title: str, repo: Path, rev: str | None, *, cfg: dict,
         dry_run: bool = False, timeout: float = 120.0) -> dict:
     from opsb_core.device_hosts import cpu_host_for
-    from .case_bench import announce, committed
 
     host = cpu_host_for(cfg, problem=title)
     if not host:
@@ -104,7 +103,7 @@ def run(ws: Path, title: str, repo: Path, rev: str | None, *, cfg: dict,
     started = time.monotonic()
     try:
         archive = subprocess.check_output(["git", "-C", repo, "archive", "--format=tar", sha])
-        proc = subprocess.run(["ssh", *SSH_OPTIONS, "--", host, "bash -lc " + shlex.quote(REMOTE_SIM)],
+        proc = subprocess.run(ssh_command(host, REMOTE_SIM),
                               input=archive, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=timeout)
         code, output = proc.returncode, proc.stdout.decode("utf-8", "replace")
     except subprocess.TimeoutExpired as exc:

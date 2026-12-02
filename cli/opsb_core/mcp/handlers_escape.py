@@ -22,13 +22,6 @@ from ..agents.bus_store import AgentBusStore
 FAILED = ("Wrong Answer", "Runtime Error")
 
 
-def _scheduler():
-    _cfg.ensure_scheduler_path()
-    from scheduler import case_bench, case_feedback, receipts, wa_repro
-
-    return case_bench, case_feedback, receipts, wa_repro
-
-
 def _title(workspace: Path, problem: Any) -> str:
     _cfg.ensure_scheduler_path()
     from scheduler.parhelion_paths import load_problem_manifest
@@ -55,17 +48,19 @@ def _authorize(args: dict[str, Any], workspace: Path, title: str) -> None:
 
 
 def _escape_state(workspace: Path, title: str) -> dict[str, Any]:
-    _scheduler()
+    _cfg.ensure_scheduler_path()
     from scheduler.estimator import ScoreEstimator
 
     return ScoreEstimator(workspace).get_calibrator().inspect_escape_state(title)
 
 
 def _trial(workspace: Path, title: str, bad_sha: str, sid: str) -> dict[str, Any] | None:
-    case_bench, case_feedback, _, _ = _scheduler()
+    _cfg.ensure_scheduler_path()
+    from scheduler import case_feedback
+    from scheduler.parhelion_paths import read_json_object
     folder = workspace / "results" / title / bad_sha
     path = case_feedback.trial_path(folder, sid)
-    doc = case_bench.read_doc(path) if path.exists() else {}
+    doc = read_json_object(path) if path.exists() else {}
     good = doc.get("good_sha")
     if not good:
         return None
@@ -74,7 +69,8 @@ def _trial(workspace: Path, title: str, bad_sha: str, sid: str) -> dict[str, Any
 
 
 def _failed_receipts(workspace: Path, title: str) -> list[dict[str, Any]]:
-    receipts = _scheduler()[2]
+    _cfg.ensure_scheduler_path()
+    from scheduler import receipts
     return [r for r in receipts.load(workspace, title) if r.get("status") in FAILED and r.get("submission_id")
             and re.fullmatch(r"[0-9a-f]{40}", str(r.get("sha") or ""))]
 
@@ -82,7 +78,7 @@ def _failed_receipts(workspace: Path, title: str) -> list[dict[str, Any]]:
 def tool_escape_status(args: dict[str, Any], workspace: Path) -> dict[str, Any]:
     title = _title(workspace, args.get("problem"))
     _authorize(args, workspace, title)
-    wa_repro = _scheduler()[3]
+    from scheduler import wa_repro
     state = _escape_state(workspace, title)
     active_sid = state.get("escape_submission_id") if state.get("escape_lock") else None
     locks = []
@@ -110,19 +106,23 @@ def tool_escape_status(args: dict[str, Any], workspace: Path) -> dict[str, Any]:
 def tool_escape_rebind(args: dict[str, Any], workspace: Path) -> dict[str, Any]:
     title = _title(workspace, args.get("problem"))
     _authorize(args, workspace, title)
-    case_bench, case_feedback, _, _ = _scheduler()
+    _cfg.ensure_scheduler_path()
+    from scheduler import case_feedback
+    from scheduler.parhelion_paths import read_json_object
     receipt, sha = str(args.get("receipt") or "").strip(), str(args.get("sha") or "").strip()
     if not receipt or not sha:
         raise ValueError("'receipt' and 'sha' are required")
     state = _escape_state(workspace, title)
     if not state.get("escape_lock") or state.get("escape_submission_id") != receipt:
         return {"ok": False, "reason": "That receipt is not the problem's active escape lock"}
+    from scheduler.case_reference import problem_repo
     from scheduler.estimator import resolve_sha
+    from scheduler.suite import formal_evidence
 
-    repo = case_bench.problem_repo(workspace, title)
+    repo = problem_repo(workspace, title)
     good_sha, bad_sha = resolve_sha(workspace, title, sha), str(state.get("escape_sha") or "")
     folders = {key: workspace / "results" / title / value for key, value in (("bad", bad_sha), ("good", good_sha))}
-    evidence = {key: case_bench.formal_evidence(folder, repo, case_bench.read_doc(folder / "result.json"))
+    evidence = {key: formal_evidence(folder, repo, read_json_object(folder / "result.json"))
                 for key, folder in folders.items()}
     if not evidence["good"]:
         return {"ok": False, "reason": f"{good_sha[:7]} has no formal run of the current suite; run test first"}
@@ -134,7 +134,7 @@ def tool_escape_rebind(args: dict[str, Any], workspace: Path) -> dict[str, Any]:
 def tool_escape_reproducer(args: dict[str, Any], workspace: Path) -> dict[str, Any]:
     title = _title(workspace, args.get("problem"))
     _authorize(args, workspace, title)
-    wa_repro = _scheduler()[3]
+    from scheduler import wa_repro
     receipt = str(args.get("receipt") or "").strip()
     if not receipt:
         raise ValueError("'receipt' is required")
