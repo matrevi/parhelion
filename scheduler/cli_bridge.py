@@ -280,7 +280,7 @@ class SchedulerEngine:
             npu_scheduler=self.npu_scheduler,
             npu_host=self.npu_host,
         )
-        self.calibrator.backfill = self.backfill_lane
+        self.calibrator.backfill = self.backfill_lane.timings
 
     def _load_state(self) -> dict[str, Any]:
         default_state = {"config": GateConfig().to_dict(), "overrides": {}, "held_items": {}, "verified_escapes": {}}

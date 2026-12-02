@@ -31,6 +31,7 @@ import re
 import statistics
 from typing import Any
 
+from .backfill_timings import BackfillTimings
 from .bench_evolution import (
     MODEL_VERSION,
     append_buckets_to_spec,
@@ -55,7 +56,7 @@ from .estimator import (
 from .case_reference import has_reference
 from .parhelion_paths import (
     atomic_write_json, device_setting, legacy_bench_spec_paths, read_json_object as read_doc, read_json_safe,
-    workspace_bench_specs_dir,
+    workspace_bench_specs_dir, workspace_state_dir,
 )
 from .suite import formal_evidence
 from .timing import normalize_validation_cases, parse_validation_perf
@@ -192,27 +193,14 @@ class BenchmarkCalibrator:
         }
 
     # -- B0 backfill lane: paired-timing store (`<state>/backfill_timings.json`) -----
-    def _backfill_store(self) -> Any:
-        """Lazily build the `BackfillScheduler` used as the backfilled-pairing store."""
-        if self.backfill is None:
-            try:
-                from .backfill import BackfillScheduler
-
-                self.backfill = BackfillScheduler(
-                    self.workspace,
-                    state_dir=self.state_dir,
-                    estimator=self.estimator,
-                )
-            except Exception:
-                self.backfill = False
-        return self.backfill or None
-
     def _backfill_pairings(self, title: str, sha: str) -> dict[str, Any] | None:
-        store = self._backfill_store()
-        if store is None or not sha:
+        if not sha or self.backfill is False:
             return None
         try:
-            return store.timings_for(title, sha)
+            if self.backfill is None:
+                state_dir = self.state_dir or workspace_state_dir(self.workspace)
+                self.backfill = BackfillTimings(state_dir.resolve())
+            return self.backfill.timings_for(title, sha)
         except Exception:
             return None
 

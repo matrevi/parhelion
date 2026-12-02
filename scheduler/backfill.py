@@ -71,7 +71,8 @@ import subprocess
 import time
 from typing import Any, Callable
 
-from .parhelion_paths import atomic_write_json, device_setting, read_json_safe, sanitize_json_value
+from .backfill_timings import BackfillTimings
+from .parhelion_paths import atomic_write_json, device_setting, read_json_safe, sanitize_json_value, workspace_state_dir
 from .timing import normalize_validation_cases, parse_validation_perf
 
 
@@ -1016,7 +1017,6 @@ class BackfillScheduler:
         runner: Callable[[dict[str, Any]], dict[str, Any]] | None = None,
     ) -> None:
         self.workspace = pathlib.Path(workspace).resolve()
-        from .parhelion_paths import workspace_state_dir
         self.state_dir = (pathlib.Path(state_dir) if state_dir else workspace_state_dir(self.workspace)).resolve()
         self.npu_host = npu_host
         self.clock = clock
@@ -1024,10 +1024,8 @@ class BackfillScheduler:
         self._calibrator = calibrator
         self._npu_scheduler = npu_scheduler
         self.ledger = BackfillLedger(ledger_path or (self.state_dir / "backfill_ledger.jsonl"))
-        self.timings_path = self.state_dir / "backfill_timings.json"
+        self.timings = BackfillTimings(self.state_dir)
         self.config_path = self.state_dir / "backfill_config.json"
-        self._timings_doc: dict[str, Any] | None = None
-        self._timings_stamp: tuple[int, int] | None = None
         self._harness_cache: dict[str, str] = {}
         self.runner = runner or self._run_remote_dispatch
 
@@ -1045,7 +1043,8 @@ class BackfillScheduler:
         if self._calibrator is None:
             from .calibration import BenchmarkCalibrator
 
-            self._calibrator = BenchmarkCalibrator(self.workspace, estimator=self.estimator)
+            self._calibrator = BenchmarkCalibrator(self.workspace, estimator=self.estimator, state_dir=self.state_dir)
+            self._calibrator.backfill = self.timings
         return self._calibrator
 
     @property
@@ -1077,29 +1076,9 @@ class BackfillScheduler:
         atomic_write_json(self.config_path, cfg.to_dict(), indent=2)
         return cfg
 
-    # -- timings store (consumed by `calibration._extract_bucket_timings`) -------
-    def _load_timings_doc(self, *, strict: bool = False) -> dict[str, Any]:
-        try:
-            st = self.timings_path.stat()
-            stamp = (st.st_mtime_ns, st.st_size)
-        except OSError:
-            stamp = None
-        if not strict and stamp is not None and self._timings_stamp == stamp and self._timings_doc is not None:
-            return self._timings_doc
-        data, ok = read_json_safe(self.timings_path)
-        if not ok or (data is not None and not isinstance(data, dict)):
-            if strict:
-                raise RuntimeError(f"Refusing to overwrite corrupt backfill timings store: {self.timings_path}")
-            # Never cache a corrupt stamp as empty — allow recovery on next read
-            return {"version": 1, "entries": {}}
-        if data is None:
-            self._timings_doc, self._timings_stamp = {"version": 1, "entries": {}}, None
-            return self._timings_doc
-        doc = dict(data)
-        if not isinstance(doc.get("entries"), dict):
-            doc["entries"] = {}
-        self._timings_doc, self._timings_stamp = doc, stamp
-        return doc
+    @property
+    def timings_path(self) -> pathlib.Path:
+        return self.timings.path
 
     def store_timings(
         self,
@@ -1112,60 +1091,12 @@ class BackfillScheduler:
         source: str = "backfill",
         profiler_regime: str | None = None,
     ) -> dict[str, Any]:
-        """Merge measured bucket timings into `<state>/backfill_timings.json` (idempotent, locked, atomic)."""
-        self.state_dir.mkdir(parents=True, exist_ok=True)
-        lock_file = self.state_dir / ".backfill_timings.lock"
-        with lock_file.open("a", encoding="utf-8") as lk:
-            fcntl.flock(lk.fileno(), fcntl.LOCK_EX)
-            try:
-                doc = self._load_timings_doc(strict=True)
-                key = f"{title}|{sha}"
-                entry = dict(doc["entries"].get(key) or {"title": title, "sha": sha, "cases": {}})
-                merged = dict(entry.get("cases") or {})
-                added = 0
-                for bid, us in cases.items():
-                    if not isinstance(us, (int, float)) or us <= 0:
-                        continue
-                    if bid not in merged:
-                        added += 1
-                    merged[bid] = round(float(us), 4)
-                upd = {
-                    "title": title,
-                    "sha": sha,
-                    "cases": merged,
-                    "source": source,
-                    "modality": modality,
-                    "runtime_soc": runtime_soc or entry.get("runtime_soc"),
-                    "updated_at": _utc_now(),
-                }
-                if profiler_regime:
-                    upd["profiler_regime"] = profiler_regime
-                entry.update(upd)
-                doc["entries"][key] = entry
-                atomic_write_json(self.timings_path, doc, indent=2, sort_keys=True)
-                try:
-                    st = self.timings_path.stat()
-                    self._timings_doc, self._timings_stamp = doc, (st.st_mtime_ns, st.st_size)
-                except OSError:
-                    self._timings_doc, self._timings_stamp = doc, None
-                return {"added": added, "total": len(merged)}
-            finally:
-                fcntl.flock(lk.fileno(), fcntl.LOCK_UN)
+        return self.timings.store_timings(
+            title, sha, cases, runtime_soc=runtime_soc, modality=modality, source=source, profiler_regime=profiler_regime,
+        )
 
     def timings_for(self, title: str, sha: str | None) -> dict[str, Any] | None:
-        """Return `{cases: {bucket: us}, runtime_soc}` for a pinned baseline, else `None`."""
-        if not sha:
-            return None
-        entry = (self._load_timings_doc().get("entries") or {}).get(f"{title}|{sha}")
-        if not entry or not entry.get("cases"):
-            return None
-        return {
-            "cases": dict(entry["cases"]),
-            "runtime_soc": entry.get("runtime_soc"),
-            "modality": entry.get("modality") or "profiler",
-            "profiler_regime": entry.get("profiler_regime"),
-            "updated_at": entry.get("updated_at"),
-        }
+        return self.timings.timings_for(title, sha)
 
     # -- detection ---------------------------------------------------------------
     def _harness_source(self, title: str) -> str:
@@ -1762,7 +1693,7 @@ class BackfillScheduler:
             "ledger_sha": self.ledger.sha256(),
             "ledger_records": len(self.ledger.records()),
             "ledger_path": str(self.ledger.path),
-            "paired_via_backfill": len(self._load_timings_doc().get("entries") or {}),
+            "paired_via_backfill": self.timings.entry_count(),
             "admission": (self.admission(force=False, npu=npu) if npu is not None else None),
             "config": cfg.to_dict(),
         }
