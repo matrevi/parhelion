@@ -569,6 +569,30 @@ class SubmissionGate:
                 pass
         return passed
 
+    def _has_online_pass(self, title: str, sha: str, as_of: datetime.datetime | None) -> bool:
+        """Find an exact Pass visible on the replay submission clock or in live history."""
+        def available(when: datetime.datetime | None) -> bool:
+            return as_of is None or (
+                when is not None and (when.tzinfo is None) == (as_of.tzinfo is None) and when < as_of
+            )
+
+        key = (title, sha)
+        if key in self._prior_online_pass_shas and available(self._prior_online_pass_shas[key]):
+            return True
+
+        # Stage 1 also accepts Pass receipts without a positive score.
+        for row in self.estimator.outcomes:
+            if row.get("title") != title or row.get("status") != "Pass":
+                continue
+            if (row.get("canonical_sha") or row.get("sha")) != sha:
+                continue
+            if as_of is None:
+                return True
+            stamp = row.get("submitted_at") or row.get("finished_at")
+            if isinstance(stamp, str) and available(_parse_iso(stamp)):
+                return True
+        return False
+
 
     def _result_record(self, title: str, sha: str) -> tuple[dict[str, Any], str]:
         base = self.workspace / "results" / title
@@ -805,12 +829,7 @@ class SubmissionGate:
                 reason=f"SHA '{sha}' does not resolve to a 40-char validated commit",
             )
 
-        if allow_online_pass and (
-            (title, sha) in self._prior_online_pass_shas
-            or any(row.get("title") == title and row.get("status") == "Pass"
-                   and (row.get("canonical_sha") or row.get("sha")) == sha
-                   for row in self.estimator.outcomes)
-        ):
+        if allow_online_pass and self._has_online_pass(title, sha, as_of):
             return StageResult("SAFETY", True, "ONLINE_PASS", "Exact SHA has an official Pass receipt")
 
         val_dir = self.workspace / "results" / title / sha

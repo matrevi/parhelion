@@ -12,6 +12,8 @@ import tempfile
 import unittest
 from unittest import mock
 
+import pytest
+
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2]))
 
 from scheduler import submit_intent  # noqa: E402
@@ -101,6 +103,70 @@ def _pass_row(sha: str, score: float, *, when: str, title: str = "IntOp", sid: s
            "submission_id": sid or f"sid-{sha[:5]}-{when}", "submitted_at": when, "queued_at": when}
     row.update(extra)
     return row
+
+
+def _write_online_pass(ws: pathlib.Path, source: str, when: str | None) -> None:
+    evidence = ws / "results" / "scoring-evidence"
+    evidence.mkdir(parents=True)
+    row = {"title": "IntOp", "sha": BASE, "status": "Pass"}
+    if source == "score-table":
+        if when is not None:
+            row["at"] = when
+        (evidence / "my-score-table.json").write_text(json.dumps([row]), encoding="utf-8")
+        return
+    row["submission_id"] = "official-pass"
+    if source != "unscored-receipt":
+        row["score"] = 50.0
+    if when is not None:
+        row["finished_at" if source == "finished-receipt" else "submitted_at"] = when
+    (evidence.parent / "submit-queue-outcome.jsonl").write_text(json.dumps(row) + "\n", encoding="utf-8")
+
+
+REPLAY_CUTOFF = datetime.datetime(2026, 11, 26, 12, tzinfo=UTC)
+
+
+@pytest.mark.parametrize("source", ["scored-receipt", "unscored-receipt", "finished-receipt", "score-table"])
+@pytest.mark.parametrize("when, code", [
+    ("2026-11-26T12:01:00Z", "NO_VALIDATION_RECORD"),
+    ("2026-11-26T13:00:00+01:00", "NO_VALIDATION_RECORD"),
+    (None, "NO_VALIDATION_RECORD"),
+    ("unknown", "NO_VALIDATION_RECORD"),
+    ("2026-11-26T11:59:00", "NO_VALIDATION_RECORD"),
+    ("2026-11-26T11:59:00Z", "ONLINE_PASS"),
+])
+def test_online_pass_requires_prior_dated_evidence_for_replay(tmp_path, source, when, code):
+    _write_online_pass(tmp_path, source, when)
+    gate = SubmissionGate(tmp_path)
+    assert gate.evaluate_safety("IntOp", BASE, REPLAY_CUTOFF, allow_online_pass=True).code == code
+    assert gate.evaluate_safety("IntOp", BASE, allow_online_pass=True).code == "ONLINE_PASS"
+    collision = BASE[:7] + OTHER[7:]
+    assert gate.evaluate_safety("IntOp", collision, allow_online_pass=True).code == "NO_VALIDATION_RECORD"
+
+
+@pytest.mark.parametrize("request_options", [{"force": True}, {"intent": "restore"}])
+def test_gate_replay_cannot_use_a_future_pass_to_clear_safety(tmp_path, request_options):
+    (tmp_path / "opsb.workspace.json").write_text(json.dumps({
+        "problems": [{"title": "IntOp", "path": "IntOp"}],
+    }), encoding="utf-8")
+    _write_online_pass(tmp_path, "scored-receipt", "2026-11-26T12:01:00Z")
+    gate = SubmissionGate(tmp_path, config=GateConfig(submit_intents=True))
+
+    verdict = gate._evaluate_impl("IntOp", BASE, as_of=REPLAY_CUTOFF, **request_options)
+    assert verdict.stages[0].code == "NO_VALIDATION_RECORD"
+    assert not verdict.approved
+
+
+@pytest.mark.parametrize("submitted_at, code", [
+    ("2026-11-26T11:59:00Z", "ONLINE_PASS"),
+    ("2026-11-26T12:01:00Z", "SAFETY_OK"),
+])
+def test_gate_replay_uses_submission_clock_and_local_validation_fallback(tmp_path, submitted_at, code):
+    ws, title, sha = _make_workspace(tmp_path, receipts=[
+        _pass_row("@cand", 50.0, when=submitted_at, finished_at="2026-11-26T12:02:00Z"),
+    ], validated=())
+    gate = SubmissionGate(ws)
+    result = gate.evaluate_safety(title, sha, REPLAY_CUTOFF, allow_online_pass=True)
+    assert result.passed and result.code == code
 
 
 def _verdict(root: pathlib.Path, *, intent: str = "exploit", estimate: ScoreEstimate | None = None,
