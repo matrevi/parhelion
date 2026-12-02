@@ -9,6 +9,12 @@ extension OpsRepository {
         return try await decodeCLI(args, timeout: 25.0)
     }
 
+    func fetchCANNLabPolls() async throws -> [CANNLabPollJob] {
+        struct Response: Decodable { let polls: [CANNLabPollJob] }
+        let response: Response = try await decodeCLI(["cannlab", "poll", "list", "--json"], timeout: 3.0)
+        return response.polls
+    }
+
     func addCANNLabAccount(id: String, label: String) async throws -> [String: Any] {
         var args = ["cannlab", "account", "add", "--json"]
         if !id.trimmingCharacters(in: .whitespaces).isEmpty {

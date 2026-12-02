@@ -1,16 +1,26 @@
 import Foundation
 
 extension ContestStore {
-    func reloadCANNLabStatus(includeQuota: Bool = true) async {
+    func reloadCANNLabStatus(includeQuota: Bool = true, refreshSSH: Bool = false) async {
         cannlabStatusGeneration &+= 1
         let generation = cannlabStatusGeneration
+        let pollsGeneration = cannlabPollsGeneration
         isLoadingCANNLab = true
+        if refreshSSH { Task { await refreshCANNLabSSHHosts() } }
         defer { if generation == cannlabStatusGeneration { isLoadingCANNLab = false } }
         do {
-            let st = try await repository.fetchCANNLabStatus(includeQuota: includeQuota)
+            var st = try await repository.fetchCANNLabStatus(includeQuota: includeQuota)
             guard generation == cannlabStatusGeneration else { return }
-            let previousConnections = Set(cannlabStatus?.polls.filter { $0.connectResult?.ok == true }.map(\.id) ?? [])
-            let didConnect = st.polls.contains { $0.connectResult?.ok == true && !previousConnections.contains($0.id) }
+            if let previous = cannlabStatus {
+                if pollsGeneration != cannlabPollsGeneration { st.polls = previous.polls }
+                for index in st.accounts.indices where st.accounts[index].envError != nil {
+                    let account = st.accounts[index]
+                    let cached = previous.accounts.first { $0.id == account.id }?.environments ?? []
+                    let polled = Set(st.polls.filter { $0.accountId == account.id }.map(\.envId))
+                    st.accounts[index].environments = account.authenticated ? cached : cached.filter { polled.contains($0.id) }
+                }
+            }
+            let didConnect = finishedCANNLabPolls(in: st.polls).contains { $0.connectResult?.ok == true }
             let poolChanged = st.cpuPool.map { $0 != cpuPool } ?? false
             cpuPool = st.cpuPool ?? cpuPool
             cannlabStatus = st
@@ -25,12 +35,31 @@ extension ContestStore {
             } else {
                 stopCANNLabRefreshTimer()
             }
-            if didConnect || st.activeHost != activeSSHHost || st.pool != sshPool || poolChanged {
+            if !refreshSSH && (didConnect || st.activeHost != activeSSHHost || st.pool != sshPool || poolChanged) {
                 await refreshCANNLabSSHHosts()
             }
         } catch {
             guard generation == cannlabStatusGeneration else { return }
             cannlabError = error.localizedDescription
+        }
+    }
+
+    private func finishedCANNLabPolls(in polls: [CANNLabPollJob]) -> [CANNLabPollJob] {
+        let previous = cannlabStatus?.polls ?? []
+        return polls.filter { poll in
+            poll.state != "polling" && !previous.contains { $0.id == poll.id && $0.state == poll.state }
+        }
+    }
+
+    private func reloadCANNLabPolls() async {
+        cannlabPollsGeneration &+= 1
+        let generation = cannlabPollsGeneration
+        guard let polls = try? await repository.fetchCANNLabPolls(), generation == cannlabPollsGeneration else { return }
+        let finished = finishedCANNLabPolls(in: polls)
+        cannlabStatus?.polls = polls
+        if cannlabStatus == nil || !finished.isEmpty {
+            let didConnect = finished.contains { $0.connectResult?.ok == true }
+            Task { await reloadCANNLabStatus(includeQuota: false, refreshSSH: didConnect) }
         }
     }
 
@@ -48,12 +77,21 @@ extension ContestStore {
 
     func ensureCANNLabRefreshTimer() {
         guard cannlabPollTimer == nil else { return }
-        cannlabPollTimer = Timer.scheduledTimer(withTimeInterval: 3.0, repeats: true) { [weak self] _ in
+        cannlabRefreshTick = 0
+        let timer = Timer(timeInterval: 1.0, repeats: true) { [weak self] timer in
             Task { @MainActor [weak self] in
-                guard let self, !self.isLoadingCANNLab else { return }
-                await self.reloadCANNLabStatus(includeQuota: false)
+                guard let self, self.cannlabPollTimer === timer else { return }
+                self.cannlabRefreshTick += 1
+                let hasPolling = self.cannlabStatus?.polls.contains { $0.state == "polling" } == true
+                if hasPolling && (self.cannlabRefreshTick % 5 != 0 || self.isLoadingCANNLab) {
+                    await self.reloadCANNLabPolls()
+                } else if !self.isLoadingCANNLab && (hasPolling || self.cannlabRefreshTick % 3 == 0) {
+                    await self.reloadCANNLabStatus(includeQuota: false)
+                }
             }
         }
+        cannlabPollTimer = timer
+        RunLoop.main.add(timer, forMode: .common)
     }
 
     func stopCANNLabRefreshTimer() {
@@ -224,16 +262,18 @@ extension ContestStore {
         envId: String,
         envName: String,
         intervalSec: Int,
-        maxAttempts: Int,
-        timeoutSec: Int,
-        autoConnect: Bool,
-        alias: String,
-        localPort: Int,
-        activate: Bool,
+        maxAttempts: Int = 0,
+        timeoutSec: Int = 3 * 60 * 60,
+        autoConnect: Bool = true,
+        alias: String = "",
+        localPort: Int = 0,
+        activate: Bool = false,
         pool: Bool,
         cpuPool: Bool = false,
         forceNpuBind: Bool = false
     ) async {
+        guard cannlabBusyEnvs.insert(envId).inserted else { return }
+        defer { cannlabBusyEnvs.remove(envId) }
         cannlabError = nil
         do {
             let res = try await repository.startCANNLabPoll(
@@ -252,21 +292,25 @@ extension ContestStore {
                 forceNpuBind: forceNpuBind
             )
             if (res["ok"] as? Bool) == true {
-                bannerMessage = tr("已开启轮询抢卡: \(envName)（每 \(intervalSec)s 重试）", "Polling start active for \(envName) (every \(intervalSec)s)")
+                let interval = (res["job"] as? [String: Any])?["interval_sec"] as? Int ?? intervalSec
+                bannerMessage = tr("已开启轮询抢卡: \(envName)（每 \(interval)s 重试）", "Polling start active for \(envName) (every \(interval)s)")
                 ensureCANNLabRefreshTimer()
+                await reloadCANNLabPolls()
             } else {
                 cannlabError = Self.extractCANNLabError(res)
             }
-            await reloadCANNLabStatus(includeQuota: false)
         } catch {
             cannlabError = error.localizedDescription
         }
     }
 
-    func stopCANNLabPoll(_ jobId: String) async {
+    func stopCANNLabPoll(_ job: CANNLabPollJob) async {
+        guard cannlabBusyEnvs.insert(job.envId).inserted else { return }
+        defer { cannlabBusyEnvs.remove(job.envId) }
         do {
-            _ = try await repository.stopCANNLabPoll(jobId: jobId)
-            await reloadCANNLabStatus(includeQuota: false)
+            let res = try await repository.stopCANNLabPoll(jobId: job.id)
+            if (res["ok"] as? Bool) == true { await reloadCANNLabPolls() }
+            else { cannlabError = Self.extractCANNLabError(res) }
         } catch {
             cannlabError = error.localizedDescription
         }

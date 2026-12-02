@@ -284,19 +284,21 @@ struct CANNLabSettingsTab: View {
     }
 
     private func environmentsSection(_ acct: CANNLabAccount) -> some View {
-        let stoppedIds = acct.environments.filter { $0.status == "STOPPED" }.map(\.id)
-        let runningIds = acct.environments.filter { $0.status == "RUNNING" }.map(\.id)
+        let activePollIds = Set((status?.polls ?? []).filter { $0.accountId == acct.id && $0.state == "polling" }.map(\.envId))
+        let available = acct.environments.filter { !activePollIds.contains($0.id) && !store.cannlabBusyEnvs.contains($0.id) }
+        let stoppedIds = available.filter { $0.status == "STOPPED" }.map(\.id)
+        let runningIds = available.filter { $0.status == "RUNNING" }.map(\.id)
         return VStack(alignment: .leading, spacing: 8) {
             HStack {
                 Text(lang.tr("服务器实例 (\(acct.environments.count))", "Servers (\(acct.environments.count))"))
                     .font(.system(size: 12.5, weight: .bold))
                 Spacer()
-                if !stoppedIds.isEmpty {
+                if acct.authenticated && !stoppedIds.isEmpty {
                     Button(lang.tr("全部启动", "Start All")) {
                         Task { await store.startCANNLabEnvs(accountId: acct.id, envIds: stoppedIds) }
                     }.controlSize(.small)
                 }
-                if !runningIds.isEmpty {
+                if acct.authenticated && !runningIds.isEmpty {
                     Button(lang.tr("全部停止", "Stop All")) {
                         Task { await store.stopCANNLabEnvs(accountId: acct.id, envIds: runningIds) }
                     }.controlSize(.small)
@@ -308,11 +310,13 @@ struct CANNLabSettingsTab: View {
             }
 
             ForEach(acct.environments) { env in
-                let poll = status?.polls.first(where: { $0.accountId == acct.id && $0.envId == env.id && $0.state == "polling" })
+                let polls = status?.polls.filter { $0.accountId == acct.id && $0.envId == env.id } ?? []
+                let poll = polls.first(where: { $0.state == "polling" }) ?? polls.first
                 CANNLabServerCardView(
                     accountId: acct.id,
                     env: env,
-                    activePoll: poll,
+                    latestPoll: poll,
+                    authenticated: acct.authenticated,
                     pollTarget: $pollTarget,
                     isTestingSSH: $isTestingSSH,
                     isDeployingProbe: $isDeployingProbe

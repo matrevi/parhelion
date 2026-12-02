@@ -39,6 +39,7 @@ from .hot_reload import daemon_reloader
 from .npu_stream import NpuStreamManager
 from .. import device_hosts
 from .state_cache import WorkspaceStateCache
+from ..services.auth_service import auto_refresh_expiring_accounts
 from ..services.submit_runner import spawn_jump_submit
 from ..ipc_bridge import invoke_bridge
 from ..worker_access import worker_token
@@ -186,6 +187,8 @@ class OpsbDaemonRuntime:
         self.token = token
         self.started_monotonic = time.monotonic()
         self.started_at = utc_now().isoformat()
+        self._next_auth_refresh_at = self.started_monotonic + 15.0
+        self._auth_refresh_busy = False
 
         self._sub_cond = threading.Condition()
         self._notify_seq = 0
@@ -277,6 +280,35 @@ class OpsbDaemonRuntime:
             self.notify_subscribers()
         return result or {"ok": True, "modules": []}
 
+    def _maybe_refresh_judge_sessions(self, ws: Path) -> None:
+        if os.environ.get("OPSB_AUTO_REFRESH_JUDGE", "1") == "0" or self._auth_refresh_busy:
+            return
+        now = time.monotonic()
+        if now < self._next_auth_refresh_at:
+            return
+        self._next_auth_refresh_at = now + 300.0
+        self._auth_refresh_busy = True
+
+        def refresh() -> None:
+            try:
+                result = auto_refresh_expiring_accounts(min_remaining_hours=12.0)
+                refreshed = result.get("refreshed") or []
+                if refreshed or result.get("failed"):
+                    self.state_cache.invalidate(ws)
+                    self.notify_subscribers()
+                if refreshed:
+                    print(f"Refreshed {len(refreshed)} Judge session(s).", file=sys.stderr, flush=True)
+            except Exception:
+                print("Judge session refresh check failed.", file=sys.stderr, flush=True)
+            finally:
+                self._auth_refresh_busy = False
+
+        try:
+            threading.Thread(target=refresh, name="opsb-auth-refresh", daemon=True).start()
+        except RuntimeError:
+            self._auth_refresh_busy = False
+            raise
+
     def consume_queue(self, stop: threading.Event) -> None:
         backoff: dict = {}
         while not stop.wait(1):
@@ -288,11 +320,12 @@ class OpsbDaemonRuntime:
             with self._tick_lock:
                 try:
                     cfg = ConfigRepository.load()
+                    ws = Path(cfg.get("active_workspace") or self.workspace).expanduser().resolve()
+                    self._maybe_refresh_judge_sessions(ws)
                     try:
                         self.sync_device_streams(cfg)
                     except Exception as exc:
                         print(f"device stream sync failed: {exc}", file=sys.stderr, flush=True)
-                    ws = Path(cfg.get("active_workspace") or self.workspace).expanduser().resolve()
                     if not (ws / "results").is_dir():
                         continue
                     self.agent_mesh.deliver_judgements(ws, float(cfg.get("scheduler", {}).get("breakthrough_threshold", 5.0)))

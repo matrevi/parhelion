@@ -243,9 +243,9 @@ struct CANNLabPollSheet: View {
 
     let accountId: String
     let env: CANNLabEnvironment
-    @UIState private var intervalText: String = "15"
+    @UIState private var intervalText: String = "1"
     @UIState private var maxAttemptsText: String = "0"
-    @UIState private var timeoutMinText: String = "60"
+    @UIState private var timeoutMinText: String = "180"
     @UIState private var autoConnect: Bool = true
     @UIState private var alias: String = ""
     @UIState private var portText: String = ""
@@ -266,15 +266,21 @@ struct CANNLabPollSheet: View {
             Grid(alignment: .leading, horizontalSpacing: 10, verticalSpacing: 8) {
                 GridRow {
                     Text(lang.tr("重试间隔 (秒)", "Interval (s)")).font(.system(size: 11)).foregroundStyle(.secondary)
-                    TextField("15", text: $intervalText).textFieldStyle(.roundedBorder).frame(width: 90)
+                    HStack(spacing: 5) {
+                        TextField("1", text: $intervalText).textFieldStyle(.roundedBorder).frame(width: 55)
+                        ForEach([1, 3, 5, 15], id: \.self) { interval in
+                            Button("\(interval)s") { intervalText = String(interval) }
+                                .buttonStyle(.bordered).controlSize(.small)
+                        }
+                    }
                 }
                 GridRow {
                     Text(lang.tr("最大次数 (0=无限)", "Max Attempts (0=∞)")).font(.system(size: 11)).foregroundStyle(.secondary)
                     TextField("0", text: $maxAttemptsText).textFieldStyle(.roundedBorder).frame(width: 90)
                 }
                 GridRow {
-                    Text(lang.tr("总超时 (分钟)", "Timeout (min)")).font(.system(size: 11)).foregroundStyle(.secondary)
-                    TextField("60", text: $timeoutMinText).textFieldStyle(.roundedBorder).frame(width: 90)
+                    Text(lang.tr("超时 (分钟，0=无限)", "Timeout (min, 0=∞)")).font(.system(size: 11)).foregroundStyle(.secondary)
+                    TextField("180", text: $timeoutMinText).textFieldStyle(.roundedBorder).frame(width: 90)
                 }
             }
 
@@ -301,9 +307,9 @@ struct CANNLabPollSheet: View {
                 Spacer()
                 Button(lang.tr("取消", "Cancel")) { dismiss() }
                 Button(lang.tr("开始后台轮询", "Start Background Poll")) {
-                    let interval = max(5, Int(intervalText) ?? 15)
+                    let interval = max(1, Int(intervalText) ?? 1)
                     let maxAtt = max(0, Int(maxAttemptsText) ?? 0)
-                    let timeoutSec = max(60, (Int(timeoutMinText) ?? 60) * 60)
+                    let timeoutSec = min(Int.max / 60, max(0, Int(timeoutMinText) ?? 180)) * 60
                     let port = Int(portText) ?? 0
                     let doActivate = autoConnect && env.isNPU && activateMain
                     let doPool = autoConnect && env.isNPU && joinPool

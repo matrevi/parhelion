@@ -8,13 +8,17 @@ from pathlib import Path
 
 from ..config import DEFAULT_BENCH_ROOT, ConfigRepository
 from ..services.auth_service import (
+    auto_refresh_expiring_accounts,
     batch_invite_collaborator,
     fetch_judge_captcha,
+    forget_judge_password,
     get_auth_status,
     import_judge_session,
     list_judge_accounts,
     login_judge,
     login_gitcode_with_token,
+    logout_judge,
+    refresh_judge_account,
     remove_judge_account,
     set_judge_account_enabled,
 )
@@ -311,6 +315,7 @@ def run_auth(args: argparse.Namespace) -> int:
             args.captcha_code or "",
             account_id=getattr(args, "account_id", "primary"),
             label=getattr(args, "label", "") or "",
+            remember_password=bool(args.remember_password),
         )
         print(json.dumps(out, ensure_ascii=False))
         return 0 if out.get("ok") else 1
@@ -331,9 +336,22 @@ def run_auth(args: argparse.Namespace) -> int:
         print(json.dumps(out, ensure_ascii=False))
         return 0 if out.get("ok") else 1
     if args.auth_cmd == "judge-logout":
-        (Path.home() / ".judge" / "session.json").unlink(missing_ok=True)
-        print(json.dumps({"ok": True}))
-        return 0
+        out = logout_judge(args.account_id, forget_password=args.forget_password)
+        print(json.dumps(out, ensure_ascii=False))
+        return 0 if out.get("ok") else 1
+    if args.auth_cmd == "judge-refresh":
+        if args.account_id:
+            out = refresh_judge_account(args.account_id, force=args.force, min_remaining_hours=args.min_hours)
+        else:
+            out = auto_refresh_expiring_accounts(
+                min_remaining_hours=args.min_hours, force=args.force, include_disabled=args.all, cooldown_sec=0.0,
+            )
+        print(json.dumps(out, ensure_ascii=False))
+        return 0 if out.get("ok") else 1
+    if args.auth_cmd == "judge-forget":
+        out = forget_judge_password(args.account_id)
+        print(json.dumps(out, ensure_ascii=False))
+        return 0 if out.get("ok") else 1
     if args.auth_cmd == "gitcode-login":
         tok = sys.stdin.read().strip()
         if not tok:

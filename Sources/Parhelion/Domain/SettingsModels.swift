@@ -21,6 +21,8 @@ struct JudgeAccountSlot: Codable, Identifiable, Hashable {
     let sessionFile: String
     let userId: String?
     let remainingHours: Double?
+    let hasSavedPassword: Bool?
+    let lastRefreshError: String?
 
     enum CodingKeys: String, CodingKey {
         case id, label, enabled
@@ -30,6 +32,8 @@ struct JudgeAccountSlot: Codable, Identifiable, Hashable {
         case sessionFile = "session_file"
         case userId = "user_id"
         case remainingHours = "remaining_hours"
+        case hasSavedPassword = "has_saved_password"
+        case lastRefreshError = "last_refresh_error"
     }
 }
 

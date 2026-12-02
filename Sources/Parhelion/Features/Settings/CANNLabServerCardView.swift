@@ -5,7 +5,8 @@ struct CANNLabServerCardView: View {
 
     let accountId: String
     let env: CANNLabEnvironment
-    let activePoll: CANNLabPollJob?
+    let latestPoll: CANNLabPollJob?
+    let authenticated: Bool
     @Binding var pollTarget: (accountId: String, env: CANNLabEnvironment)?
     @Binding var isTestingSSH: Bool
     @Binding var isDeployingProbe: Bool
@@ -14,18 +15,20 @@ struct CANNLabServerCardView: View {
     private var isPrimary: Bool { env.sshAlias == store.activeSSHHost }
     private var inPool: Bool { env.sshAlias.map(store.sshPool.contains) ?? false }
     private var inCpuPool: Bool { env.sshAlias.map(store.cpuPool.contains) ?? false }
+    private var activePoll: CANNLabPollJob? { latestPoll?.state == "polling" ? latestPoll : nil }
 
     var body: some View {
         let busy = store.cannlabBusyEnvs.contains(env.id)
+        let status = activePoll?.envStatus ?? env.status
         SurfaceCard(padding: 10) {
             VStack(alignment: .leading, spacing: 8) {
                 HStack(spacing: 8) {
-                    Circle().fill(statusColor(env.status)).frame(width: 8, height: 8)
+                    Circle().fill(statusColor(status)).frame(width: 8, height: 8)
                     Text(env.name)
                         .font(.system(size: 13, weight: .bold))
                         .lineLimit(1)
                         .fixedSize(horizontal: true, vertical: false)
-                    SemanticPill(text: env.status, compact: true).fixedSize()
+                    SemanticPill(text: status, compact: true).fixedSize()
                     SemanticPill(text: env.computeType, compact: true).fixedSize()
                     Spacer(minLength: 6)
                     if env.isNPU && isPrimary { SemanticPill(text: lang.tr("主 NPU", "MAIN NPU"), compact: true).fixedSize() }
@@ -56,51 +59,100 @@ struct CANNLabServerCardView: View {
                     }
                 }
 
-                if let msg = env.errorMessage, !msg.isEmpty {
+                if activePoll == nil, let msg = env.errorMessage, !msg.isEmpty {
                     HStack(spacing: 6) {
                         Image(systemName: "exclamationmark.octagon.fill").foregroundStyle(.red)
                         Text(msg).font(.system(size: 11)).foregroundStyle(.red)
                         Spacer()
-                        if env.errorKind == "no_resources" {
-                            Button(lang.tr("轮询抢卡", "Poll Start")) {
-                                pollTarget = (accountId, env)
-                            }.controlSize(.mini)
-                        }
                     }
                     .padding(6)
                     .background(RoundedRectangle(cornerRadius: 6).fill(Color.red.opacity(0.08)))
                 }
 
-                if let poll = activePoll {
-                    HStack(spacing: 8) {
-                        ProgressView().controlSize(.small)
-                        Text(lang.tr("轮询抢卡中 · 第 \(poll.attempt) 次 · \(poll.lastError ?? "等待中")",
-                                     "Polling #\(poll.attempt) · \(poll.lastError ?? "waiting")"))
-                            .font(.system(size: 11)).lineLimit(1)
-                        Spacer()
-                        Button(lang.tr("停止轮询", "Stop Poll")) {
-                            Task { await store.stopCANNLabPoll(poll.id) }
-                        }.controlSize(.mini)
-                    }
-                    .padding(6)
-                    .background(RoundedRectangle(cornerRadius: 6).fill(Color.orange.opacity(0.10)))
+                if let poll = latestPoll {
+                    pollStatusPanel(poll, busy: busy)
                 }
-
-                actionRow(busy: busy)
+                if activePoll == nil && authenticated { actionRow(busy: busy) }
             }
+        }
+    }
+
+    private func pollStatusPanel(_ poll: CANNLabPollJob, busy: Bool) -> some View {
+        let running = poll.state == "polling"
+        let color: Color = poll.state == "failed" ? .red : poll.state == "succeeded" ? .green : .accentColor
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 8) {
+                if running { ProgressView().controlSize(.small) }
+                SemanticPill(text: pollPhaseLabel(poll), compact: true).fixedSize()
+                Spacer()
+                if running {
+                    Button(role: .destructive) {
+                        Task { await store.stopCANNLabPoll(poll) }
+                    } label: {
+                        Label(lang.tr("停止抢卡", "Stop Poll"), systemImage: "stop.fill")
+                    }
+                    .buttonStyle(.bordered).controlSize(.small).tint(.red).disabled(busy)
+                }
+            }
+            HStack(spacing: 10) {
+                Text(lang.tr("第 \(poll.attempt) 次", "Attempt #\(poll.attempt)"))
+                    .font(.system(size: 15, weight: .bold, design: .monospaced))
+                    .contentTransition(.numericText(value: Double(poll.attempt)))
+                Text(lang.tr("\(poll.intervalSec)s/次", "Every \(poll.intervalSec)s"))
+                if let start = Formatters.parseISO(poll.startedAt) {
+                    if running {
+                        TimelineView(.periodic(from: .now, by: 1)) { timeline in
+                            Text(Formatters.duration(Int(timeline.date.timeIntervalSince(start))))
+                        }
+                    } else if let finish = Formatters.parseISO(poll.finishedAt) {
+                        Text(Formatters.duration(Int(finish.timeIntervalSince(start))))
+                    }
+                }
+                if let rollbacks = poll.bootRollbacks, rollbacks > 0 {
+                    Text(lang.tr("回滚 \(rollbacks) 次", "Rollbacks \(rollbacks)"))
+                }
+            }
+            .font(.system(size: 11, weight: .medium, design: .monospaced))
+            if let message = poll.phaseMessage ?? poll.lastError ?? (running ? lang.tr("等待中", "Waiting") : nil) {
+                Text(message).font(.system(size: 11.5)).lineLimit(2).fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .padding(9)
+        .background(color.opacity(0.09), in: RoundedRectangle(cornerRadius: 7))
+        .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(color.opacity(0.28)))
+    }
+
+    private func pollPhaseLabel(_ poll: CANNLabPollJob) -> String {
+        switch poll.phase ?? poll.state {
+        case "booting": return lang.tr("开机分配中", "Booting")
+        case "connecting": return lang.tr("建立隧道中", "Connecting")
+        case "locking": return lang.tr("SSH 占卡校验", "Verifying SSH")
+        case "succeeded": return poll.autoConnect ? lang.tr("已占卡", "Card Ready") : lang.tr("已开机", "Booted")
+        case "failed": return lang.tr("抢卡失败", "Poll Failed")
+        case "cancelled": return lang.tr("已停止", "Stopped")
+        default: return lang.tr("抢卡中", "Polling")
         }
     }
 
     private func actionRow(busy: Bool) -> some View {
         HStack(spacing: 6) {
             if env.status == "STOPPED" || env.status == "CREATE_FAILED" {
-                Button(lang.tr("启动", "Start")) {
-                    Task { await store.startCANNLabEnvs(accountId: accountId, envIds: [env.id]) }
+                Button(lang.tr("1s 抢卡", "Grab Every 1s")) {
+                    Task {
+                        await store.startCANNLabPoll(
+                            accountId: accountId, envId: env.id, envName: env.name,
+                            intervalSec: 1, pool: env.isNPU, cpuPool: !env.isNPU
+                        )
+                    }
                 }.buttonStyle(.borderedProminent).controlSize(.small).disabled(busy)
 
-                Button(lang.tr("轮询抢卡", "Poll Start")) {
+                Button(lang.tr("配置轮询", "Configure Poll")) {
                     pollTarget = (accountId, env)
-                }.buttonStyle(.bordered).controlSize(.small).disabled(busy || activePoll != nil)
+                }.buttonStyle(.bordered).controlSize(.small).disabled(busy)
+
+                Button(lang.tr("启动", "Start")) {
+                    Task { await store.startCANNLabEnvs(accountId: accountId, envIds: [env.id]) }
+                }.buttonStyle(.bordered).controlSize(.small).disabled(busy)
             } else if env.status == "RUNNING" {
                 Button(lang.tr("停止 (省卡时)", "Stop")) {
                     Task { await store.stopCANNLabEnvs(accountId: accountId, envIds: [env.id]) }

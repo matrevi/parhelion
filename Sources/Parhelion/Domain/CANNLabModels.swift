@@ -5,8 +5,8 @@ struct CANNLabStatusResponse: Codable {
     let activeHost: String
     let pool: [String]
     let cpuPool: [String]?
-    let accounts: [CANNLabAccount]
-    let polls: [CANNLabPollJob]
+    var accounts: [CANNLabAccount]
+    var polls: [CANNLabPollJob]
     let externalSshHosts: [SSHHostEntry]
     let generatedAt: String?
 
@@ -31,7 +31,7 @@ struct CANNLabAccount: Codable, Identifiable {
     let loginSession: CANNLabLoginSession?
     let quota: CANNLabQuota?
     let observedUsage: CANNLabObservedUsage?
-    let environments: [CANNLabEnvironment]
+    var environments: [CANNLabEnvironment]
     let envError: String?
 
     enum CodingKeys: String, CodingKey {
@@ -193,6 +193,10 @@ struct CANNLabPollJob: Codable, Identifiable {
     let envName: String
     let state: String
     let attempt: Int
+    let phase: String?
+    let phaseMessage: String?
+    let envStatus: String?
+    let bootRollbacks: Int?
     let intervalSec: Int
     let maxAttempts: Int
     let timeoutSec: Int
@@ -201,6 +205,7 @@ struct CANNLabPollJob: Codable, Identifiable {
     let localPort: Int?
     let activate: Bool?
     let pool: Bool?
+    let cpuPool: Bool?
     let startedAt: String?
     let lastAttemptAt: String?
     let nextAttemptAt: String?
@@ -210,7 +215,11 @@ struct CANNLabPollJob: Codable, Identifiable {
     let lastHint: String?
 
     enum CodingKeys: String, CodingKey {
-        case id, state, attempt, alias, activate, pool
+        case id, state, attempt, phase, alias, activate, pool
+        case phaseMessage = "phase_message"
+        case envStatus = "env_status"
+        case bootRollbacks = "boot_rollbacks"
+        case cpuPool = "cpu_pool"
         case connectResult = "connect_result"
         case accountId = "account_id"
         case envId = "env_id"

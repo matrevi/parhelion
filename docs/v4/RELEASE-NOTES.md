@@ -2,6 +2,18 @@
 
 > 设计：[00-OVERVIEW.md](00-OVERVIEW.md) · 详细设计：[10-DETAILED-INDEX.md](10-DETAILED-INDEX.md) · v5.0 Glass Lab：[../v5/00-MASTER-PLAN.md](../v5/00-MASTER-PLAN.md)
 
+## 5.6.9 — macOS 钥匙串记住判题账号与自动续登、CANNLab 真正 1s 抢卡与快速占卡
+
+- **Judge 账号钥匙串记住密码与过期前自动续登**：
+  - 新增 `cli/opsb_core/services/judge_credentials.py`：仅经 `/usr/bin/security -i` 标准输入将 base64url 编码凭据加密存入 macOS 钥匙串（`dev.winbeau.Parhelion.judge`），绝不落盘至 `session.json`/`cj_accounts.json`/`config.json`/`UserDefaults` 或命令行参数。
+  - `cli/opsb_core/services/auth_service.py`、`commands/admin_cmd.py`、`cli_app.py` 与 `daemon/server.py`：新增 `judge-login --remember-password`、`judge-refresh`、`judge-forget` 与 `judge-logout --forget-password`；守护进程每 5 分钟在后台非阻塞检查启用槽位，到期前 12 小时或已过期自动静默续登并刷新缓存（遇验证码或错误时记录脱敏原因并退避 30 分钟，绝不绕过验证码）。
+  - SwiftUI 账号设置页（`SettingsModels.swift`、`OpsRepository+Auth.swift`、`JudgeAccountRowView.swift`、`AccountsSettingsTab.swift`）：支持记住密码开关、单槽一键刷新/原位重登、清除已存密码与全部刷新。
+- **修复 CANNLab 1s 抢卡轮询与连上后快速占卡**：
+  - `cli/opsb_core/services/cannlab_errors.py`：将高峰期无资源 `HTTP 400` 归入可重试 `no_resources`，并将 `HTTP 429/5xx` 归入可重试 `transient_api`，不再在第 1 次失败即中断抢卡。
+  - `cli/opsb_core/services/cannlab_poll.py`、`cannlab_service.py` 与 `cannlab_tunnels.py`：解除 5s 下限支持真正 `1s` 节拍与非阻塞快速启动，监控 `polling → booting → connecting → locking → succeeded` 全阶段，遇到开机回滚至 `STOPPED`/`CREATE_FAILED` 时自动计数并立即续抢；隧道建好后校验免密 SSH，遇多私钥鉴权失败自动经 `cannlab exec` 幂等同步本账号全部公钥至 `~/.ssh/authorized_keys` 快速占卡就绪。
+  - SwiftUI 云主机设置页（`CANNLabModels.swift`、`OpsRepository+CANNLab.swift`、`ContestStore+CANNLab.swift`、`CANNLabSheets.swift`、`CANNLabServerCardView.swift`、`CANNLabSettingsTab.swift`）：支持 1s 本地轻量轮询刷新、卡片直接提供「1s 抢卡」与「停止抢卡」、直观展示实时尝试次数/阶段/耗时/回滚次数，配置弹窗提供 `1s/3s/5s/15s` 快捷预设。
+- App 版本为 `5.6.9` build `71`（需重装 `Parhelion.app` 并重启守护进程激活）。
+
 ## 5.6.8 — 用量游标去空写、热 Mesh 按题封顶已停席位、SSE 突发合并与长驻 MCP 惰性热重载
 
 - **消除已停 worker 用量游标每 20 秒全量落盘与重复轮询**：

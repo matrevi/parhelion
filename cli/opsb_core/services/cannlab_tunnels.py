@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import re
+import shlex
 import socket
 import subprocess
 import time
@@ -104,6 +105,35 @@ def ensure_account_key_symlink(account: dict[str, Any]) -> str:
         return f"~/.ssh/{link_name}"
     except OSError:
         return str(target)
+
+
+def sync_account_authorized_keys(account: dict[str, Any], env_id: str, *, runner=run_cannlab) -> bool:
+    """Install missing public keys from this account without resetting existing SSH credentials."""
+    try:
+        keys_dir = account_cannlab_dir(account) / "keys"
+        keys = [
+            line.strip()
+            for path in sorted(keys_dir.glob("account-v1-*.pub")) if path.is_file()
+            for line in path.read_text(encoding="utf-8").splitlines() if line.strip()
+        ]
+        if not keys:
+            return True
+        script = f'''set -eu
+umask 077
+mkdir -p "$HOME/.ssh"
+chmod 700 "$HOME/.ssh"
+file="$HOME/.ssh/authorized_keys"
+touch "$file"
+chmod 600 "$file"
+if [ -s "$file" ] && [ -n "$(tail -c 1 "$file")" ]; then
+    printf '\\n' >> "$file"
+fi
+for key in {shlex.join(keys)}; do
+    grep -Fqx -- "$key" "$file" || printf '%s\\n' "$key" >> "$file"
+done'''
+        return bool(runner(account, ["exec", env_id, "--", "bash", "-lc", script], timeout=15.0).get("ok"))
+    except Exception:
+        return False
 
 
 def _next_numbered_alias(prefix: str, used: set[str], *, start_number: int) -> str:

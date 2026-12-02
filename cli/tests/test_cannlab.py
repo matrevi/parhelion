@@ -7,6 +7,7 @@ import os
 import subprocess
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
 import pytest
@@ -36,6 +37,22 @@ def isolated_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, P
     return {"home": home, "phome": phome}
 
 
+@pytest.fixture
+def poll_clock(monkeypatch):
+    elapsed = 0.0
+
+    def monotonic():
+        return elapsed
+
+    def sleep(seconds):
+        nonlocal elapsed
+        elapsed += seconds
+
+    clock = SimpleNamespace(monotonic=monotonic, sleep=sleep)
+    monkeypatch.setattr(cannlab_poll, "time", clock)
+    return clock
+
+
 def test_error_classification_covers_no_resource_and_runtime():
     ek, retry, _ = cannlab_core.classify_cannlab_error(env_error_code="devenv.0003", message="当前规格资源不足")
     assert ek == "no_resources" and retry is True
@@ -51,6 +68,24 @@ def test_error_classification_covers_no_resource_and_runtime():
 
     ek, retry, _ = cannlab_core.classify_cannlab_error(message="卡时不足，请充值")
     assert ek == "quota_exhausted" and retry is False
+
+
+@pytest.mark.parametrize("message", [
+    "HTTP 429", "HTTP 500", "HTTP 502", "HTTP 503", "HTTP 504", "Too Many Requests",
+    "Bad Gateway", "Service Unavailable", "Gateway Timeout",
+])
+def test_transient_api_errors_are_retryable(message):
+    assert cannlab_core.classify_cannlab_error(message=f"CANNLab API 返回 {message}") == (
+        "transient_api", True, "云端接口短暂繁忙，自动重试中",
+    )
+
+
+def test_capacity_http_400_yields_to_auth_and_quota_errors():
+    message = "CANNLab API 返回 HTTP 400"
+    classify = cannlab_core.classify_cannlab_error
+    assert classify(message=message)[:2] == ("no_resources", True)
+    assert classify(error_code="authentication_required", message=f"{message} 卡时不足")[:2] == ("auth_error", False)
+    assert classify(message=f"{message} 卡时不足", detail="HTTP 503")[:2] == ("quota_exhausted", False)
 
 
 def test_quota_overview_parsing_and_runtime_usage(isolated_env: dict[str, Path]):
@@ -122,11 +157,12 @@ def test_account_and_job_id_boundaries(isolated_env):
 
 
 @pytest.mark.parametrize("force", [False, True])
-def test_polling_start_retries_no_resources_then_connects(isolated_env, monkeypatch, force):
+def test_polling_start_retries_no_resources_then_connects(isolated_env, monkeypatch, poll_clock, force):
     cannlab_service.add_account(account_id="acct-1", label="号1")
     attempts = {"n": 0}
 
     def fake_start(account_id: str, env_id: str, *, wait: bool = True):
+        assert not wait
         attempts["n"] += 1
         if attempts["n"] < 3:
             return {
@@ -145,13 +181,13 @@ def test_polling_start_retries_no_resources_then_connects(isolated_env, monkeypa
 
     monkeypatch.setattr(cannlab_poll, "start_environment", fake_start)
     monkeypatch.setattr(cannlab_poll, "connect_environment", fake_connect)
-    monkeypatch.setattr(cannlab_poll.time, "sleep", lambda _: None)
+    monkeypatch.setattr(cannlab_poll, "_verify_and_lock_card", lambda *_: True)
 
     out = cannlab_poll.start_poll(
         "acct-1",
         "env-npu-1",
         env_name="DevEnv_NPU",
-        interval_sec=5,
+        interval_sec=1,
         max_attempts=5,
         auto_connect=True,
         alias="npu-cl",
@@ -161,6 +197,7 @@ def test_polling_start_retries_no_resources_then_connects(isolated_env, monkeypa
     )
     assert out["ok"] is True
     assert out["job"]["state"] == "succeeded"
+    assert out["job"]["interval_sec"] == 1
     assert out["job"]["attempt"] == 3
     assert out["job"]["connect_result"]["alias"] == "npu-cl"
 
@@ -184,6 +221,213 @@ def test_polling_start_stops_on_auth_error(isolated_env: dict[str, Path], monkey
     assert out["job"]["state"] == "failed"
     assert out["job"]["attempt"] == 1
     assert out["job"]["last_error_kind"] == "auth_error"
+
+
+def test_one_second_poll_paces_from_attempt_start_without_inspecting_failures(isolated_env, monkeypatch, poll_clock):
+    cannlab_service.add_account(account_id="acct-1")
+    starts = []
+
+    def run(account, args, *, timeout):
+        assert args == ["env", "start", "--wait=false", "env-1"]
+        starts.append(poll_clock.monotonic())
+        poll_clock.sleep(0.6)
+        if len(starts) > 2:
+            return {"ok": True, "data": {"environment": {"status": 2}}}
+        error = "CANNLab API 返回 HTTP 400" if len(starts) == 1 else "HTTP 429"
+        kind, retryable, hint = cannlab_core.classify_cannlab_error(message=error)
+        return {"ok": False, "error": {"message": error}, "error_kind": kind, "retryable": retryable, "hint": hint}
+
+    monkeypatch.setattr(cannlab_service, "run_cannlab", run)
+    job = cannlab_poll.start_poll("acct-1", "env-1", auto_connect=False, background=False)["job"]
+    assert starts == pytest.approx([0, 1, 2])
+    assert (job["state"], job["attempt"], job["interval_sec"]) == ("succeeded", 3, 1)
+
+
+def test_start_environment_still_inspects_errors_by_default(isolated_env, monkeypatch):
+    cannlab_service.add_account(account_id="acct-1")
+    run = mock.Mock(side_effect=[
+        {"ok": False, "error": {"message": "启动失败"}},
+        {"ok": True, "data": {"error_code": "devenv.0003"}},
+    ])
+    monkeypatch.setattr(cannlab_service, "run_cannlab", run)
+    result = cannlab_service.start_environment("acct-1", "env-1")
+    assert run.call_args.args[1] == ["env", "show", "env-1"]
+    assert (result["error_kind"], result["retryable"]) == ("no_resources", True)
+
+
+def test_running_poll_uses_updated_interval(isolated_env, monkeypatch, poll_clock):
+    cannlab_service.add_account(account_id="acct-1")
+    starts = []
+
+    def start(*args, **kwargs):
+        starts.append(poll_clock.monotonic())
+        if len(starts) == 2:
+            return {"ok": True, "status": "RUNNING"}
+        return {"ok": False, "retryable": True, "error": "暂时无卡"}
+
+    advance = poll_clock.sleep
+
+    def sleep(seconds):
+        advance(seconds)
+        if poll_clock.monotonic() == 0.2:
+            job = cannlab_poll.list_polls()[0]
+            path = cannlab_core.polls_dir() / f"{job['id']}.json"
+            with cannlab_core.file_lock(path.with_suffix(".lock")):
+                job["interval_sec"] = 1
+                cannlab_core.atomic_write_json(path, job)
+
+    monkeypatch.setattr(poll_clock, "sleep", sleep)
+    monkeypatch.setattr(cannlab_poll, "start_environment", start)
+    result = cannlab_poll.start_poll("acct-1", "env-1", interval_sec=15, auto_connect=False, background=False)
+    assert result["ok"] and result["job"]["interval_sec"] == 1
+    assert starts == pytest.approx([0, 1])
+
+
+def test_poll_publishes_boot_rollback_and_lock_phases(isolated_env, monkeypatch, poll_clock):
+    cannlab_service.add_account(account_id="acct-1")
+    snapshots = []
+    save = cannlab_poll._save_job
+    starts, shows, connects = [], [], []
+    statuses = iter([3, 4, 1, 2])
+
+    def record(job):
+        if save(job):
+            snapshots.append(dict(job))
+            return True
+        return False
+
+    def start(account_id, env_id, *, wait, inspect_on_error):
+        assert not wait and not inspect_on_error
+        starts.append(poll_clock.monotonic())
+        return {"ok": True, "status": "BOOTING" if len(starts) == 1 else "CREATING"}
+
+    def show(account, args, *, timeout):
+        assert args == ["env", "show", "env-1"] and timeout == 10.0
+        shows.append(poll_clock.monotonic())
+        status = next(statuses)
+        return {"ok": True, "data": {"status": status, "error_code": "devenv.0003" if status == 4 else None}}
+
+    def connect(account_id, env_id, **kwargs):
+        assert kwargs["cpu_pool"] is True and kwargs["start_if_stopped"] is False
+        connects.append(poll_clock.monotonic())
+        if len(connects) <= 3:
+            return {"ok": False, "error": "sshd unavailable", "detail": {"error_kind": "tunnel_error"}}
+        return {"ok": True, "alias": "cpu", "cpu_bound": True}
+
+    verify = mock.Mock(return_value=True)
+    monkeypatch.setattr(cannlab_poll, "_save_job", record)
+    monkeypatch.setattr(cannlab_poll, "start_environment", start)
+    monkeypatch.setattr(cannlab_poll, "run_cannlab", show)
+    monkeypatch.setattr(cannlab_poll, "connect_environment", connect)
+    monkeypatch.setattr(cannlab_poll, "_verify_and_lock_card", verify)
+    result = cannlab_poll.start_poll("acct-1", "env-1", cpu_pool=True, background=False)
+
+    transitions = []
+    for job in snapshots:
+        phase = (job["phase"], job["attempt"], job["env_status"], job["boot_rollbacks"])
+        assert job["phase_message"]
+        if not transitions or phase != transitions[-1]:
+            transitions.append(phase)
+    assert transitions == [
+        ("polling", 0, None, 0), ("polling", 1, None, 0), ("booting", 1, "BOOTING", 0),
+        ("polling", 1, "STOPPED", 1), ("polling", 2, "STOPPED", 1), ("booting", 2, "CREATING", 1),
+        ("connecting", 2, "RUNNING", 1), ("locking", 2, "RUNNING", 1), ("succeeded", 2, "RUNNING", 1),
+    ]
+    assert any("开机回滚 (STOPPED)" in (job.get("last_error") or "") for job in snapshots)
+    assert starts == [0, 2]
+    assert shows == [0, 2, 2, 4]
+    assert connects == [4, 6, 8, 10]
+    verify.assert_called_once_with(mock.ANY, "env-1", "cpu")
+    assert result["ok"] and result["job"]["phase_message"] == "已占卡并入池 (cpu)"
+
+
+def test_cancelling_mid_boot_stays_cancelled_when_show_returns(isolated_env, monkeypatch):
+    cannlab_service.add_account(account_id="acct-1")
+    monkeypatch.setattr(cannlab_poll, "start_environment", lambda *args, **kwargs: {"ok": True, "status": "BOOTING"})
+    connect = mock.Mock()
+    monkeypatch.setattr(cannlab_poll, "connect_environment", connect)
+
+    def show(*args, **kwargs):
+        job = cannlab_poll.list_polls()[0]
+        assert job["phase"] == "booting"
+        cannlab_poll.stop_poll(job["id"])
+        return {"ok": True, "data": {"status": 2}}
+
+    monkeypatch.setattr(cannlab_poll, "run_cannlab", show)
+    job = cannlab_poll.start_poll("acct-1", "env-1", background=False)["job"]
+    assert job["state"] == job["phase"] == "cancelled"
+    assert job["next_attempt_at"] is None and job["finished_at"]
+    connect.assert_not_called()
+
+
+def test_boot_watch_is_bounded(isolated_env, monkeypatch, poll_clock):
+    cannlab_service.add_account(account_id="acct-1")
+    monkeypatch.setattr(cannlab_poll, "start_environment", lambda *args, **kwargs: {"ok": True, "status": "BOOTING"})
+    show = mock.Mock(return_value={"ok": True, "data": {"status": 3}})
+    monkeypatch.setattr(cannlab_poll, "run_cannlab", show)
+    job = cannlab_poll.start_poll("acct-1", "env-1", timeout_sec=0, background=False)["job"]
+    assert (job["state"], job["phase"], job["last_error_kind"]) == ("failed", "failed", "timeout")
+    assert show.call_count == 120
+    assert poll_clock.monotonic() == 240
+
+
+def test_lock_syncs_once_then_reprobes_ssh(monkeypatch, poll_clock):
+    probe = mock.Mock(side_effect=[False, False, False, True, True])
+    sync = mock.Mock(return_value=True)
+    monkeypatch.setattr(cannlab_poll, "_probe_ssh", probe)
+    monkeypatch.setattr(cannlab_poll, "sync_account_authorized_keys", sync)
+
+    assert cannlab_poll._verify_and_lock_card({"id": "acct-1"}, "env-1", "npu3")
+    assert poll_clock.monotonic() == 3
+    assert probe.call_args_list == [mock.call("npu3")] * 4
+    assert cannlab_poll._verify_and_lock_card({"id": "acct-1"}, "env-1", "npu3")
+    sync.assert_called_once_with({"id": "acct-1"}, "env-1")
+
+
+def test_poll_reports_failed_ssh_verification(isolated_env, monkeypatch):
+    cannlab_service.add_account(account_id="acct-1")
+    monkeypatch.setattr(cannlab_poll, "start_environment", lambda *args, **kwargs: {"ok": True})
+    monkeypatch.setattr(cannlab_poll, "connect_environment", lambda *args, **kwargs: {"ok": True, "alias": "npu3"})
+    monkeypatch.setattr(cannlab_poll, "_verify_and_lock_card", lambda *_: False)
+    result = cannlab_poll.start_poll("acct-1", "env-1", background=False)
+    job = result["job"]
+    assert not result["ok"]
+    assert (job["state"], job["phase"], job["env_status"]) == ("failed", "failed", "RUNNING")
+    assert job["last_error_kind"] == "ssh_unavailable"
+    assert "npu3" in job["phase_message"]
+
+
+def test_key_sync_appends_missing_public_keys_and_preserves_existing_lines(isolated_env, tmp_path):
+    cannlab_service.add_account(account_id="acct-1")
+    account = cannlab_core.get_account("acct-1")
+    keys = cannlab_core.account_cannlab_dir(account) / "keys"
+    keys.mkdir(parents=True, exist_ok=True)
+    remote_home = tmp_path / "remote"
+    ssh = remote_home / ".ssh"
+    ssh.mkdir(parents=True, mode=0o755)
+    authorized = ssh / "authorized_keys"
+    existing = "ssh-ed25519 AAAA preexisting"
+    extra = "ssh-ed25519 BBBB alice's $(echo key comment)"
+    authorized.write_text(existing, encoding="utf-8")
+    authorized.chmod(0o644)
+    (keys / "account-v1-a.pub").write_text(existing + "\n", encoding="utf-8")
+    (keys / "account-v1-b.pub").write_text(extra, encoding="utf-8")
+    (keys / "account-v1-b").write_text("private-key placeholder", encoding="utf-8")
+    (keys / "unrelated.pub").write_text("ssh-ed25519 CCCC unrelated", encoding="utf-8")
+
+    def execute(acct, args, *, timeout):
+        assert acct == account and args[:-1] == ["exec", "env-1", "--", "bash", "-lc"]
+        subprocess.run(["/bin/bash", "-c", args[-1]], env={**os.environ, "HOME": str(remote_home)}, check=True)
+        return {"ok": True}
+
+    runner = mock.Mock(side_effect=execute)
+    for count in (1, 2):
+        assert cannlab_tunnels.sync_account_authorized_keys(account, "env-1", runner=runner)
+        assert runner.call_count == count
+        assert authorized.read_text(encoding="utf-8") == f"{existing}\n{extra}\n"
+    assert ssh.stat().st_mode & 0o777 == 0o700
+    assert authorized.stat().st_mode & 0o777 == 0o600
+    assert not cannlab_tunnels.sync_account_authorized_keys(account, "env-1", runner=mock.Mock(side_effect=OSError))
 
 
 @pytest.mark.parametrize(("spec", "alias", "binding", "expected_alias", "bound"), [
@@ -292,6 +536,7 @@ def test_background_poll_preserves_early_connection_result(isolated_env, monkeyp
     monkeypatch.setattr(cannlab_poll, "start_environment", lambda *a, **kw: {"ok": True})
     result = {"ok": True, "alias": "cpu"} if connected else {"ok": False, "error": "tunnel unavailable"}
     monkeypatch.setattr(cannlab_poll, "connect_environment", lambda *a, **kw: result)
+    monkeypatch.setattr(cannlab_poll, "_verify_and_lock_card", lambda *_: True)
 
     def spawn(cmd, **kwargs):
         cannlab_poll.run_poll_loop(cmd[-1])

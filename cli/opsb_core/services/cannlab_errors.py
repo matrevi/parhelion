@@ -26,6 +26,7 @@ DEVENV_ERROR_DETAILS: dict[str, str] = {
 }
 
 NO_RESOURCE_PATTERNS = (
+    "http 400",
     "devenv.0003",
     "unschedulable",
     "资源不足",
@@ -41,6 +42,18 @@ NO_RESOURCE_PATTERNS = (
     "sold out",
     "no free npu",
     "allocate resource failed",
+)
+
+TRANSIENT_API_PATTERNS = (
+    "http 429",
+    "http 500",
+    "http 502",
+    "http 503",
+    "http 504",
+    "too many requests",
+    "bad gateway",
+    "service unavailable",
+    "gateway timeout",
 )
 
 QUOTA_EXHAUSTED_PATTERNS = (
@@ -87,6 +100,7 @@ TUNNEL_ERROR_PATTERNS = (
     "ssh_state_error",
     "ssh_handshake_transport_failed",
     "connection_host_error",
+    "connection refused",
     "port-forward",
     "address already in use",
     "port in use",
@@ -137,6 +151,8 @@ def classify_cannlab_error(
         return "quota_exhausted", False, "该账号卡时/额度不足，请切换账号或补充卡时"
     if any(p in combined for p in NO_RESOURCE_PATTERNS):
         return "no_resources", True, "当前规格资源不足，可开启轮询启动等待抢卡"
+    if any(p in combined for p in TRANSIENT_API_PATTERNS):
+        return "transient_api", True, "云端接口短暂繁忙，自动重试中"
     if any(p in combined for p in TUNNEL_ERROR_PATTERNS):
         return "tunnel_error", True, "WSS/SSH 隧道异常，可尝试重建连接或刷新 SSH 凭据"
     if any(p in combined for p in RUNTIME_ERROR_PATTERNS):

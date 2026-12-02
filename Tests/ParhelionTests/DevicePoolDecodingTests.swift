@@ -2,6 +2,24 @@ import XCTest
 @testable import Parhelion
 
 final class DevicePoolDecodingTests: XCTestCase {
+    func testJudgeAccountSlotDecodesWithOrWithoutKeychainStatus() throws {
+        let decoder = JSONDecoder()
+        let status: [String: Any] = [
+            "id": "teammate-3", "label": "Teammate", "enabled": true, "is_primary": false,
+            "logged_in": false, "session_file": "teammate-3.json"
+        ]
+        let legacy = try decoder.decode(JudgeAccountSlot.self, from: JSONSerialization.data(withJSONObject: status))
+        XCTAssertNil(legacy.hasSavedPassword)
+        XCTAssertNil(legacy.lastRefreshError)
+
+        let updated = status.merging(
+            ["has_saved_password": true, "last_refresh_error": "Sign in manually."], uniquingKeysWith: { _, new in new }
+        )
+        let current = try decoder.decode(JudgeAccountSlot.self, from: JSONSerialization.data(withJSONObject: updated))
+        XCTAssertEqual(current.hasSavedPassword, true)
+        XCTAssertEqual(current.lastRefreshError, "Sign in manually.")
+    }
+
     func testHotFramesDecodeWithOrWithoutHostRole() throws {
         let decoder = JSONDecoder()
         let legacy = Data(#"{"host":"device-one","primary":true,"stream_connected":true}"#.utf8)
@@ -33,6 +51,32 @@ final class DevicePoolDecodingTests: XCTestCase {
             ["cpu_pool": ["compute-one"]], uniquingKeysWith: { _, new in new }
         ))
         XCTAssertEqual(try decoder.decode(CANNLabStatusResponse.self, from: currentStatus).cpuPool, ["compute-one"])
+    }
+
+    func testCANNLabPollDecodesWithOrWithoutLiveFields() throws {
+        let decoder = JSONDecoder()
+        let status: [String: Any] = [
+            "id": "poll-1234567890", "account_id": "acct-1", "env_id": "env-1", "env_name": "CANNLab CPU",
+            "state": "polling", "attempt": 42, "interval_sec": 1, "max_attempts": 0,
+            "timeout_sec": 10800, "auto_connect": true
+        ]
+        let legacy = try decoder.decode(CANNLabPollJob.self, from: JSONSerialization.data(withJSONObject: status))
+        XCTAssertNil(legacy.phase)
+        XCTAssertNil(legacy.phaseMessage)
+        XCTAssertNil(legacy.envStatus)
+        XCTAssertNil(legacy.bootRollbacks)
+        XCTAssertNil(legacy.cpuPool)
+
+        let current = status.merging([
+            "phase": "booting", "phase_message": "启动已受理，监控开机...", "env_status": "BOOTING",
+            "boot_rollbacks": 2, "cpu_pool": true
+        ], uniquingKeysWith: { _, new in new })
+        let poll = try decoder.decode(CANNLabPollJob.self, from: JSONSerialization.data(withJSONObject: current))
+        XCTAssertEqual(poll.phase, "booting")
+        XCTAssertEqual(poll.phaseMessage, "启动已受理，监控开机...")
+        XCTAssertEqual(poll.envStatus, "BOOTING")
+        XCTAssertEqual(poll.bootRollbacks, 2)
+        XCTAssertEqual(poll.cpuPool, true)
     }
 
     func testSimDigestSummaryDecodesStatusAndIncompatFlag() throws {

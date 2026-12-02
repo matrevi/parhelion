@@ -107,7 +107,9 @@ def list_environments(account_id: str, *, include_detail_on_error: bool = True) 
     return {"ok": True, "account_id": account_id, "environments": enriched, "observed_usage": usage}
 
 
-def start_environment(account_id: str, env_id: str, *, wait: bool = True) -> dict[str, Any]:
+def start_environment(
+    account_id: str, env_id: str, *, wait: bool = True, inspect_on_error: bool = True
+) -> dict[str, Any]:
     acct = get_account(account_id)
     if acct is None:
         return {"ok": False, "env_id": env_id, "error_kind": "unknown", "retryable": False, "error": {"message": f"未找到账号: {account_id}"}}
@@ -133,6 +135,9 @@ def start_environment(account_id: str, env_id: str, *, wait: bool = True) -> dic
                 "error": {"code": str(env_obj.get("error_code") or st), "message": format_env_error(env_obj.get("error_code")) or f"环境进入 {st} 状态"},
             }
         return {"ok": True, "env_id": env_id, "status": st, "environment": env_obj}
+
+    if not inspect_on_error:
+        return {"env_id": env_id, **res}
 
     show = run_cannlab(acct, ["env", "show", env_id], timeout=10.0)
     if show["ok"] and isinstance(show["data"], dict):
