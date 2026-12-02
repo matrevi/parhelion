@@ -162,6 +162,36 @@ def test_deliver_judgements_skips_historical_receipt_and_resolved_escape_tsunami
     outbox_rows = outbox.list_outbox(store, limit=100)
     assert [e["category"] for e in outbox_rows].count("ESCAPE_DETECTED") == 0
     assert len(outbox_rows) == 2
+    assert all("Official receipt for" not in e["title"] for e in outbox_rows)
+
+
+def test_quiet_outbox_skips_unscored_pass_and_never_replays_stale_history(tmp_path, monkeypatch):
+    monkeypatch.setenv("PARHELION_HOME", str(tmp_path / "home"))
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    journal = ws / "results" / "submit-queue-outcome.jsonl"
+    journal.parent.mkdir(parents=True)
+    # 10 old receipts from 3 days ago, all within 10 minutes of each other:
+    # wall-clock age > 1h with > 8 receipts must suppress Outbox completely.
+    rows = [
+        {
+            "title": "OldOp", "sha": f"{i:040x}", "submission_id": f"old-{i}",
+            "submitted_at": f"2026-11-28T10:{i:02d}:00Z",
+            "status": "Pass", "score": 40.0 + i * 0.1,
+        }
+        for i in range(10)
+    ]
+    # Fresh unscored Pass (score=None) on LiveOp must NOT spam Quiet Outbox.
+    rows.append({
+        "title": "LiveOp", "sha": "a" * 40, "submission_id": "live-unscored",
+        "submitted_at": "2026-12-02T12:00:00Z", "status": "Pass", "score": None,
+    })
+    journal.write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8")
+
+    manager = mgr_mod.AgentMeshManager()
+    manager.deliver_judgements(ws, 5.0)
+    store = manager._store(ws)
+    assert outbox.list_outbox(store, limit=100) == []
 
 
 def test_cannlab_multi_key_symlinks_and_ssh_keygen_sync(tmp_path, monkeypatch):
