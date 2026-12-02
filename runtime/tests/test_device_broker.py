@@ -288,7 +288,9 @@ def test_queue_order_follows_tier_then_priority(env):
         ticket = json.loads((env.tickets / f"{os.getpid()}.json").read_text())
         assert {"pid", "title", "sha", "run_id", "fast", "tier", "prio", "created", "case_progress"} <= set(ticket)
         wait_until(lambda: clients["fast"].of("queued")[-1]["position"] == 1)
-        assert clients["low"].of("queued")[-1] == {"event": "queued", "position": 3, "ahead": ["fast", "heavy"]}
+        # hello confirms the queue size before the asynchronous client has received every update.
+        expected = {"event": "queued", "position": 3, "ahead": ["fast", "heavy"]}
+        wait_until(lambda: clients["low"].of("queued")[-1] == expected)
         fcntl.flock(holder, fcntl.LOCK_UN)
     for client in clients.values():
         client.wait_for("done")
