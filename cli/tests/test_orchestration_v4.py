@@ -86,7 +86,8 @@ def _make_contest(ws: Path, count: int) -> list[str]:
     (template / "kernel.asc").write_text("// kernel\n")
     for args in (["init", "-q"], ["config", "user.email", "t@example.com"], ["config", "user.name", "T"],
                  ["add", "."], ["commit", "-q", "-m", "baseline"]):
-        subprocess.run(["git", "-C", str(template), *args], check=True)
+        # Keep the fixture quiescent while copytree reads its Git object store.
+        subprocess.run(["git", "-c", "maintenance.auto=false", "-C", str(template), *args], check=True)
     titles = [f"Op{i:02d}" for i in range(count)]
     for title in titles:
         shutil.copytree(template, ws / title)
