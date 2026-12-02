@@ -197,7 +197,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
         },
     },
     "always_on": {
-        "llm_concurrency_default": 6,
+        "llm_concurrency_default": 50,
         "aimd_recovery_sec": 300,
         "aimd_base_backoff_sec": 15,
         "aimd_max_backoff_sec": 180,

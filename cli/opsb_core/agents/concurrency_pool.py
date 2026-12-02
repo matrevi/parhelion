@@ -62,7 +62,7 @@ class LLMConcurrencyPool:
     """Share turn slots by driver and model, in priority order and FIFO within priority."""
 
     def __init__(
-        self, default_limit: int = 6, min_limit: int = 1, recovery_window_sec: float = 300.0,
+        self, default_limit: int = 50, min_limit: int = 1, recovery_window_sec: float = 300.0,
         base_backoff_sec: float = 15.0, max_backoff_sec: float = 180.0, hard_fault_threshold: int = 3,
         *, clock: Callable[[], float] = time.monotonic,
     ) -> None:
@@ -161,6 +161,23 @@ class LLMConcurrencyPool:
             bucket.limit = bucket.max_limit = max(self._min_limit, limit)
             if bucket.limit > self._min_limit:
                 bucket.consecutive_at_min = 0
+            self._condition.notify_all()
+
+    def set_default_limit(self, limit: int) -> None:
+        """Dynamically adjust the default bucket ceiling without restarting the daemon."""
+        target = max(self._min_limit, int(limit))
+        with self._condition:
+            if target == self._default_limit:
+                return
+            old_default = self._default_limit
+            self._default_limit = target
+            for bucket in self._buckets.values():
+                was_unthrottled = bucket.limit >= bucket.max_limit
+                bucket.max_limit = target
+                if was_unthrottled or bucket.limit > target or old_default < target and bucket.rate_limit_hits == 0:
+                    bucket.limit = target
+                    if bucket.limit > self._min_limit:
+                        bucket.consecutive_at_min = 0
             self._condition.notify_all()
 
     def snapshot(self) -> dict[str, Any]:

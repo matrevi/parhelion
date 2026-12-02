@@ -528,8 +528,9 @@ class AgentMeshManager:
         self._adapter_factory = adapter_factory
         self.max_workers = int(max_workers) if max_workers is not None else None
         settings = _cfg.ConfigRepository.load().get("always_on", {})
+        self._custom_pool = concurrency_pool is not None
         self.concurrency_pool = concurrency_pool if concurrency_pool is not None else LLMConcurrencyPool(
-            default_limit=int(settings.get("llm_concurrency_default", 6)),
+            default_limit=int(settings.get("llm_concurrency_default", 50)),
             recovery_window_sec=float(settings.get("aimd_recovery_sec", 300)),
             base_backoff_sec=float(settings.get("aimd_base_backoff_sec", 15)),
             max_backoff_sec=float(settings.get("aimd_max_backoff_sec", 180)),
@@ -583,6 +584,12 @@ class AgentMeshManager:
         """Dispatch eligible inboxes and return the number of background wakes scheduled."""
         if self._peer_stopped.is_set():
             return 0
+        if not self._custom_pool:
+            try:
+                cfg_limit = int(_cfg.ConfigRepository.load().get("always_on", {}).get("llm_concurrency_default", 50))
+                self.concurrency_pool.set_default_limit(cfg_limit)
+            except (TypeError, ValueError, OSError):
+                pass
         store = self._store(workspace)
         ws = store.workspace
         inbox_runtime.fire_due_timers(store)
