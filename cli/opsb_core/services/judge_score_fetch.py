@@ -5,14 +5,13 @@ import datetime
 import fcntl
 import json
 import math
-import os
-import threading
 import time
 import urllib.request
 from pathlib import Path
 from typing import Any, Callable
 
-from ..config import ensure_scheduler_path, read_json
+from ..config import ensure_scheduler_path, judge_reconstruct_latest_enabled, read_json
+from ..config import write_json_atomic as atomic_write_json
 
 NON_TERMINAL_JUDGE_STATUSES = {
     "Running",
@@ -51,13 +50,6 @@ def _parse_iso(ts: str | None) -> datetime.datetime | None:
         return datetime.datetime.fromisoformat(str(ts).replace("Z", "+00:00"))
     except Exception:
         return None
-
-
-def atomic_write_json(path: Path, data: Any) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(f".{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
-    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    os.replace(tmp, path)
 
 
 def fetch_json_with_cookie(base_url: str, cookie: str, path: str, timeout: float = 5.0) -> Any:
@@ -153,21 +145,6 @@ def extract_numeric_score(obj: Any) -> float | None:
     return val if math.isfinite(val) else None
 
 
-def _latest_replay_allowed() -> bool:
-    """4.3 P22 ``judge.reconstruct_latest``: the per-case formula does not depend on the board mode.
-
-    Under ``latest`` the board shows the last submission, so another submission's score cannot bound
-    this one, but the replay itself still only needs this submission's own times and the ranking's
-    tbest. The switch keeps 4.2.1's best-only rule for a deployment that wants it.
-    """
-    try:
-        from .judge_rules import reconstruct_latest_enabled
-
-        return reconstruct_latest_enabled()
-    except Exception:  # noqa: BLE001 - a broken config must not disable the reconstructor
-        return True
-
-
 def reconstruct_timing_score(detail: dict, rule: dict, ranking: dict) -> dict | None:
     """Replay Judge's ordinary log-time scoring against one ranking snapshot.
 
@@ -176,7 +153,7 @@ def reconstruct_timing_score(detail: dict, rule: dict, ranking: dict) -> dict | 
     """
     tests = ranking.get("testcases")
     if (rule.get("_id") != detail.get("problem_id") or rule.get("score_mode") != 1
-            or (rule.get("ranking_submission_mode") != "best" and not _latest_replay_allowed())
+            or (rule.get("ranking_submission_mode") != "best" and not judge_reconstruct_latest_enabled())
             or rule.get("use_baseline") is not False or detail.get("status") != "Pass"
             or detail.get("valid") is not True or detail.get("public_only") or detail.get("judge_missing_cases")
             or "judge_revision" not in detail or rule.get("judge_revision") != detail["judge_revision"]

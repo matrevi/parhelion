@@ -62,7 +62,7 @@ def test_replay_uses_all_case_ids_and_checks_the_scoring_rule():
     # `judge.reconstruct_latest=false` restores the best-only rule and is pinned right here.
     assert reconstruct_timing_score(detail, {**rule, "ranking_submission_mode": "latest"}, ranking)["score"] == 75
     assert reconstruct_timing_score(detail, {**rule, "ranking_submission_mode": None}, ranking)["score"] == 75
-    with mock.patch("opsb_core.services.judge_rules.reconstruct_latest_enabled", lambda cfg=None: False):
+    with mock.patch("opsb_core.config.ConfigRepository.load", return_value={"judge": {"reconstruct_latest": False}}):
         for mode in ("latest", None):
             assert reconstruct_timing_score(detail, {**rule, "ranking_submission_mode": mode}, ranking) is None
         assert reconstruct_timing_score(detail, rule, ranking)["score"] == 75

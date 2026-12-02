@@ -100,3 +100,10 @@ assert "scheduler.estimator" not in sys.modules
          "--workspace", str(tmp_path), "--json"],
         cwd=tmp_path, check=True, capture_output=True, text=True,
     )
+
+
+def test_judge_score_reconstruction_does_not_depend_on_rule_refresh():
+    graph = import_edges()
+    downstream = reachable(graph, "opsb_core.services.judge_score_fetch")
+    assert "opsb_core.services.judge_rules" not in downstream
+    assert "opsb_core.services.orphan_receipts" not in downstream

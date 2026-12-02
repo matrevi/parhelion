@@ -25,7 +25,10 @@ from pathlib import Path
 from .judge_score_fetch import TERMINAL_JUDGE_STATUSES
 from typing import Any, Callable
 
-from ..config import SUPERVISOR_ROOT, invalidate_ttl_cache, parse_iso, read_json, read_jsonl, resolve_python_exe, utc_now
+from ..config import (
+    SUPERVISOR_ROOT, invalidate_ttl_cache, parse_iso, read_json, read_jsonl, resolve_python_exe, utc_now,
+    write_json_atomic,
+)
 from ..device_env import device_text
 
 DEFAULT_STALE_HOURS = 24.0
@@ -252,16 +255,6 @@ def inspect_board_freshness(
     }
 
 
-def _atomic_write_json(path: Path, obj: Any) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(f".{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
-    try:
-        tmp.write_text(json.dumps(obj, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-        os.replace(tmp, path)
-    finally:
-        tmp.unlink(missing_ok=True)
-
-
 def refresh_board_and_recalibrate(
     workspace: Path,
     *,
@@ -303,7 +296,7 @@ def refresh_board_and_recalibrate(
             if isinstance(prev_payload, dict):
                 prev_payload["attempt_at"] = now_iso
                 try:
-                    _atomic_write_json(bp, prev_payload)
+                    write_json_atomic(bp, prev_payload)
                 except Exception:
                     pass
 
@@ -474,9 +467,9 @@ def refresh_board_and_recalibrate(
             }
             if board_scope(workspace) != scope:
                 return {"ok": True, "skipped": True, "reason": "team_changed"}
-            _atomic_write_json(bp, payload)
+            write_json_atomic(bp, payload)
             if not scope:
-                _atomic_write_json(snap_path, snap)
+                write_json_atomic(snap_path, snap)
 
             calibrated_ok = False
             if recalibrate:

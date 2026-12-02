@@ -24,9 +24,10 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import quote, unquote, urlsplit
 
+from ..config import write_json_atomic
 from ..device_env import device_text
 from .auth_service import list_judge_accounts
-from .judge_score_fetch import atomic_write_json, fetch_json_with_cookie
+from .judge_score_fetch import fetch_json_with_cookie
 
 CACHE_TTL_SEC = 30.0           # serve-fresh window for status reads (30s)
 ATTEMPT_INTERVAL_SEC = 15.0    # minimum gap between background ranking refreshes
@@ -62,7 +63,7 @@ def set_captain(workspace: Path, account_id: str) -> None:
     if not target:
         raise ValueError("Workspace has no contest")
     account = _captain_account(account_id)
-    atomic_write_json(_cache_path(workspace).with_name("ranking-captain.json"), {
+    write_json_atomic(_cache_path(workspace).with_name("ranking-captain.json"), {
         "contest": list(target[:2]), "account_id": account_id, "user_id": account["user_id"],
     })
     refresh_async(workspace, force=True)

@@ -72,13 +72,13 @@ CI 运行 `python scripts/architecture_audit.py --check-directory-names`，检�
 
 | 数据 | 权威写入边界 | 读取与派生 |
 | --- | --- | --- |
-| 全局配置与比赛身份 | `ConfigRepository` 保存 `config.json`，比赛脚手架管理 `opsb.workspace.json` | `config.py` 与 `scheduler/parhelion_paths.py` 都参与路径解析；见[归一任务](backlog.md) |
+| 全局配置与比赛身份 | `ConfigRepository` 保存 `config.json`，比赛脚手架管理 `opsb.workspace.json` | `config.py` 解释判题重建开关，`parhelion_paths.py` 持有共享路径与原子发布逻辑。见[归一任务](backlog.md) |
 | 账号及令牌 | 鉴权服务管理会话和账号登记，`judge_credentials` 管 Keychain，CANNLab 按账号隔离配置 | Swift 与状态接口只消费脱敏字段；结束会话不等于删除账号 |
 | 套件和运行 | `suite` 管套件版本，`test_runs` 管请求、进度与终态，运行器写不可变的逐例报告 | 热流和测试等待是投影，进度和耗时不做验收事实替代 |
 | 设备占用 | 设备主机的 broker 持锁，写票据和运行进度 | `npu_probe` 与流式探针只读推断，本地界面按主机与任务标识合并 |
 | 候选与在途提交 | 队列服务在 `.submit-queue-io.lock` 下改写候选。`inflight_io` 管每账号在途文件，[quota_helpers](../../cli/opsb_core/services/quota_helpers.py) 统一账号归属、用量与冷却，[judge_sync](../../cli/opsb_core/services/judge_sync.py) 投影在途卡与状态优先级 | 冷路径复用本次读取的回执，热路径复用缓存并在后台补齐远端判题。预测和门禁消息可派生，账号在途所有权需要文件级互斥 |
 | 响应不明的回滚 | 上传前记录原账号、排队时间与源码指纹。[回执恢复](../../cli/opsb_core/services/restore_receipts.py) 核实后在派发锁和日志锁内落盘 | 守护进程独立于自动派发核对历史。回执带原始 Judge 提交时间，按提交 ID 进入当前结算链 |
-| 官方回执与榜单 | 判题结果为业务权威，上传轮询、对账和历史补全向 `<比赛>/results/submit-queue-outcome.jsonl` 追加 | `receipts` 去重及判分，榜单快照和同代估分都有观察时间及来源 |
+| 官方回执与榜单 | 判题结果为业务权威，上传轮询、对账和历史补全向 `<比赛>/results/submit-queue-outcome.jsonl` 追加，`judge_rules` 维护规则快照 | `receipts` 去重及判分，规则、成绩和榜单快照共用原子发布，榜单和同代估分均有观察时间及来源 |
 | 席位与消息 | `AgentBusStore` 写 `<状态>/agent_bus.db`，`AgentMeshManager` 拥有本进程执行器与租约。收件箱、定时器、Outbox 和审批记录也在总线库 | 用户浏览与各类收件箱有独立进度。休眠与排队保留席位。审批只接受首个决定，超时租约可回收 |
 | 实验账本 | `ledger/store.py` 按题及席位追加 JSONL | 摘要、压缩交接及回放折叠 supersedes，保留原记录 |
 | 知识与记忆 | `knowledge/evolution.py` 与 `knowledge/store.py` 持有知识写入及审计。自由笔记、红线和作战室在比赛或题目目录下的 `.parhelion`，缺题库时按模块规则回退本地状态目录 | 作战室由正式运行与官方回执派生。用户编辑的红线保留，红线和作战室作为固定缓存前缀 |
@@ -93,7 +93,7 @@ python3 scripts/architecture_audit.py
 python3 scripts/architecture_audit.py --dot > /tmp/parhelion-imports.dot
 ```
 
-脚本遍历生产 Python 源码的静态 import，包括函数内导入，并拒绝通过旧的 `cli.opsb_core` 路径加载同一包。动态载入、进程边界与 Swift 依赖以模块表和行为测试为准。当前静态图有 278 个模块、1,144 条边，八个循环组件规模为 13、10、3、2、2、2、2、2。pytest 检查计时诊断、用例规格和证据复核等模块的依赖方向，并从实际 `opsb bench pmu` 入口确认诊断进程无需加载门禁或估分器。
+脚本遍历生产 Python 源码的静态 import，包括函数内导入，并拒绝通过旧的 `cli.opsb_core` 路径加载同一包。动态载入、进程边界与 Swift 依赖以模块表和行为测试为准。当前静态图有 278 个模块、1,144 条边，七个循环组件规模为 13、10、2、2、2、2、2。pytest 检查判题重建与规则刷新、计时诊断、用例规格和证据复核等模块的依赖方向，并从实际 `opsb bench pmu` 入口检验轻量诊断。
 
 目标路径为 **入口 → 应用用例 → 领域规则**。外部调用、设备、持久化与显示均由当前入口组合。跨领域读写经领域所有者的有限接口。历史格式的兼容放在该格式的读取边界。状态投影应能从权威数据或实时源重建。拆分文件仅在它能封装完整职责和减少调用方需要知道的细节时进行。参考 [John Ousterhout 的设计讨论](https://web.stanford.edu/~ouster/cgi-bin/book.php)。
 

@@ -303,6 +303,13 @@ def read_json(path: Path, default: Any = None) -> Any:
         return default
 
 
+def write_json_atomic(path: Path, data: Any) -> None:
+    """Publish a control-plane snapshot with the historical JSON encoding."""
+    from scheduler.parhelion_paths import atomic_write_text
+
+    atomic_write_text(path, json.dumps(data, ensure_ascii=False, indent=2) + "\n")
+
+
 def read_jsonl(path: Path) -> list[dict[str, Any]]:
     if not path.is_file():
         return []
@@ -453,6 +460,18 @@ class ConfigRepository:
         if detected is not None:
             return detected
         return cwd
+
+
+def judge_reconstruct_latest_enabled(cfg: dict[str, Any] | None = None) -> bool:
+    """Whether the legacy best-only restriction is disabled for score reconstruction."""
+    try:
+        doc = cfg if cfg is not None else ConfigRepository.load()
+    except Exception:  # A broken local configuration keeps the default scoring behavior.
+        return True
+    block = doc.get("judge") if isinstance(doc, dict) else None
+    if not isinstance(block, dict) or "reconstruct_latest" not in block:
+        return True
+    return bool(block["reconstruct_latest"])
 
 
 def ensure_scheduler_path() -> str:

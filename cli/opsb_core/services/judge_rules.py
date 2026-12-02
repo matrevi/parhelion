@@ -19,13 +19,13 @@ from __future__ import annotations
 
 import json
 import math
-import os
 import re
 from pathlib import Path
 from typing import Any, Callable
 from urllib.parse import unquote, urlsplit
 
 from .. import config as _cfg
+from ..config import judge_reconstruct_latest_enabled as reconstruct_latest_enabled
 
 SNAPSHOT = ".judge-rule.json"
 SCHEMA = 1
@@ -145,13 +145,6 @@ def _content(snapshot: dict[str, Any]) -> dict[str, Any]:
     return {key: value for key, value in snapshot.items() if key != "fetched_at"}
 
 
-def _write(path: Path, snapshot: dict[str, Any]) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
-    tmp.write_text(json.dumps(snapshot, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    os.replace(tmp, path)
-
-
 def save(workspace: Path | str, title: str, rule: Any, *, fetched_at: str = "") -> dict[str, Any]:
     """Store one rule when its normalized content changed; never raises on a bad payload."""
     title = str(title or "").strip()
@@ -164,7 +157,7 @@ def save(workspace: Path | str, title: str, rule: Any, *, fetched_at: str = "") 
         current = load(workspace, title)
         if current is not None and _content(current) == _content(snapshot):
             return {"saved": False, "unchanged": True, "snapshot": current}
-        _write(path_for(workspace, title), snapshot)
+        _cfg.write_json_atomic(path_for(workspace, title), snapshot)
     except OSError as exc:
         return {"saved": False, "reason": f"{type(exc).__name__}: {exc}"}
     return {"saved": True, "snapshot": snapshot}
@@ -252,18 +245,6 @@ def iterations(workspace: Path | str, title: str) -> int | None:
     return count if count >= 1 else None
 
 
-def reconstruct_latest_enabled(cfg: dict[str, Any] | None = None) -> bool:
-    """``judge.reconstruct_latest`` (default true): replay scores under the ``latest`` board mode."""
-    try:
-        doc = cfg if cfg is not None else _cfg.ConfigRepository.load()
-    except Exception:  # noqa: BLE001 - a broken config must not change scoring behaviour
-        return True
-    block = doc.get("judge") if isinstance(doc, dict) else None
-    if not isinstance(block, dict) or "reconstruct_latest" not in block:
-        return True
-    return bool(block.get("reconstruct_latest"))
-
-
 def _problems(workspace: Path) -> list[dict[str, Any]]:
     from .workspace_meta import resolve_workspace_meta
 
@@ -316,14 +297,13 @@ def refresh_contest_source(workspace: Path, *, timeout: float = 10.0) -> dict[st
     """Refresh only the public text on explicit request, preserving the last snapshot on error."""
     from ..device_env import device_text
     from .contest_scrape_service import ContestScrapeError, fetch_scoring_rules
-    from .judge_score_fetch import atomic_write_json
 
     url, ref = _contest_identity(workspace)
     if not url or urlsplit(url)[:2] != urlsplit(device_text("judge_base"))[:2]:
         return {"saved": False, "reason": "no contest page on the configured Judge"}
     try:
         snapshot = fetch_scoring_rules(url, ref, timeout)
-        atomic_write_json(workspace / "results" / "scoring-evidence" / "contest-rules.json", snapshot)
+        _cfg.write_json_atomic(workspace / "results" / "scoring-evidence" / "contest-rules.json", snapshot)
     except (ContestScrapeError, OSError, ValueError) as exc:
         return {"saved": False, "reason": type(exc).__name__}
     return {"saved": True, "contest_url": url, "has_content": bool(snapshot["scoring_rules_content"].strip())}
