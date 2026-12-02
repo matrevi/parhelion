@@ -224,6 +224,8 @@ def reconstruct_timing_score(detail: dict, rule: dict, ranking: dict) -> dict | 
     if roster_ids != best.keys():
         return None
 
+    receipts = receipts_module()
+
     def replay(rows):
         if not isinstance(rows, list) or len(rows) != len(best):
             return None
@@ -240,8 +242,7 @@ def reconstruct_timing_score(detail: dict, rule: dict, ranking: dict) -> dict | 
             elif not positive(row["time"]) or row["time"] < best[key]:
                 return None
             times[key] = row["time"]
-        points = [100 / (1 + math.log(times[k] / base) / math.log(1.5)) for k, base in best.items() if base is not None]
-        return round(math.fsum(points) / len(best), 2) if points else None
+        return receipts.judge_score(times, best)
 
     score = replay(detail.get("result"))
     if score is None:
@@ -259,7 +260,7 @@ def reconstruct_timing_score(detail: dict, rule: dict, ranking: dict) -> dict | 
         checked += 1
     if not checked:
         return None
-    return {"score": score, "formula": "judge_log1p5_mean", "case_count": len(best),
+    return {"score": score, "formula": receipts.FORMULA, "case_count": len(best),
             "reference_rows": checked, "tbest_by_case": best,
             "time_by_case": {row["testcase_id"]: row["time"] for row in detail["result"]}}
 
@@ -404,28 +405,6 @@ def scan_ranking_for_sid_and_team(
         if sid_sc is not None and sid_sc > best_team_score:
             best_team_row = sid_row
     return sid_row, best_team_row
-
-
-def fetch_ranking_row_with_retry(
-    fetch_page: Callable[[int], Any],
-    sid: str,
-    *,
-    status: str = "Pass",
-    retry_delays: tuple[float, ...] = DEFAULT_RANKING_RETRY_DELAYS,
-    max_pages: int = 7,
-    sleep_fn: Callable[[float], None] = time.sleep,
-) -> dict[str, Any] | None:
-    """Strict `sid` ranking scan with short backoff retry on `Pass` async ranking lag."""
-    row = scan_ranking_pages(fetch_page, sid, max_pages=max_pages)
-    if row is not None or status != "Pass":
-        return row
-    for delay in retry_delays:
-        if delay > 0:
-            sleep_fn(delay)
-        row = scan_ranking_pages(fetch_page, sid, max_pages=max_pages)
-        if row is not None:
-            return row
-    return None
 
 
 def fetch_ranking_sid_and_team_with_retry(

@@ -121,6 +121,20 @@ external systems the submission pipeline expects:
 
 Add `--no-repos` to either command to skip both steps (offline or CI scaffolding).
 
+## Python tests
+
+From the repository root, run the suites with `python -m pytest -q cli/tests scheduler/tests runtime/tests`.
+For changes to judge receipts, scoring, or dispatch, use the focused suite first:
+
+```bash
+python -m pytest -q scheduler/tests/test_receipts.py cli/tests/test_sync_reconciler.py \
+  cli/tests/test_dispatch_lifecycle.py cli/tests/test_mcp_server.py::test_sprint_replay_and_candidate_feedback
+```
+
+For a faster full run, install the optional `pytest-xdist` plugin in your development environment
+and run `python -m pytest -n 4 --dist loadfile -q cli/tests scheduler/tests runtime/tests`.
+Add `--durations=15` to either full run to see which tests take the most time.
+
 ## Build, Install & Release DMG
 
 ```bash

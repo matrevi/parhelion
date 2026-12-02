@@ -26,6 +26,7 @@ from __future__ import annotations
 import json
 import math
 import pathlib
+from collections.abc import Callable
 from typing import Any
 
 SCHEMA = 1
@@ -35,7 +36,6 @@ JUDGED = frozenset({
     "Pass", "Accepted", "Fail", "Wrong Answer", "Compile Error", "Runtime Error",
     "Time Limit Exceeded", "Memory Limit Exceeded", "System Error",
 })
-NOT_JUDGED = frozenset({"rejected", "skipped", "duplicate", "sync_error"})
 
 
 def _num(value: Any) -> float | None:
@@ -181,31 +181,35 @@ def rank(row: dict[str, Any]) -> tuple[int, int, int, int, int]:
     return (verdict, int(effective_source(row) != "judge-reconcile"), *score_rank(row))
 
 
-def placed(rows: list[dict[str, Any]], best_idx: dict[str, int]) -> list[dict[str, Any]]:
-    """Place each submission's chosen row in its first journal slot to preserve replay order."""
-    first: dict[str, int] = {}
-    for idx, row in enumerate(rows):
-        first.setdefault(str(row.get("submission_id") or "").strip(), idx)
-    at = {first[sid]: idx for sid, idx in best_idx.items()}
-    out = []
-    for idx, row in enumerate(rows):
-        if not str(row.get("submission_id") or "").strip():
-            out.append(row)
-        elif idx in at:
-            out.append(rows[at[idx]])
-    return out
+def canonical(
+    rows: list[dict[str, Any]],
+    *,
+    preference: Callable[[dict[str, Any]], tuple[int, ...]] = rank,
+    keep_first_slot: bool = True,
+) -> list[dict[str, Any]]:
+    """Select one row per submission, keeping later ties and rows without an ID.
 
-
-def canonical(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """One row per ``submission_id`` (best by ``rank``, later rows win ties); others unchanged."""
-    best: dict[str, tuple[tuple[int, ...], int]] = {}
-    for idx, row in enumerate(rows):
+    Replay uses each submission's first journal slot. Reconciliation can keep
+    the winning row's slot for ordinary entries while still moving backfills
+    to the original position.
+    """
+    slots: list[dict[str, Any] | None] = [None] * len(rows)
+    winners: dict[str, tuple[int, int]] = {}
+    for index, row in enumerate(rows):
         sid = str(row.get("submission_id") or "").strip()
-        if sid:
-            key = rank(row)
-            if sid not in best or key >= best[sid][0]:
-                best[sid] = (key, idx)
-    return placed(rows, {sid: idx for sid, (_, idx) in best.items()})
+        if not sid:
+            slots[index] = row
+        elif sid not in winners:
+            winners[sid] = (index, index)
+        else:
+            first, winner = winners[sid]
+            if preference(row) >= preference(rows[winner]):
+                winners[sid] = (first, index)
+    for first, winner in winners.values():
+        row = rows[winner]
+        slot = first if keep_first_slot or row.get("source") == BACKFILL_SOURCE else winner
+        slots[slot] = row
+    return [row for row in slots if row is not None]
 
 
 _ROWS: dict[str, tuple[tuple[int, int], list[dict[str, Any]]]] = {}

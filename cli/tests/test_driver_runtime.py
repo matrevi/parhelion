@@ -281,9 +281,10 @@ def test_gui_deep_links_url_compaction_and_dry_run_launch(isolated_env: Path, tm
     # Compaction fallback above 6000 chars
     brief_p = ws / ".parhelion" / "brief.md"
     huge = "x" * 7000
-    compacted = compact_prompt_for_url(huge, brief_p, base_url_len=120, max_url_len=6000)
+    base_url_len, max_url_len = 120, 6000
+    compacted = compact_prompt_for_url(huge, brief_p, base_url_len=base_url_len, max_url_len=max_url_len)
     assert str(brief_p) in compacted
-    assert len(compacted) < 200
+    assert base_url_len + len("&prompt=") + len(urllib.parse.quote(compacted, safe="")) <= max_url_len
 
     # Dry-run GUI launch for Codex & Antigravity skips `open` and `pbcopy`, stages `.parhelion/brief.md`, saves SessionRecord
     with mock.patch("opsb_core.drivers.base.subprocess.run") as mock_sub:

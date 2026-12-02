@@ -6,6 +6,7 @@ import io
 import json
 import subprocess
 import sys
+from threading import Event
 from pathlib import Path
 from unittest import mock
 
@@ -550,30 +551,41 @@ def _out_of_order_requests() -> str:
                                "params": {"name": "parhelion_status", "arguments": {}}}) + "\n" for i in (1, 2))
 
 
-def _slow_first(msg):
-    import time
-    if msg["id"] == 1:
-        time.sleep(1.0)
-    return {"jsonrpc": "2.0", "id": msg["id"], "result": {"pad": "x" * 20000, "id": msg["id"]}}
-
-
 @pytest.mark.parametrize("worker", [False, True])
 def test_mcp_stdio_dispatches_concurrently(isolated_mcp_env: Path, tmp_path: Path, monkeypatch, worker) -> None:
-    import time
     from opsb_core.mcp import server as mcp_server
+
+    first_started = Event()
+    second_written = Event()
+
+    class ReplyStream(io.StringIO):
+        def write(self, line: str) -> int:
+            written = super().write(line)
+            if json.loads(line)["id"] == 2:
+                second_written.set()
+            return written
+
+    def reply(msg):
+        if msg["id"] == 1:
+            first_started.set()
+            assert second_written.wait(5), "second reply blocked by the first request"
+        else:
+            assert first_started.wait(5), "first request never started"
+        return {"jsonrpc": "2.0", "id": msg["id"], "result": {"pad": "x" * 20000, "id": msg["id"]}}
 
     seen: list[str] = []
     if worker:
-        monkeypatch.setattr(mcp_server, "forward_worker_request",
-                            lambda ws, aid, msg: (seen.append(aid), _slow_first(msg))[1])
+        def forward(ws, aid, msg):
+            seen.append(aid)
+            return reply(msg)
+
+        monkeypatch.setattr(mcp_server, "forward_worker_request", forward)
     else:
-        monkeypatch.setattr(mcp_server, "handle_mcp_payload", lambda msg, **kw: _slow_first(msg))
-    stdout = io.StringIO()
-    started = time.monotonic()
-    rc = serve_stdio(tmp_path, role="worker" if worker else "orchestrator", agent_id="w-1" if worker else None,
-                     stdin=io.StringIO(_out_of_order_requests()), stdout=stdout, stderr=io.StringIO())
-    assert rc == 0 and time.monotonic() - started < 1.8
-    replies = [json.loads(ln) for ln in stdout.getvalue().splitlines()]
+        monkeypatch.setattr(mcp_server, "handle_mcp_payload", lambda msg, **kw: reply(msg))
+    stdout = ReplyStream()
+    assert serve_stdio(tmp_path, role="worker" if worker else "orchestrator", agent_id="w-1" if worker else None,
+                       stdin=io.StringIO(_out_of_order_requests()), stdout=stdout, stderr=io.StringIO()) == 0
+    replies = [json.loads(line) for line in stdout.getvalue().splitlines()]
     assert [r["id"] for r in replies] == [2, 1]
     assert all(r["result"]["pad"] == "x" * 20000 for r in replies)
     if worker:

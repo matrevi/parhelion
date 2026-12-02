@@ -230,6 +230,10 @@ def _parse_iso(ts: str | None) -> datetime.datetime | None:
 
 def resolve_sha(workspace: pathlib.Path, title: str, sha_prefix: str | None) -> str:
     """Normalize a short or symbolic SHA to its canonical 40-char commit hash."""
+    cand = sha_prefix.strip().lower() if sha_prefix else ""
+    if re.fullmatch(r"[0-9a-f]{40}", cand):
+        return cand
+
     repo = workspace / next((r["path"] for r in load_problem_manifest(workspace) if r["title"]==title),
                             f"{_dev('work_prefix')}/{title}")
     if not sha_prefix:
@@ -242,10 +246,6 @@ def resolve_sha(workspace: pathlib.Path, title: str, sha_prefix: str | None) -> 
             if res.returncode == 0 and res.stdout.strip():
                 return res.stdout.strip().lower()
         return ""
-
-    cand = sha_prefix.strip().lower()
-    if re.fullmatch(r"[0-9a-f]{40}", cand):
-        return cand
 
     # 1. Check results/<Title>/<40-hex> directories first (fast, zero subprocess)
     res_dir = workspace / "results" / title
@@ -260,18 +260,10 @@ def resolve_sha(workspace: pathlib.Path, title: str, sha_prefix: str | None) -> 
 
     # 2. Check outcome / queue JSONL records
     for fname in ("submit-queue-outcome.jsonl", "submit-queue.jsonl"):
-        fpath = workspace / "results" / fname
-        if fpath.is_file():
-            for line in fpath.read_text(errors="replace").splitlines():
-                if not line.strip():
-                    continue
-                try:
-                    rec = json.loads(line)
-                except ValueError:
-                    continue
-                rsha = str(rec.get("sha", "")).lower()
-                if rec.get("title") == title and len(rsha) == 40 and rsha.startswith(cand):
-                    return rsha
+        for rec in receipts.read_rows(workspace / "results" / fname):
+            rsha = str(rec.get("sha", "")).lower()
+            if rec.get("title") == title and len(rsha) == 40 and rsha.startswith(cand):
+                return rsha
 
     # 3. Fallback to git rev-parse in problem repo
     if (repo / ".git").exists():
@@ -861,36 +853,19 @@ class ScoreEstimator:
         return front
 
     def _load_outcomes(self) -> list[dict[str, Any]]:
-        path = self.workspace / "results" / "submit-queue-outcome.jsonl"
-        if not path.is_file():
-            return []
-        records: list[dict[str, Any]] = []
-        for line in path.read_text(errors="replace").splitlines():
-            if not line.strip():
-                continue
-            try:
-                rec = json.loads(line)
-                rec["canonical_sha"] = resolve_sha(self.workspace, rec.get("title", ""), rec["sha"]) if rec.get("sha") else ""
-                records.append(rec)
-            except ValueError:
-                continue
-        best_idx: dict[str, int] = {}
-        best_rank: dict[str, tuple[int, ...]] = {}
-        for idx, rec in enumerate(records):
-            sid = str(rec.get("submission_id") or "").strip()
-            if not sid:
-                continue
-            st = str(rec.get("status") or "")
-            is_sync_err = st == "sync_error" or (st == "rejected" and ("poll error:" in str(rec.get("detail") or "").lower() or bool(sid)))
-            # A receipt with a known official score (ranking `score`, replayed `timing_score` or a
-            # normalized `official_score`) outranks one without; a normalized row wins ties.
-            rank = (0 if is_sync_err else 1, int(receipts.effective_source(rec) != "judge-reconcile"),
-                    *receipts.score_rank(rec))
-            prev = best_rank.get(sid)
-            if prev is None or rank >= prev:
-                best_rank[sid] = rank
-                best_idx[sid] = idx
-        return receipts.placed(records, best_idx)
+        def preference(row: dict[str, Any]) -> tuple[int, ...]:
+            # Estimation prefers a non-sync row even when a terminal verdict has yet to arrive.
+            return (
+                int(row.get("status") not in ("sync_error", "rejected")),
+                int(receipts.effective_source(row) != "judge-reconcile"),
+                *receipts.score_rank(row),
+            )
+
+        records = receipts.canonical(receipts.read_rows(receipts.ledger_path(self.workspace)), preference=preference)
+        for row in records:
+            sha = row.get("sha")
+            row["canonical_sha"] = resolve_sha(self.workspace, row.get("title", ""), sha) if sha else ""
+        return records
 
     def _load_snapshot(self) -> dict[str, dict[str, Any]]:
         from cli.opsb_core.services.board_refresh_service import current_board

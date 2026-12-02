@@ -29,9 +29,10 @@ from .judge_score_fetch import (
     fetch_json_with_cookie,
     fetch_ranking_sid_and_team_with_retry,
     ingest_failed_receipt,
+    normalize_receipt,
+    receipts_module,
     reconstruct_timing_score,
     resolve_problem_id,
-    normalize_receipt,
     resolve_score_and_times,
     update_score_snapshot,
 )
@@ -53,11 +54,7 @@ def is_sync_error_outcome(row: dict[str, Any]) -> bool:
     sid = str(row.get("submission_id") or "").strip()
     if not sid:
         return False
-    st = str(row.get("status") or "").strip()
-    if st == "sync_error":
-        return True
-    detail = str(row.get("detail") or "").lower()
-    return st == "rejected" and ("poll error:" in detail or bool(sid))
+    return str(row.get("status") or "").strip() in ("sync_error", "rejected")
 
 
 def _bound_submission_id(bound: Any) -> str:
@@ -76,38 +73,23 @@ def needs_score_backfill(row: dict[str, Any]) -> bool:
 
 def collapse_reconciled_outcomes(outcome_rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Collapse superseded `sync_error` / `score=None` rows when a later row exists for the same `submission_id`."""
-    best_idx_by_sid: dict[str, int] = {}
-    best_rank_by_sid: dict[str, tuple[int, ...]] = {}
-    for idx, row in enumerate(outcome_rows):
-        sid = str(row.get("submission_id") or "").strip()
-        if not sid:
-            continue
-        st = str(row.get("status") or "").strip()
-        has_verdict = 1 if (st in TERMINAL_JUDGE_STATUSES and not is_sync_error_outcome(row)) else 0
-        # A replayed `timing_score` or a normalized `official_score` is a known score as well, and
-        # a normalized row (scheduler.receipts) outranks the row it was built from.
-        known = row.get("score") is not None or row.get("official_score") is not None or bool(
-            isinstance(row.get("timing_score"), dict) and row["timing_score"].get("score") is not None)
-        has_score = 2 if known else int(bool(row.get("timing_score") or row.get("best_score_bound")))
-        source = row.get("backfilled_from_source") if row.get("source") == "receipt-backfill" else row.get("source")
-        rank = (has_verdict, int(source != "judge-reconcile"), has_score,
-                int(bool(row.get("time_by_case") or row.get("case_results") or row.get("timing_score"))),
-                int(row.get("receipt_schema") == 1))
-        prev = best_rank_by_sid.get(sid)
-        if prev is None or rank >= prev:
-            best_rank_by_sid[sid] = rank
-            best_idx_by_sid[sid] = idx
-    # A backfill row (scheduler.receipts) takes the journal position of the row it rebuilt.
-    first_idx_by_sid: dict[str, int] = {}
-    for idx, row in enumerate(outcome_rows):
-        first_idx_by_sid.setdefault(str(row.get("submission_id") or "").strip(), idx)
-    slot = {(first_idx_by_sid[sid] if outcome_rows[idx].get("source") == "receipt-backfill" else idx): idx
-            for sid, idx in best_idx_by_sid.items()}
-    return [
-        row if not str(row.get("submission_id") or "").strip() else outcome_rows[slot[idx]]
-        for idx, row in enumerate(outcome_rows)
-        if not str(row.get("submission_id") or "").strip() or idx in slot
-    ]
+    receipts = receipts_module()
+
+    def preference(row: dict[str, Any]) -> tuple[int, ...]:
+        # Reconciliation recognizes partial timing evidence while deciding whether to poll again.
+        status = str(row.get("status") or "").strip()
+        timing = row.get("timing_score")
+        known = (row.get("score") is not None or row.get("official_score") is not None
+                 or isinstance(timing, dict) and timing.get("score") is not None)
+        return (
+            int(status in TERMINAL_JUDGE_STATUSES),
+            int(receipts.effective_source(row) != "judge-reconcile"),
+            2 if known else int(bool(timing or row.get("best_score_bound"))),
+            int(bool(row.get("time_by_case") or row.get("case_results") or timing)),
+            int(receipts.is_normalized(row)),
+        )
+
+    return receipts.canonical(outcome_rows, preference=preference, keep_first_slot=False)
 
 
 def has_pending_sync_error_for_commit(
@@ -133,18 +115,13 @@ def find_unreconciled_sync_errors(
     """Find unreconciled `sync_error` (or scoreless `Pass`) records carrying a `submission_id`."""
     now = utc_now()
     out: list[dict[str, Any]] = []
-    seen_sids: set[str] = set()
     for row in reversed(collapse_reconciled_outcomes(outcome_rows)):
-        sid = str(row.get("submission_id") or "").strip()
-        if not sid or sid in seen_sids:
-            continue
         if not (is_sync_error_outcome(row) or needs_score_backfill(row)):
             continue
         if max_age_hours > 0:
             dt = parse_iso(row.get("submitted_at") or row.get("finished_at") or row.get("queued_at"))
             if dt and (now - dt).total_seconds() > max_age_hours * 3600.0:
                 continue
-        seen_sids.add(sid)
         out.append(row)
     return out
 

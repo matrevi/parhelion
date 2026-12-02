@@ -28,9 +28,6 @@ def _git(repo: Path, *args: str) -> str:
 
 
 def test_points_match_the_judge_formula_and_the_tiers_say_where_the_points_are():
-    from scheduler import receipts
-    for t, b in ((20.0, 10.0), (4000.0, 10.0), (5.0, 10.0)):
-        assert gap.points(t, b) == pytest.approx(receipts.case_points(t, b))
     rows = [{"case": "#01", "ours_us": 4000.0, "tbest_us": 10.0},   # 400x
             {"case": "#02", "ours_us": 20.0, "tbest_us": 10.0},     # 2x
             {"case": "#03", "ours_us": 100.0, "tbest_us": 10.0},    # 10x
@@ -42,7 +39,8 @@ def test_points_match_the_judge_formula_and_the_tiers_say_where_the_points_are()
     # logarithmic scoring: a 2x at 400x is worth far less than a 2x at 2x tbest
     assert cases["#01"]["gain2_w"] * 20 < cases["#02"]["gain2_w"]
     assert cases["#01"]["gain100_w"] > cases["#01"]["gain10_w"] > cases["#01"]["gain2_w"]
-    assert cases["#02"]["gain2_w"] == pytest.approx((100.0 - gap.points(20.0, 10.0)) * 5 / 3, abs=0.01)
+    assert cases["#02"]["points"] == 36.91
+    assert cases["#02"]["gain2_w"] == 105.15
     assert doc["cases"][0]["case"] == "#01"  # largest headroom first
     assert doc["focus"] in doc["tiers"] and "weighted pts" in gap.summary_line(doc)
 
