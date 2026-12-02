@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Any
 
 from ..services.workspace_meta import resolve_problem_repo
-from .antigravity_driver import AntigravityDriver
+from . import availability
 from .base import (
     ORCHESTRATOR_PROBLEM,
     BaseDriver,
@@ -23,21 +23,9 @@ from .brief import (
     orchestrator_handoff,
     prepare_session_worktree,
 )
-from .claude_driver import ClaudeDriver
-from .codex_driver import CodexDriver
-from .dsh_driver import DeepSeekDriver
-from .pi_driver import PiDriver
+from .catalog import DRIVER_CLASSES, VALID_DRIVERS
 from .session_store import list_sessions, update_session
 
-DRIVER_CLASSES: dict[str, type[BaseDriver]] = {
-    "antigravity": AntigravityDriver,
-    "codex": CodexDriver,
-    "claude": ClaudeDriver,
-    "pi": PiDriver,
-    "deepseek": DeepSeekDriver,
-}
-
-VALID_DRIVERS: tuple[str, ...] = tuple(DRIVER_CLASSES.keys())
 DEFAULT_ACTIVE_DRIVER = "antigravity"
 WORKER_MODELS = {"deepseek": "DeepSeek V4.1 Flash", "codex": "gpt-6.2-astra", "antigravity": "gemini-4-neon-high"}
 ROLE_MODEL_ALIASES: dict[str, str] = {
@@ -234,9 +222,8 @@ def select_active_driver(kind: str) -> dict[str, Any]:
 
 
 def doctor_drivers(kind: str | None = None) -> dict[str, Any]:
-    from .availability import available, same_harness_allowed
     active = get_active_driver_kind()
-    ticked = available()
+    ticked = availability.available()
     targets = [kind.strip().lower()] if kind else list(VALID_DRIVERS)
     diagnostics: list[dict[str, Any]] = []
     for k in targets:
@@ -250,7 +237,7 @@ def doctor_drivers(kind: str | None = None) -> dict[str, Any]:
         "active_driver": active,
         "diagnostics": diagnostics,
         "available_drivers": ticked,
-        "allow_same_harness_workers": same_harness_allowed(),
+        "allow_same_harness_workers": availability.same_harness_allowed(),
     }
 
 

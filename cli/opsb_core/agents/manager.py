@@ -200,7 +200,7 @@ def _git_diff_stat(path: Path) -> str:
         return ""
 
 
-CLAUDE_DRIVER = "claude"
+CLAUDE_DRIVER = availability.CLAUDE
 
 
 def claude_workers_allowed(cfg: dict[str, Any] | None = None) -> bool:
@@ -1626,8 +1626,8 @@ class AgentMeshManager:
                 "manage homogeneous subagents natively, or use Parhelion MCP for OTHER Harnesses "
                 "(or a distinct cheap model for scout/bench_calibrator/knowledge)."
             )
-        if drv_kind != CLAUDE_DRIVER and availability.refusal(drv_kind):
-            raise ValueError(availability.refusal(drv_kind))  # 4.4 P34: only the user-ticked Harnesses
+        if drv_kind != CLAUDE_DRIVER and (unavailable_reason := availability.refusal(drv_kind)):
+            raise ValueError(unavailable_reason)
         if drv_kind == CLAUDE_DRIVER and not claude_workers_allowed():
             raise ValueError(
                 "Claude workers are disabled by policy: prefer the orchestrator's own native "

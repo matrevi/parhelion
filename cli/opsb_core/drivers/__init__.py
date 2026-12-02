@@ -5,6 +5,7 @@ from .antigravity_acp import AcpSessionClient, build_acp_mcp_servers
 from .antigravity_driver import AntigravityDriver
 from .base import BaseDriver, DriverDiagnostic
 from .brief import compose_session_brief, prepare_session_worktree
+from .catalog import DRIVER_CLASSES, VALID_DRIVERS
 from .claude_driver import ClaudeDriver, ClaudeStreamJsonClient, coerce_claude_uuid
 from .codex_appserver import CodexAppServerClient
 from .codex_driver import CodexDriver, render_codex_config_toml
@@ -17,22 +18,21 @@ from .macos_gui import (
     stage_brief_and_clipboard,
 )
 from .pi_driver import PiDriver, PiRpcClient
-from .registry import (
-    DEFAULT_ACTIVE_DRIVER,
-    DRIVER_CLASSES,
-    VALID_DRIVERS,
-    doctor_drivers,
-    get_active_driver_kind,
-    get_driver,
-    launch_driver_session,
-    launch_problem_session,
-    list_all_sessions,
-    list_drivers,
-    select_active_driver,
-    sync_driver_workspace,
-)
 from .session_store import (
     SessionRecord, get_session, list_sessions, load_sessions, save_session, sessions_file_path, update_session,
+)
+
+_REGISTRY_EXPORTS = (
+    "DEFAULT_ACTIVE_DRIVER",
+    "doctor_drivers",
+    "get_active_driver_kind",
+    "get_driver",
+    "launch_driver_session",
+    "launch_problem_session",
+    "list_all_sessions",
+    "list_drivers",
+    "select_active_driver",
+    "sync_driver_workspace",
 )
 
 __all__ = [
@@ -43,7 +43,6 @@ __all__ = [
     "ClaudeStreamJsonClient",
     "CodexAppServerClient",
     "CodexDriver",
-    "DEFAULT_ACTIVE_DRIVER",
     "DRIVER_CLASSES",
     "DeepSeekDriver",
     "DriverDiagnostic",
@@ -55,25 +54,31 @@ __all__ = [
     "coerce_claude_uuid",
     "compact_prompt_for_url",
     "compose_session_brief",
-    "doctor_drivers",
-    "get_active_driver_kind",
-    "get_driver",
     "get_session",
     "inspect_macos_app_bundle",
     "is_flock_held",
-    "launch_driver_session",
-    "launch_problem_session",
-    "list_all_sessions",
-    "list_drivers",
     "list_sessions",
     "load_sessions",
     "open_sqlite_readonly_wal",
     "prepare_session_worktree",
     "render_codex_config_toml",
     "save_session",
-    "select_active_driver",
     "sessions_file_path",
     "stage_brief_and_clipboard",
-    "sync_driver_workspace",
     "update_session",
+    *_REGISTRY_EXPORTS,
 ]
+
+
+def __getattr__(name: str):
+    if name not in _REGISTRY_EXPORTS:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    from . import registry
+
+    value = getattr(registry, name)
+    globals()[name] = value
+    return value
+
+
+def __dir__() -> list[str]:
+    return sorted({*globals(), *__all__})

@@ -39,8 +39,7 @@ def _ready(manager, driver: str) -> bool:
     diagnostics = manager._cached_doctor()["diagnostics"]
     ready = any(d.get("kind") == driver and d.get("installed") and d.get("binary_path")
                 and d.get("auth_ok") for d in diagnostics)
-    from .manager import claude_workers_allowed
-    return ready and (driver != "claude" or claude_workers_allowed())
+    return ready and (driver != availability.CLAUDE or availability.is_available(driver))
 
 
 def _select(problems: list[dict[str, Any]], specs: list[dict[str, Any]], mode: str,
@@ -339,8 +338,8 @@ def start_sprint(manager, workspace: Path, *, driver: str = "", preview: bool = 
     # 4.4 P34 / 5.1: seats use only the Harnesses the user ticked; without an explicit driver,
     # consult agents.role_models[role] first, then the orchestrator's own driver when ticked.
     explicit_driver = str(driver or "").strip().lower()
-    if explicit_driver and availability.refusal(explicit_driver):
-        raise ValueError(availability.refusal(explicit_driver))
+    if explicit_driver and (unavailable_reason := availability.refusal(explicit_driver)):
+        raise ValueError(unavailable_reason)
     avail_list = availability.available()
     avail_set = set(avail_list)
     if explicit_driver:
