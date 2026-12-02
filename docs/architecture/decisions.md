@@ -44,6 +44,16 @@
 
 沿用每笔业务提交的定向验证，把索引写入合并到阶段收口或交付前。完整重读的语义变更提醒阈值由 30 个受管对象调到 60 个。提醒阈值与索引写入时机分别管理，工具要求的对齐及恢复仍按实际状态执行。
 
+## 接受 · 知识库播种与工作区投影的依赖单向
+
+查询可在缺少索引时播种，工作区投影可读取查询归一后的条目。将生成只读技能文件的实现交给投影模块，沿用知识库包与服务门面的公开名称。pytest 检查播种到查询及投影均无可达路径。
+
 ## 待论证 · 根路径和导入身份
 
 `opsb_core` 与 `cli.opsb_core` 在单进程中经隔离进程实测会从同一文件创建不同模块对象和配置仓库类，进程内缓存可能因此分裂。待逐一验证源码启动、Swift bundle、直接 scheduler 入口、远端独立脚本和现有 Python 导入调用方，再确定标准名称及迁移顺序。在现有运行边界稳定前不采用全局 `sys.modules` 别名。
+
+## 待论证 · 控制端传输与工作流框架
+
+当前本机 HTTP、SSE 和 MCP JSON-RPC 在标准库上自行组装。优先评估 Starlette 的路由、流响应与官方 MCP Python SDK 的传输能力。独立原型需回放 Swift 的 ETag、SSE 重连、worker 工具权限、响应上限、stdio 长等待及无额外常驻服务的打包启动。算净复杂度时包含部署和兼容适配，以及能实际删除的通用协议代码。[Starlette](https://starlette.dev/responses/)、[MCP Python SDK](https://py.sdk.modelcontextprotocol.io/run/asgi/)
+
+Temporal 与 Celery 分别提供耐久工作流和通用任务队列。评估点是判题提交崩溃恢复、次数幂等、人工介入和带来的部署成本。NPU 主机的独占锁、整题连续执行与单例 TLE 重排仍由设备端负责。OPA 可表达角色或静态权限；提交门禁优先统一同代估分、回执历史、试探回滚和派发配额的输入与判决。[Temporal](https://docs.temporal.io/durable-execution)、[Celery](https://docs.celeryq.dev/en/stable/getting-started/introduction.html)、[Open Policy Agent](https://www.openpolicyagent.org/docs)

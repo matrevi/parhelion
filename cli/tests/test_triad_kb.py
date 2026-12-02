@@ -48,6 +48,13 @@ def _run_kb_cli(argv: list[str]) -> tuple[int, str, str]:
 
 
 class TriadKBTests(unittest.TestCase):
+    def test_template_seeding_is_independent_of_query_and_projection(self) -> None:
+        from scripts.architecture_audit import import_edges, reachable
+
+        dependencies = reachable(import_edges(), "opsb_core.knowledge.seeding")
+        self.assertNotIn("opsb_core.knowledge.query", dependencies)
+        self.assertNotIn("opsb_core.knowledge.projection", dependencies)
+
     def test_seed_keeps_index_published_while_waiting_for_lock(self) -> None:
         from opsb_core.knowledge import seeding, store
 
