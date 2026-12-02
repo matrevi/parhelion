@@ -53,10 +53,10 @@ STUCK = {
 def test_every_card_is_one_experiment_within_800_bytes(cls):
     lead = {"ref": f"{AGENT}/L-0007", "claim": "the scalar re-interleave is a third of case 04 " * 4}
     text, meta = cards.build(cls, "FFT3DBatchComplex", STUCK[cls], _triage(), lead=lead,
-                             kb=["prior-art.md#2 (Radial, online_receipt)"])
+                             kb=["kb_query (Radial, online_receipt)"])
     assert len(text.encode("utf-8")) <= 800
     assert text.startswith(f"[guide G-? · {cls} · FFT3DBatchComplex]")
-    assert "Sources:" in text and ".parhelion/dossier/index.md" in text
+    assert "Sources:" in text and ".parhelion/WAR_ROOM.md" in text
     assert "Change one thing" not in text and "Cite G-" not in text
 
 
@@ -69,7 +69,7 @@ def test_scale_card_names_the_points_and_a_probe_and_wa_card_spots_a_silent_case
     plateau, _ = cards.build("plateau", "Op", STUCK["plateau"], _triage(),
                              lead={"ref": "w/L-0003", "claim": "fuse the passes with FreeFormApiCall<X>"})
     # the agent's own lead is cited by ref; its free-form text (which may name any API) is never quoted
-    assert "Untested lead of yours: w/L-0003 (findings.md)." in plateau and "FreeFormApiCall" not in plateau
+    assert "Untested lead of yours: w/L-0003 (ledger)." in plateau and "FreeFormApiCall" not in plateau
     build, _ = cards.build("build_loop", "Op", {"signal": "2 builds in a row failed with the same compiler error",
                                                 "evidence": {"same_error": True, "signature": "abc123",
                                                              "error": "kernel.asc:#:#: error: no member SomeApi"}},
@@ -106,7 +106,7 @@ def test_test_wait_reply_carries_the_card_once_and_only_for_its_worker(ws, monke
     mine = handlers_bench.tool_test_wait(
         {"request_id": rid, "_worker_request": True, "_caller_agent_id": AGENT}, ws)
     assert mine["guide"]["id"] == "G-1" and "run case 05" in mine["guide"]["text"]
-    assert mine["guide"]["dossier"] == ".parhelion/dossier/index.md"
+    assert mine["guide"]["war_room"] == ".parhelion/WAR_ROOM.md"
     again = handlers_bench.tool_test_wait(
         {"request_id": rid, "_worker_request": True, "_caller_agent_id": AGENT}, ws)
     assert "guide" not in again
@@ -141,7 +141,6 @@ def test_tick_issues_on_a_new_class_and_delivers_through_the_inbox_when_idle(ws,
     mgr = _Mgr(ws)
     mgr.store.create_agent({"agent_id": AGENT, "driver": "deepseek", "problem": "Op", "worktree": str(ws)})
     monkeypatch.setattr(monitor, "settings", lambda: dict(S))
-    monkeypatch.setattr(monitor, "kb_entries", lambda: [])
     _wa_rows(ws)
     mgr.store.update_agent(AGENT, status="working")
     monitor.tick(mgr, ws, force=True)
@@ -162,7 +161,6 @@ def test_outcomes_adopted_declined_and_the_next_local_best(ws, monkeypatch):
     mgr.store.create_agent({"agent_id": AGENT, "driver": "deepseek", "problem": "Op", "worktree": str(ws)})
     mgr.store.update_agent(AGENT, status="idle")
     monkeypatch.setattr(monitor, "settings", lambda: dict(S))
-    monkeypatch.setattr(monitor, "kb_entries", lambda: [])
     led = _wa_rows(ws)
     monitor.tick(mgr, ws, force=True)
     assert cards.read_seats(ws)[AGENT]["card"]["status"] == "delivered"
@@ -185,7 +183,7 @@ def test_seeds_keep_only_the_card_id_and_status(ws, tmp_path):
     from opsb_core.ledger import handoff, seed
     cards.issue(ws, AGENT, "Op", "plateau", "[guide G-? · plateau · Op] SECRET-BODY", {}, repeat_sec=0)
     line = seed.guide_line(ws, AGENT)
-    assert line == "guide card G-1 (plateau): issued; dossier .parhelion/dossier/index.md"
+    assert line == "guide card G-1 (plateau): issued; WAR ROOM .parhelion/WAR_ROOM.md"
     text = seed.assemble(rules=["r"], card="CARD\n" + line, ledger="", narrative="", tail="", budget=6000)
     assert "G-1" in text
     full = seed.build(ws, "Op", AGENT, [], card="STATE", rules=["r"], budget=6000)

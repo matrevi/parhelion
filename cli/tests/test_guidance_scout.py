@@ -16,7 +16,7 @@ if str(CLI_DIR) not in sys.path:
     sys.path.insert(0, str(CLI_DIR))
 
 from opsb_core.drivers import availability  # noqa: E402
-from opsb_core.guidance import cards, dossier, gap, scout, settings  # noqa: E402
+from opsb_core.guidance import cards, gap, scout, settings  # noqa: E402
 from opsb_core.ledger import store as lstore  # noqa: E402
 
 S = settings({})
@@ -137,7 +137,7 @@ def test_request_once_per_question_and_interval_with_the_exact_call(ws):
     assert scout.due(ws, "Op", plateau, {**card, "status": "adopted"}, other, later, S) == ""
 
 
-def test_scout_answer_becomes_a_card_and_leads_findings(ws):
+def test_scout_answer_becomes_a_card_with_ledger_reference(ws):
     availability.set_available(["deepseek"])
     mgr = _Mgr(ws)
     mgr.store.create_agent({"agent_id": AGENT, "driver": "deepseek", "problem": "Op", "worktree": str(ws)})
@@ -153,9 +153,7 @@ def test_scout_answer_becomes_a_card_and_leads_findings(ws):
     assert "matrix unit above 256" not in made["text"]  # cited by ref, not quoted
     assert len(made["text"].encode("utf-8")) <= 800
     assert scout.step(mgr, ws, S, NOW, rec, STUCK, _triage(), exps, rows, {"dee-scout1"}) is None  # answered once
-    text = dossier.render_findings("Op", rows, {"dee-scout1"})
-    assert text.index("Doc scout findings") < text.index("Unexploited insights")
-    assert text.count("matrix unit above 256") == 1
+    assert made["sources"] == [".parhelion/WAR_ROOM.md", "dee-scout1/L-0001"]
 
 
 def test_scout_subrole_and_contract(ws, monkeypatch):
@@ -173,7 +171,7 @@ def test_scout_subrole_and_contract(ws, monkeypatch):
     assert docs_cmd.add([str(page)])["files"] == 1
     text = brief.compose_seat_contract(ws, "scout", problem="Op", worktree=repo, goal="answer")
     assert f"`{docs_cmd.mirror_dir()}` first" in text and "note type=insight" in text
-    assert len(text.encode("utf-8")) <= brief.MAX_BRIEF_BYTES
+    assert len(text[text.index("# Op · scout"):].encode("utf-8")) <= brief.MAX_BRIEF_BYTES
 
 
 def test_a_live_scout_card_is_not_superseded_by_the_stuck_class(ws, monkeypatch):
@@ -187,24 +185,20 @@ def test_a_live_scout_card_is_not_superseded_by_the_stuck_class(ws, monkeypatch)
                                   "actual_outcome": {"level": "standard"}, "test_run_id": f"r{i}"})
     cards.issue(ws, AGENT, "Op", "scout", "[guide G-? · scout · Op] read findings", {}, repeat_sec=0)
     monkeypatch.setattr(monitor, "settings", lambda: dict(S))
-    monkeypatch.setattr(monitor, "kb_entries", lambda: [])
     monitor.tick(mgr, ws, force=True)
     seat = cards.read_seats(ws)[AGENT]
     assert seat["class"] == "wa_loop" and seat["card"]["class"] == "scout"
 
 
-def test_every_seat_is_told_to_grow_the_docs_mirror(ws):
+def test_scout_is_told_to_grow_the_docs_mirror(ws):
     from opsb_core.commands import docs_cmd
     from opsb_core.drivers import brief
     from opsb_core import worker_boundary
     (ws / "Op").mkdir()
     mirror = docs_cmd.status()
-    index = dossier.render_index("Op", "gap line", "2026-11-26T21:00:00+00:00", mirror)
-    assert f"`{mirror['docs_dir']}` (0 files)" in index and f"{mirror['docs_dir']}/web/" in index
-    assert len(index.encode("utf-8")) <= dossier.INDEX_MAX
     contract = brief.compose_seat_contract(ws, "scout", problem="Op", worktree=ws / "Op", goal="answer")
     assert f"{mirror['docs_dir']}/web/<short-name>.md" in contract
-    assert len(contract.encode("utf-8")) <= brief.MAX_BRIEF_BYTES
+    assert len(contract[contract.index("# Op · scout"):].encode("utf-8")) <= brief.MAX_BRIEF_BYTES
     # a worker writing a fetched page into the mirror is not a boundary hit
     assert worker_boundary.classify_text(f"cat > {mirror['docs_dir']}/web/a.md") == []
 
@@ -238,7 +232,7 @@ def test_platform_rows_are_not_an_answer_and_a_replaced_seat_gets_its_answer(ws)
     rows = lstore.read_problem(ws, "Op")
     exps = [{"type": "experiment", "sha": "abc1234", "ts": NOW.isoformat()}]
     assert scout.step(mgr, ws, S, NOW, rec, None, _triage(), exps, rows, {"dee-scout1"}, live={"dee-new000"}) is None
-    assert "Doc scout findings\n- none recorded" in dossier.render_findings("Op", rows, {"dee-scout1"})
+    assert scout.answers(rows, {"dee-scout1"}, NOW.isoformat()) == []
     led.append("insight", {"claim": "docs: sort path for tall-skinny rows", "why": "guide 5.7.1"}, source="worker")
     rows = lstore.read_problem(ws, "Op")
     made = scout.step(mgr, ws, S, NOW, rec, None, _triage(), exps, rows, {"dee-scout1"}, live={"dee-new000"})

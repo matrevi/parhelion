@@ -14,7 +14,7 @@ Flow (stuck-guidance §7):
    the question (``pending_question``). With ``scout.auto_spawn`` the platform makes that call itself
    with the first available Harness.
 4. ``answers`` finds the scout's findings (its ledger rows written after the request); the monitor turns
-   them into a ``scout`` card for the stuck seat and they lead ``findings.md``.
+   them into a ``scout`` card for the stuck seat.
 
 The scout's findings are treated like any other teammate finding: there is no separate evidence level.
 """
@@ -22,7 +22,6 @@ from __future__ import annotations
 
 import datetime
 import hashlib
-import time
 from pathlib import Path
 from typing import Any
 
@@ -113,10 +112,10 @@ def question(problem: str, stuck: dict[str, Any], triage: dict[str, Any] | None,
         named = ", ".join(f"{c} ({fmt_ratio(cases[c]['ratio'])}x tbest, {cases[c]['ours_us']:g} us)"
                           for c in t["cases"][:4] if c in cases)
         lines.append(f"Focus: the {tier} tier, {named}; a {t['factor']:g}x there is worth about "
-                     f"+{t['gain_typical_w']:.1f} weighted points (gap.md in your dossier).")
+                     f"+{t['gain_typical_w']:.1f} weighted points (WAR ROOM).")
     lines.append("Ask: " + ASK.get(str(stuck.get("class")), ASK["plateau"]))
-    lines.append("Already refuted on this problem: dead-ends.md in your dossier"
-                 + (f"; the seat's current lead is {lead_ref} (findings.md)." if lead_ref else "."))
+    lines.append("Already refuted on this problem: Refuted Dead Ends in WAR ROOM"
+                 + (f"; the seat's current lead is {lead_ref} (ledger)." if lead_ref else "."))
     return "\n".join(lines)
 
 
@@ -213,21 +212,3 @@ def step(manager: Any, ws: Path, s: dict[str, Any], now: datetime.datetime, rec:
     if made:
         mark_answered(ws, str(pending.get("key")), refs, made["card_id"])
     return made
-
-
-_MIRROR: dict[str, Any] = {"at": 0.0, "doc": None}
-
-
-def mirror_status() -> dict[str, Any] | None:
-    """The docs mirror (directory and file count), refreshed once a minute; ``web/`` is created so a
-    worker's first save succeeds."""
-    if time.monotonic() - float(_MIRROR["at"]) < 60 and _MIRROR["doc"] is not None:
-        return _MIRROR["doc"]
-    try:
-        from ..commands.docs_cmd import mirror_dir, status
-        (mirror_dir() / "web").mkdir(parents=True, exist_ok=True)
-        _MIRROR["doc"] = status()
-    except Exception:
-        _MIRROR["doc"] = None
-    _MIRROR["at"] = time.monotonic()
-    return _MIRROR["doc"]

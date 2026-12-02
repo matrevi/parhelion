@@ -1,11 +1,7 @@
 """Handoff validation (compaction-memory.md section 5.7): what a new session may trust from the old one.
 
-The model writes a narrative of at most 1500 characters under five fixed headings. The platform then
-
-1. appends the code-built ledger summary, so every open hypothesis and unexploited insight is named;
-2. marks every SHA, path and test-run id of the narrative that does not exist as ``[unverified]``;
-3. carries forward decisions and failures of the previous narrative that this one dropped;
-4. checks the headings: one repair round, and a second failure falls back to the ledger-only seed.
+The model writes a free-form narrative. The platform checks its evidence references,
+carries forward decisions and failures, and builds the selected ledger seed.
 
 The full narrative and the outcome of each check are appended to ``state/handoffs/<agent>.jsonl``.
 """
@@ -24,13 +20,10 @@ HEADINGS = ("Where I am", "In the middle of", "Uncommitted changes and paths", "
             "Not yet in the ledger")
 NARRATIVE_MAX = 1500
 HANDOFF_PROMPT = (
-    "Write a structured handoff for the next session, at most 1500 characters in total, under exactly these five "
-    "headings, each on its own line:\n" + "\n".join(f"## {h}" for h in HEADINGS) + "\n"
-    "Under 'Next experiment' name the ledger id (L-nnnn) you will run next. Under 'Not yet in the ledger' list "
-    "conclusions you hold that no ledger entry records. Do not repeat what the ledger lists; cite entries by id. "
-    "Name real commit SHAs, file paths and test request ids only.")
-REPAIR_PROMPT = ("Your handoff is missing the heading(s): {missing}. Rewrite it in at most 1500 characters with "
-                 "all five headings exactly as specified, each on its own line starting with '## '.")
+    "Write a free-form handoff for the next session in at most 1500 characters. Include current status, "
+    "unfinished work, and the next experiment. Cite relevant ledger entries, real commit SHAs, "
+    "file paths and test request IDs."
+)
 EXTS = "py|cpp|cc|c|h|hpp|cu|cuh|md|json|jsonl|txt|yaml|yml|toml|sh|ini|cfg|ts|js|swift"
 HEX32 = re.compile(r"\b[0-9a-f]{32}\b")
 SHA = re.compile(r"\b(?=[0-9a-f]*[a-f])(?=[0-9a-f]*\d)[0-9a-f]{7,40}\b")
@@ -80,6 +73,8 @@ def clip_narrative(text: str, limit: int = NARRATIVE_MAX) -> str:
     if len(text) <= limit:
         return text
     parts = sections(text)
+    if len(parts) != len(HEADINGS):
+        return text[:limit - 1].rstrip() + "…"
     share = max(60, (limit - sum(len(h) + 5 for h in HEADINGS)) // len(HEADINGS))
     out = []
     for h in HEADINGS:
@@ -231,34 +226,13 @@ class HandoffSession:
                 fh.write(json.dumps(row, ensure_ascii=False) + "\n")
         except OSError:
             return
-        if final.strip():
-            from .auto import guard
-            from ..memory import async_distiller
 
-            event = {
-                "problem": self.problem, "agent_id": self.agent_id, "model_family": self.driver,
-                "narrative_final": final, "source_ref": f"{self.log_path}#{row['ts']}",
-            }
-            guard(async_distiller.submit_hook, async_distiller.enqueue_distill_job,
-                  self.workspace, event, event_type="handoff_compaction", log_path=self.log_path)
-
-    # ---- the four checks
-    def _validated(self, narrative: str, repair: Callable[[str], str] | None) -> tuple[str, str, dict[str, Any]]:
-        """``(text, status, findings)``; text is empty when the narrative could not be repaired."""
-        status, findings = "ok", {}
+    def _validated(self, narrative: str) -> tuple[str, str, dict[str, Any]]:
+        """Check the references in a free-form handoff."""
         text = (narrative or "").strip()
-        missing = missing_headings(text)
-        if missing and repair is not None:
-            status, findings["repaired_headings"] = "repaired", missing
-            try:
-                text = (repair(REPAIR_PROMPT.format(missing=", ".join(missing))) or "").strip()
-            except Exception as exc:  # noqa: BLE001
-                findings["repair_error"] = f"{type(exc).__name__}: {exc}"[:200]
-                text = ""
-            missing = missing_headings(text)
-        if missing:
-            findings["missing_headings"] = missing
-            return "", "ledger_only", findings
+        if not text:
+            return "", "ledger_only", {}
+        status, findings = "ok", {}
         text = clip_narrative(text)
         text, bad = verify_refs(text, worktree=self.worktree, workspace=self.workspace)
         if bad:
@@ -285,7 +259,7 @@ class HandoffSession:
                    kind: str = "acp") -> Result:
         """The full seed text for the new session, and the check outcome."""
         from . import seed as _seed
-        text, status, findings = self._validated(narrative, repair)
+        text, status, findings = self._validated(narrative)
         scheme = _seed.scheme()
         findings["seed_scheme"] = scheme
         if status == "ledger_only":
@@ -315,7 +289,7 @@ class HandoffSession:
         if carried:
             findings["carried_forward"] = len(carried)
         next_ref = LEDGER_ID.search(sections(text).get("Next experiment", ""))
-        findings["next_experiment_ref"] = bool(next_ref)
+        findings["next_experiment_ref"] = bool(next_ref or LEDGER_ID.search(text))
         parts = [seed_min.SEED_PREFIX, text]
         if carried:
             parts.append("Carried forward from the previous handoff:\n" + "\n".join(f"- {c}" for c in carried))

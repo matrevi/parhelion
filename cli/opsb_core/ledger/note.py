@@ -13,7 +13,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from . import model, view
+from . import model, store, view
 
 
 _ALL_WORKER_TYPED_FIELDS: frozenset[str] = frozenset(
@@ -90,9 +90,12 @@ def prepare(fields: dict[str, Any], rows: list[dict[str, Any]], *, source: str =
     return target, body
 
 
-def write(ledger: Any, fields: dict[str, Any], *, source: str = "worker",
+def write(ledger: Any, fields: dict[str, Any] | str, *, source: str = "worker",
           tolerant: bool = False) -> dict[str, Any]:
     """Append (or supersede) one model-written entry and return the stored row."""
+    narrative = fields if isinstance(fields, str) else None
+    if narrative is not None:
+        fields = {"type": "insight", "claim": narrative}
     rows = ledger.rows()
     target, body = prepare(fields, rows, source=source, tolerant=tolerant)
     entry_type = str(body.pop("type", "") or "")
@@ -100,6 +103,16 @@ def write(ledger: Any, fields: dict[str, Any], *, source: str = "worker",
         raise NoteError("type is required: one of " + ", ".join(model.TYPES))
     ignored = dropped_fields(entry_type, {k: v for k, v in fields.items() if k != "id"}, tolerant=tolerant)
     row = ledger.supersede(target, body, source=source) if target else ledger.append(entry_type, body, source=source)
+    if isinstance(ledger, store.Ledger) and not row.get("duplicate"):
+        from ..memory_v6.notes import append_note
+        from .auto import guard
+
+        text = [str(row[key]) for key in ("claim", "why", "actionable_next", "resolution_note") if row.get(key)]
+        if row.get("sha"):
+            text.append(f"SHA: {row['sha']}")
+        guard(append_note, ledger.workspace, ledger.problem, ledger.worker,
+              narrative if narrative is not None else "\n\n".join(text),
+              tag=f"{entry_type} {row['id']}")
     if ignored:
         return {**row, "ignored_fields": ignored}
     return row

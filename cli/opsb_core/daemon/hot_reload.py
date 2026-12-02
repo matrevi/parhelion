@@ -33,17 +33,10 @@ _PACKAGE = __name__.rsplit(".daemon.", 1)[0]
 HOT_MODULES: tuple[str, ...] = (
     "ipc_bridge",
     "daemon.dispatch",
-    "memory.schema",
-    "memory.signature",
-    "memory.crystals",
-    "memory.graph_store",
-    "memory.distiller",
-    "memory.stigmergy",
-    "memory.bandit",
-    "memory.whisper",
-    "memory.projection",
-    "memory.api",
-    "memory",
+    "memory_v6.redlines",
+    "memory_v6.war_room",
+    "memory_v6.notes",
+    "memory_v6.dreamer",
 )
 
 MCP_HOT_OPSB_MODULES: tuple[str, ...] = (
@@ -77,7 +70,6 @@ MCP_HOT_SCHEDULER_MODULES: tuple[str, ...] = (
 STATEFUL_MODULES: tuple[str, ...] = (
     "agents.manager", "agents.bus_store", "agents.adapters", "daemon.server", "daemon.state_cache",
     "daemon.npu_stream", "daemon.agent_routes", "daemon.hot_reload", "mcp.handlers_agents", "config",
-    "memory.async_distiller",
 )
 
 

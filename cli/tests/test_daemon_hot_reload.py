@@ -158,7 +158,8 @@ class DaemonWhitelistTests(unittest.TestCase):
         self.assertEqual(reloader.names, expected)
         self.assertIn(f"{package}.ipc_bridge", reloader.names)
         self.assertIn(f"{package}.daemon.dispatch", reloader.names)
-        self.assertIn(f"{package}.memory.whisper", reloader.names)
+        for module in ("redlines", "war_room", "notes", "dreamer"):
+            self.assertIn(f"{package}.memory_v6.{module}", reloader.names)
         stateful = {f"{package}.{name}" for name in hot_reload.STATEFUL_MODULES}
         self.assertFalse(stateful & set(reloader.names))
         self.assertIsNone(reloader.poll())

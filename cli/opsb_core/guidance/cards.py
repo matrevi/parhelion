@@ -20,10 +20,10 @@ from pathlib import Path
 from typing import Any, Iterator
 
 from .. import config as _cfg
+from ..memory_v6.war_room import REPO_PATH
 
 LIVE = ("issued", "delivered", "adopted")
 FINAL = ("declined", "not_adopted", "superseded", "closed")
-DOSSIER = ".parhelion/dossier"
 DECLINE = re.compile(r"\b(ignor\w*|skip\w*|declin\w*|not applicable|n/a|reject\w*)\b", re.I)
 NO_OUTPUT = re.compile(r"missing|no output|unexpected output|timeout|time limit|killed|signal", re.I)
 
@@ -117,7 +117,7 @@ def issue(ws: Path | str, agent_id: str, problem: str, cls: str, text: str, meta
         card = {"card_id": cid, "class": cls, "status": "issued", "issued_at": now.isoformat(timespec="seconds"),
                 "text": text, **meta}
         _log(base, {"event": "issued", "card_id": cid, "agent_id": agent_id, "problem": problem, "class": cls,
-                    "text": text, **{k: v for k, v in meta.items() if k in ("targets", "baseline", "sources", "crystal_ids")}})
+                    "text": text, **{k: v for k, v in meta.items() if k in ("targets", "baseline", "sources")}})
         seat["card"] = card
         doc[agent_id] = seat
         _write_seats(base, doc)
@@ -132,16 +132,11 @@ def mark(ws: Path | str, agent_id: str, card_id: str, status: str, **extra: Any)
         card = seat.get("card") if isinstance(seat.get("card"), dict) else None
         if not card or card.get("card_id") != card_id:
             return None
-        first_delivery = card.get("status") == "issued" and status == "delivered"
         card.update({"status": status, **extra})
         _log(base, {"event": "delivered" if status == "delivered" else "status", "card_id": card_id,
                     "agent_id": agent_id, "status": status, **extra})
         doc[agent_id] = seat
         _write_seats(base, doc)
-    if first_delivery and card.get("memory_seed"):
-        from ..ledger.auto import guard
-        from ..memory.whisper import record_guide_delivery
-        guard(record_guide_delivery, ws, agent_id, seat.get("problem") or "", card)
     return card
 
 
@@ -166,18 +161,16 @@ def take_for_reply(ws: Path | str, agent_id: str) -> dict[str, Any] | None:
     done = mark(ws, agent_id, card["card_id"], "delivered", via="test_wait",
                 delivered_at=_cfg.utc_now().isoformat(timespec="seconds"))
     return {"id": card["card_id"], "class": card.get("class"), "text": card.get("text"),
-            "dossier": f"{DOSSIER}/index.md",
-            **({"crystal_ids": card["crystal_ids"]} if card.get("crystal_ids") else {})} if done else None
+            "war_room": REPO_PATH} if done else None
 
 
 def seed_line(ws: Path | str, agent_id: str) -> str:
-    """The one line a compaction or handoff seed keeps: card id and status, plus where the dossier is."""
+    """The one line a compaction or handoff seed keeps: card id and status, plus where WAR ROOM is."""
     seat = read_seats(ws).get(agent_id) or {}
     card = seat.get("card") if isinstance(seat.get("card"), dict) else None
     if not card:
         return ""
-    return (f"guide card {card.get('card_id')} ({card.get('class')}): {card.get('status')}; dossier "
-            f"{DOSSIER}/index.md")
+    return (f"guide card {card.get('card_id')} ({card.get('class')}): {card.get('status')}; WAR ROOM {REPO_PATH}")
 
 
 # ---- the card text (pure) -------------------------------------------------------------------------
@@ -207,10 +200,10 @@ def build(cls: str, problem: str, stuck: dict[str, Any], gap: dict[str, Any] | N
     ev = stuck.get("evidence") or {}
     tiers = (gap or {}).get("tiers") or {}
     head = f"[guide G-? · {cls} · {problem}]"
-    sources = [f"{DOSSIER}/index.md"]
+    sources = [REPO_PATH]
     targets: dict[str, Any] = {}
     # The worker's own lead is cited by ref, never quoted: ledger text is free-form and the card stays generic.
-    lead_line = f"Untested lead of yours: {lead.get('ref')} (findings.md)." if lead else ""
+    lead_line = f"Untested lead of yours: {lead.get('ref')} (ledger)." if lead else ""
     if cls == "build_loop":
         sig = str(ev.get("signature") or "") if ev.get("same_error") else ""
         base = _sha7(ev.get("last_ok_sha")) or "unknown"
@@ -220,7 +213,6 @@ def build(cls: str, problem: str, stuck: dict[str, Any], gap: dict[str, Any] | N
             f"Last passing build: {base}. Fast check: test(level=\"probe\", build_only=True) "
             "or inspect(kind=\"sdk\"|\"history_diff\").",
         ]
-        sources += ["dead-ends.md", "findings.md"]
     elif cls == "wa_loop":
         case = str(ev.get("case") or "?")
         targets["cases"] = [case]
@@ -234,7 +226,6 @@ def build(cls: str, problem: str, stuck: dict[str, Any], gap: dict[str, Any] | N
              f"Diagnostic: case {case} numeric/boundary mismatch; last passing SHA {base}."),
             f"Fast check: test(level=\"probe\", cases=[\"{case}\"]) or inspect(kind=\"history_diff\").",
         ]
-        sources += ["dead-ends.md", "findings.md"]
     elif cls == "scale_mismatch":
         tier = "algorithm" if "algorithm" in tiers else str((gap or {}).get("focus") or "")
         t = tiers.get(tier) or {}
@@ -260,7 +251,7 @@ def build(cls: str, problem: str, stuck: dict[str, Any], gap: dict[str, Any] | N
             "zero-TPipe, execution-unit switch) is encouraged. Use inspect (elf/sdk/stage_breakdown) "
             "and test(level='probe') to test bold ideas fast.",
         ]
-        sources += ["gap.md", *(list(kb or [])[:2] or ["prior-art.md", "hardware.md"])]
+        sources += list(kb or [])[:2] or ["kb_query"]
     elif cls == "plateau":
         tier = str((gap or {}).get("focus") or "")
         t = tiers.get(tier) or {}
@@ -284,7 +275,7 @@ def build(cls: str, problem: str, stuck: dict[str, Any], gap: dict[str, Any] | N
             "Local tuning looks saturated. Inspect ELF/L1I/SDK or stage breakdown via inspect, "
             "or pivot to an orthogonal algorithm/dataflow approach and validate fast with test(level='probe').",
         ]
-        sources += ["gap.md", *(list(kb or [])[:2] or ["prior-art.md", "hardware.md"])]
+        sources += list(kb or [])[:2] or ["kb_query"]
     elif cls == "scout":
         refs = list(ev.get("refs") or [])[:3]
         highlights = [
@@ -295,11 +286,11 @@ def build(cls: str, problem: str, stuck: dict[str, Any], gap: dict[str, Any] | N
         lines = [
             head,
             f"Scout leads for your evaluation (adopt, adapt, or discard) — context: {ev.get('reason') or 'stuck'}.",
-            f"Refs: {', '.join(refs) or 'see findings.md'} (findings.md, Doc scout findings).",
+            f"Refs: {', '.join(refs) or 'see ledger'} (doc scout findings in the ledger).",
         ]
         if highlights:
             lines.append("Highlights: " + " | ".join(highlights))
-        sources += ["findings.md", *refs]
+        sources += refs
     else:  # no_candidate
         base = _sha7(ev.get("last_pass_sha") or ev.get("last_ok_sha")) or "unknown"
         lines = [
@@ -308,7 +299,6 @@ def build(cls: str, problem: str, stuck: dict[str, Any], gap: dict[str, Any] | N
             f"Last passing SHA: {base}. Validate fresh ideas fast with test(level='probe') "
             "or consolidate the worktree toward a verifiable candidate.",
         ]
-        sources += ["findings.md", "dead-ends.md"]
     lines.append(lead_line)
     lines.append("Sources: " + ", ".join(sources) + ".")
     meta = {"targets": targets, "sources": sources,

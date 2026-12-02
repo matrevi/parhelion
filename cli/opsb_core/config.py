@@ -166,7 +166,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
     # ``repo_map`` stays off until a replay shows the generated map pays for itself (research R11).
     "startup_pack": {"tokens": 6000, "repo_map": False},
     # 4.4 P30-P32 stuck guidance (docs/v4.4/stuck-guidance.md). ``enabled`` runs the detector and the
-    # dossier; ``cards`` delivers guide cards (test_wait reply, idle inbox). Thresholds per class.
+    # WAR ROOM; ``cards`` delivers guide cards (test_wait reply, idle inbox). Thresholds per class.
     "guidance": {
         "enabled": True, "cards": True, "tick_sec": 30,
         "build_loop_runs": 3, "wa_loop_runs": 3,
@@ -195,38 +195,19 @@ DEFAULT_CONFIG: dict[str, Any] = {
             "min_interval_minutes": 60, "force_unverified": True, "idle_ttl_minutes": 25,
         },
     },
-    # 5.3 Collective Thought & Memory Mesh (CTMM): cross-problem thought crystals,
-    # 7-dim bottleneck routing, contrastive WhisperCards (<=1620 B), stigmergic pheromone loop.
-    "collective_memory": {
-        "enabled": True,
-        "whisper_enabled": True,
-        "whisper_max_bytes": 1620,
-        "whisper_cooldown_min": 20,
-        "whisper_min_score": 0.45,
-        "whisper_win_speedup_min": 1.03,
-        "whisper_min_lag_sec": 10,
-        "streak_speedup_guard": 1.05,
-        "novelty_jaccard_max": 0.75,
-        "crystal_max_tokens": 180,
-        "distill_on_events": True,
-        "distill_poll_sec": 180,
-        "decay_interval_sec": 3600,
-        "llm_distill_enabled": False,
-        "llm_distill_endpoint": "",
-        "llm_distill_api_key_env": "",
-        "llm_distill_timeout_sec": 15,
-        "distill_role": "knowledge",
-        "distill_model": "gemini-4-hydrogen-high",
-        "distill_window_lines": 25,
-        "distill_max_input_tokens": 3000,
-        "distill_max_output_tokens": 300,
-        "speedup_jump_min": 1.15,
-        "receipt_jump_raw_min": 1.5,
-        "pheromone_decay_lambda": 0.03,
-        "cold_delivery_limit": 3,
-        "promote_min_problems": 2,
-        "startup_seed_max_bytes": 1620,
-        "collective_md_max_bytes": 1600,
+    "always_on": {
+        "llm_concurrency_default": 6,
+        "aimd_recovery_sec": 300,
+        "aimd_base_backoff_sec": 15,
+        "aimd_max_backoff_sec": 180,
+        "hard_fault_threshold": 3,
+        "reviewer_sleep_wake": True,
+        "dreamer_idle_sec": 900,
+        "dreamer_no_gain_threshold": 3,
+    },
+    "memory_v6": {
+        "redlines_max_lines": 25,
+        "war_room_max_lines": 60,
     },
 }
 
@@ -412,18 +393,24 @@ def resolve_python_exe(workspace: Path | None = None) -> str:
     return sys.executable
 
 
+def _merge_config(raw: Any) -> dict[str, Any]:
+    cfg = json.loads(json.dumps(DEFAULT_CONFIG))
+    if isinstance(raw, dict):
+        for key, value in raw.items():
+            if key == "collective_memory":
+                continue
+            if key in ("scheduler", "always_on", "memory_v6") and isinstance(value, dict):
+                cfg[key].update(value)
+            else:
+                cfg[key] = value
+    return cfg
+
+
 class ConfigRepository:
     @staticmethod
     def load() -> dict[str, Any]:
         ensure_parhelion_migrated()
-        cfg = json.loads(json.dumps(DEFAULT_CONFIG))
-        raw = read_json(_resolve_parhelion_home() / "config.json")
-        if isinstance(raw, dict):
-            for k, v in raw.items():
-                if k in ("scheduler", "collective_memory") and isinstance(v, dict):
-                    cfg[k].update(v)
-                else:
-                    cfg[k] = v
+        cfg = _merge_config(read_json(_resolve_parhelion_home() / "config.json"))
 
         ws_list = [str(w) for w in (cfg.get("workspaces") or []) if str(w).strip()]
         active = str(cfg.get("active_workspace") or "").strip()

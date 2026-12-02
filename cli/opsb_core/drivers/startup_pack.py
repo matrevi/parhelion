@@ -1,7 +1,6 @@
 """Worker start-up pack (4.2 G): the brief plus a code-built, byte-budgeted context pack.
 
-The pack is assembled by code, never by a model, and its five sections are ordered by how often a
-worker needs them:
+The cache-pinned REDLINES and WAR ROOM precede the task-specific sections below.
 
 1. ``contract``   the existing brief text (``brief.compose_session_brief``); the 1.5 KB cap applies
    to this section only;
@@ -16,10 +15,9 @@ worker needs them:
    last three shots, the stop condition, the judge rule line) and the per-case evidence of
    ``services.state_card_ext``.
 
-The whole pack is capped in UTF-8 **bytes** (``bytes_per_token`` * token budget, configurable through
+The pack is budgeted in UTF-8 **bytes** (``bytes_per_token`` * token budget, configurable through
 ``startup_pack.tokens`` or ``PARHELION_STARTUP_PACK_TOKENS``). When it does not fit, sections shrink
-in the order 5, 3, 4; sections 1 and 2 are never cut because the task and the path are what make the
-first platform call possible at all.
+in the order 5, 3, 4. The pinned cards, contract, worktree and handover keep their full text.
 """
 from __future__ import annotations
 
@@ -33,6 +31,7 @@ from .. import config as _cfg
 from ..ledger import digest as _digest
 from ..ledger import store as _ledger_store
 from ..ledger.gitref import git_out
+from ..memory_v6 import redlines, war_room
 from .brief import _template_layout, _truncate_utf8, resolve_problem_repo
 from .change_targets import change_targets, section_files as _section_files, template_baseline
 from .repo_map import MAP_MIN_BYTES, repo_map
@@ -41,9 +40,9 @@ BYTES_PER_TOKEN = 3.6  # a documented estimate, not a tokenizer: ~4 bytes/token 
 DEFAULT_TOKENS = 6000
 MIN_TOKENS = 1200
 MAX_TOKENS = 24000
-SECTION_ORDER = (1, 2, 3, 4, 5, 6)
+SECTION_ORDER = (-1, 0, 1, 2, 3, 4, 5, 6)
 TRUNCATE_ORDER = (5, 3, 4)  # spec order: ledger first, then the repo map, then the file list
-SECTION_NAMES = {1: "Task contract", 2: "Worktree", 3: "Repo map", 4: "Files to change",
+SECTION_NAMES = {-1: "REDLINES", 0: "WAR ROOM", 1: "Task contract", 2: "Worktree", 3: "Repo map", 4: "Files to change",
                  5: "Problem ledger", 6: "Handover"}
 SHRINK_STEPS = (0.6, 0.35, 0.15, 0.0)  # fraction of the original section kept, 0 = dropped
 CONTRACT_MAX = 1500  # the existing brief cap; it constrains this section only
@@ -171,13 +170,6 @@ def section_ledger(workspace: Path | str, problem: str, agent_id: str | None = N
         parts.append(state_card.build(ws, problem, agent_id))
     except Exception:
         pass
-    try:  # 5.3 CTMM: <= 450-token cross-problem Collective Seeds sharing Section 5 budget
-        from ..memory.projection import render_startup_seeds
-        seeds = render_startup_seeds(ws, problem, rows=rows)
-        if seeds:
-            parts.append(seeds)
-    except Exception:
-        pass
     return "\n".join(p for p in parts if p)
 
 
@@ -221,13 +213,13 @@ def fit(sections: dict[int, str], budget: int) -> tuple[dict[int, str], list[dic
 
 
 def render(sections: dict[int, str], tokens: int) -> str:
-    parts = [f"# STARTUP PACK (code-built; budget ~{tokens} tokens, {int(tokens * BYTES_PER_TOKEN)} bytes)"]
-    for sid in SECTION_ORDER:
-        text = sections.get(sid) or ""
-        if not text:
-            continue
-        parts.append(f"## {sid}. {SECTION_NAMES[sid]}\n{text}")
-    return "\n\n".join(parts)
+    prefix = "".join(card + ("\n" if card.endswith("\n") else "\n\n")
+                     for sid in (-1, 0) if (card := sections.get(sid)))
+    parts = [f"# STARTUP PACK (code-built; budget ~{tokens} tokens, {budget_bytes(tokens)} bytes)"]
+    for sid in SECTION_ORDER[2:]:
+        if text := sections.get(sid):
+            parts.append(f"## {sid}. {SECTION_NAMES[sid]}\n{text}")
+    return prefix + "\n\n".join(parts)
 
 
 def record_size(workspace: Path | str, pack: dict[str, Any], *, agent_id: str | None = None,
@@ -267,10 +259,11 @@ def build(
     ws = Path(workspace).expanduser().resolve()
     cfg = config()
     token_budget = int(tokens or cfg["tokens"])
-    _, repo_dir, _ = resolve_problem_repo(ws, problem)
+    problem, repo_dir, _ = resolve_problem_repo(ws, problem)
     wt = Path(worktree).expanduser().resolve() if worktree else repo_dir
     want_map = cfg["repo_map"] if repo_map_enabled is None else bool(repo_map_enabled)
-    sections: dict[int, str] = {1: section_contract(contract), 2: section_worktree(wt, branch, driver)}
+    sections = {-1: redlines.read_redlines(ws), 0: war_room.read_war_room(ws, problem),
+                1: section_contract(contract), 2: section_worktree(wt, branch, driver)}
     if want_map:
         sections[3] = section_repo_map(wt, max_bytes=int(budget_bytes(token_budget) * 0.35),
                                        enabled=True)["text"]
@@ -287,7 +280,9 @@ def build(
     # truncates section 6 (it is not in TRUNCATE_ORDER), so the handover survives a full budget.
     if str(handover or "").strip():
         sections[6] = str(handover).strip()
-    fitted, cuts = fit(sections, budget_bytes(token_budget))
+    # Budget for headings and separators as well as section bodies.
+    overhead = len(render(sections, token_budget).encode("utf-8")) - sum(_sizes(sections).values())
+    fitted, cuts = fit(sections, budget_bytes(token_budget) - overhead)
     text = render(fitted, token_budget)
     sizes = _sizes(fitted)
     return {

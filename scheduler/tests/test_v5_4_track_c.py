@@ -12,7 +12,6 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "cli"))
 
 from opsb_core.mcp.tools import call_tool, list_tool_schemas
-from opsb_core.memory import graph_store
 from opsb_core.replay.gate_replay import GROUP_421
 from scheduler import case_bench, receipt_predict, receipts, timing
 from scheduler.gate import GateConfig
@@ -190,25 +189,3 @@ def test_roi_sweep_keeps_highest_headroom_within_budget(tmp_path):
     assert result["truncated"] and _size(result) <= 4096
     assert _size(list_tool_schemas("orchestrator")) <= 17_500  # v5.7.0: five new tool schemas
     assert _size(list_tool_schemas("worker")) <= 13_500
-
-
-def test_macos_clone_failure_copies_database_and_wal_once(tmp_path, monkeypatch):
-    db, wal = tmp_path / "graph.db", tmp_path / "graph.db-wal"
-    db.write_bytes(b"database")
-    wal.write_bytes(b"journal")
-    real_run = subprocess.run
-    calls = []
-
-    def copy(args, **kwargs):
-        calls.append(args)
-        if args[:2] == ["cp", "-c"]:
-            return subprocess.CompletedProcess(args, 1, stderr=b"cross-device link")
-        return real_run(args, **kwargs)
-
-    monkeypatch.setattr(graph_store.sys, "platform", "darwin")
-    monkeypatch.setattr(graph_store.subprocess, "run", copy)
-    with graph_store._read_path(db) as snapshot:
-        assert snapshot != db and snapshot.read_bytes() == db.read_bytes()
-        assert (snapshot.parent / wal.name).read_bytes() == wal.read_bytes()
-        dest = str(snapshot.parent)
-        assert calls == [["cp", "-c", db, wal, dest], ["cp", db, wal, dest]]
