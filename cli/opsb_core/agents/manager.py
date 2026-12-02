@@ -4,6 +4,7 @@ from __future__ import annotations
 import importlib
 import inspect
 import json
+import logging
 import os
 import queue
 import re
@@ -12,6 +13,8 @@ import subprocess
 import threading
 import time
 import uuid
+from contextlib import closing
+from dataclasses import dataclass, field
 from datetime import timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable
@@ -43,14 +46,17 @@ from ..ledger import auto as ledger_auto
 from ..ledger.checkpoint import CHECKPOINT_TAIL, STAGE_FALLBACK_CHARS, build as build_checkpoint, seed_budget  # noqa: F401
 from ..ledger.handoff import HandoffSession
 from ..metrics.store import UsageMonitor, orchestrator_target, worker_target
+from ..memory_v6 import dreamer, redlines, war_room
 from ..services.git_fast import read_head_fast
 from .adapters import BaseWorkerAdapter, create_worker_adapter, worker_runtime_dir
-from . import blackboard
+from . import blackboard, inbox_runtime, outbox
 from .bus_store import AgentBusStore
+from .concurrency_pool import LLMConcurrencyPool, P1_REVIEWER, P2_ARCHITECT, P3_DREAMER
 from .event_hub import EventHub, inbox_predicate
 from .judge_feedback import build_receipt_board_payload, calibration_evidence, epoch_gains, judge_feedback, receipt_stamp
 from .ownership import claim_runner, owned_groups, reap_groups
 from . import peer
+from .seat_plan import POOLED_SESSION, SLEEP_WAKE, worker_lifecycle
 
 AdapterFactory = Callable[[Path, Path, str, str, Path], BaseWorkerAdapter]
 MAX_WAIT_SEC = 45.0
@@ -68,18 +74,82 @@ AUTH_BILLING_FAULT = re.compile(
     r"insufficient balance|billing|payment required|\b402\b|\b401\b"
     r"|unauthori[sz]ed|invalid api key", re.I)
 QUOTA_CAPACITY_FAULT = re.compile(
-    r"insufficient_quota|quota exceeded|individual quota reached|model capacity"
-    r"|rate limit|\b429\b|\b1308\b|5\s*小时的使用上限", re.I)
-PROVIDER_FAULT = re.compile(
-    r"insufficient balance|insufficient_quota|quota exceeded|individual quota reached|model capacity"
-    r"|billing|payment required|\b402\b|\b401\b"
-    r"|unauthori[sz]ed|invalid api key|rate limit|\b429\b|\b1308\b|5\s*小时的使用上限", re.I)
+    r"insufficient[_ ]quota|quota (?:exceeded|exhausted)|exceeded your current quota|individual quota reached"
+    r"|\b1308\b|5\s*小时的使用上限", re.I)
+AUTH_OR_QUOTA_FAULT = re.compile(
+    f"{AUTH_BILLING_FAULT.pattern}|{QUOTA_CAPACITY_FAULT.pattern}", re.I)
+# Detached driver sessions only suspend a provider for a terminal fault.
+PROVIDER_FAULT = AUTH_OR_QUOTA_FAULT
+RATE_LIMIT_FAULT = re.compile(r"rate[-_ ]limit|\b429\b|too many requests|model capacity", re.I)
+TURN_RATE_LIMIT_RETRIES = 3
+INBOX_COALESCE_SEC = 0.15
+_LOG = logging.getLogger(__name__)
 SUSPENDED_ERROR = "suspended: provider fault"
 DAEMON_STOPPED = "Daemon stopped; send a follow-up to resume this seat."
 DEFAULT_CONTEXT_WINDOW = 200_000
 COMPACT_PERCENT = 70
 #: 4.2 F: how long an idle recipient's peer queue may coalesce before one merged wake.
 PEER_COALESCE_SEC = 0.4
+
+
+class _TurnRateLimited(RuntimeError):
+    pass
+
+
+class _ProviderDegraded(RuntimeError):
+    pass
+
+
+def _update_live_agent(store: AgentBusStore, agent_id: str, **fields: Any) -> bool:
+    """Commit a turn transition only while its seat remains live."""
+    fields.update(updated_at=_cfg.utc_now().isoformat(), last_active_epoch=time.time())
+    assignments = ", ".join(f"{key} = ?" for key in fields)
+    with store._runtime_transaction() as conn:
+        return bool(conn.execute(f"UPDATE agents SET {assignments} WHERE agent_id = ? AND status <> 'stopped'",
+                                 (*fields.values(), agent_id)).rowcount)
+
+
+def _pooled_turn(pool, driver, model, agent_id, priority, stop_flag, on_queued, on_working, turn):
+    """Retry in place so later prompts cannot overtake this turn during cooldown."""
+    for attempt in range(1 + TURN_RATE_LIMIT_RETRIES):
+        on_queued()
+        with pool.acquire(driver, model, priority=priority, agent_id=agent_id, cancel_event=stop_flag):
+            if stop_flag.is_set():
+                raise InterruptedError("Worker turn cancelled")
+            on_working()
+            try:
+                result = turn()
+            except Exception as exc:
+                if stop_flag.is_set():
+                    raise
+                reason = str(exc)
+                if AUTH_OR_QUOTA_FAULT.search(reason):
+                    raise _ProviderDegraded(reason) from exc
+                if not RATE_LIMIT_FAULT.search(reason):
+                    raise
+                # Reduce capacity before releasing the slot so queued turns see the cooldown.
+                if pool.on_rate_limit(driver, model, reason=reason)["hard_fault"]:
+                    raise _ProviderDegraded(reason) from exc
+                if attempt == TURN_RATE_LIMIT_RETRIES:
+                    raise _TurnRateLimited(reason) from exc
+            else:
+                pool.on_success(driver, model)
+                return result
+
+
+@dataclass
+class _InboxWake:
+    agent_id: str
+    cancel: threading.Event = field(default_factory=threading.Event)
+    thread: threading.Thread | None = None
+    adapter: BaseWorkerAdapter | None = None
+    adapter_lock: threading.Lock = field(default_factory=threading.Lock)
+
+    def stop_adapter(self) -> None:
+        with self.adapter_lock:
+            if self.adapter is not None:
+                self.adapter.stop()
+                self.adapter = None
 
 
 def compact_threshold(window: int | None = None, cfg: dict[str, Any] | None = None) -> int:
@@ -162,19 +232,24 @@ class _WorkerRunner:
 
     def __init__(self, agent_id: str, store: AgentBusStore, adapter: BaseWorkerAdapter,
                  on_notify: Callable[[], None], *, resume: bool = False,
-                 on_fault: Callable[[str, str], None] | None = None) -> None:
+                 on_fault: Callable[[str, str], None] | None = None,
+                 on_state_change: Callable[..., bool] | None = None,
+                 concurrency_pool: LLMConcurrencyPool | None = None) -> None:
         self.agent_id = agent_id
         self.store = store
         self.adapter = adapter
         self._on_notify = on_notify
         self._queue: queue.Queue[tuple[str, bool] | None] = queue.Queue()
         self._board_wake_lock = threading.Lock()
+        self._board_retry_after = 0
         self.squad_turn = False
         self._stop_flag = threading.Event()
         self._context_percent: int | None = None
         self._context_tokens = 0
         self._context_window: int | None = None
         self._on_fault = on_fault
+        self._on_state_change = on_state_change
+        self.concurrency_pool = concurrency_pool if concurrency_pool is not None else LLMConcurrencyPool()
         self._stage_result = ""
         # 4.2 F: a peer batch flushes at this runner's turn boundary (never mid-turn).
         self.busy = False
@@ -288,7 +363,8 @@ class _WorkerRunner:
         return build_checkpoint(card, stage, seed_budget())
 
     def _compact(self, rec: dict[str, Any], reply: str) -> None:
-        self.store.update_agent(self.agent_id, status="compacting")
+        if not self._update_turn_state(status="compacting"):
+            return
         self._on_notify()
         checkpoint = self._checkpoint(rec, reply)
         self._context_percent = None
@@ -305,9 +381,14 @@ class _WorkerRunner:
         finally:
             self._context_tokens = 0
             if not self._stop_flag.is_set():
-                self.store.update_agent(self.agent_id, status="idle",
-                    native_session_id=self.adapter.native_session_id,
-                    context_percent=self._context_percent)
+                self._update_turn_state(status="idle", native_session_id=self.adapter.native_session_id,
+                                        context_percent=self._context_percent)
+
+    def _update_turn_state(self, **fields: Any) -> bool:
+        if self._on_state_change is not None:
+            return self._on_state_change(**fields)
+        self.store.update_agent(self.agent_id, **fields)
+        return True
 
     def _loop(self) -> None:
         try:
@@ -324,7 +405,7 @@ class _WorkerRunner:
             if self.busy or self._stop_flag.is_set() or not self._queue.empty() or not self.store.get_agent(self.agent_id):
                 return False
             cursor = self.store.get_board_cursor(self.agent_id)
-            if cursor["pending_wake_seq"] <= cursor["last_read_seq"]:
+            if cursor["pending_wake_seq"] <= max(cursor["last_read_seq"], self._board_retry_after):
                 return False
             self.enqueue(blackboard.BOARD_SYNC_PROMPT)
             return True
@@ -340,27 +421,38 @@ class _WorkerRunner:
                 break
             prompt, self.squad_turn = item
             rec = self.store.get_agent(self.agent_id) or {}
+            if rec.get("status") == "stopped":
+                return
             self.squad_turn = self.squad_turn or rec.get("role_label") in BENCH_CALIBRATOR_ROLES
             turn_n = int(rec.get("turn_count") or 0) + 1
             self.busy = True
-            self.store.update_agent(self.agent_id, status="working", turn_count=turn_n, error="")
             self._stage_result = ""
-            self._on_notify()
+
+            def set_status(status):
+                if not self._update_turn_state(status=status, turn_count=turn_n, error=""):
+                    self._stop_flag.set()
+                    raise InterruptedError("Worker seat stopped")
+                self._on_notify()
+
             try:
                 updates, seq = blackboard.build_unread_injection(self.store, self.agent_id, consume=False)
                 if updates:
-                    prompt = f"{updates}\n\n{prompt}"
+                    prompt = f"{prompt}\n\n{updates}"
                 elif prompt == blackboard.BOARD_SYNC_PROMPT:
                     self.store.mark_board_read(self.agent_id, seq)
-                    self.store.update_agent(self.agent_id, status="idle")
+                    self._update_turn_state(status="idle")
                     continue
-                reply = self.adapter.send_turn(prompt, on_event=self._on_tool_event)
+                reply = _pooled_turn(
+                    self.concurrency_pool, self.adapter.driver_kind,
+                    str(getattr(self.adapter, "model", "") or rec.get("model") or ""), self.agent_id,
+                    P2_ARCHITECT, self._stop_flag, lambda: set_status("queued"), lambda: set_status("working"),
+                    lambda: self.adapter.send_turn(prompt, on_event=self._on_tool_event),
+                )
                 if seq:
                     self.store.mark_board_read(self.agent_id, seq)
                 self._tools_running = 0  # the turn is over: no tool call is in progress any more
                 branch, sha7 = _git_branch_and_sha(self.adapter.worktree)
-                self.store.update_agent(
-                    self.agent_id,
+                if not self._update_turn_state(
                     status="idle" if not self._stop_flag.is_set() else "stopped",
                     pid=self.adapter.pid,
                     pgid=self.adapter.pgid,
@@ -368,7 +460,8 @@ class _WorkerRunner:
                     branch=branch or rec.get("branch", ""),
                     last_commit_sha=sha7 or rec.get("last_commit_sha", ""),
                     last_tool="",
-                )
+                ):
+                    return
                 if not self._stop_flag.is_set() and reply:
                     # 4.2 F: a long reply lands in peer/<msg_id>.md; the bus keeps claim plus path.
                     peer.result_row(self.store, self.adapter.workspace, agent_id=self.agent_id, text=reply,
@@ -382,13 +475,19 @@ class _WorkerRunner:
                         self.on_turn_end()  # deliver a peer batch queued during this turn
                     except Exception:
                         pass
+            except _TurnRateLimited as exc:
+                self._tools_running = 0
+                self._board_retry_after = seq
+                if self._update_turn_state(status="idle", last_tool=""):
+                    self.store.append_message(self.agent_id, self._reply_direction, "turn_rate_limited", str(exc)[:600])
             except Exception as exc:
                 fault = ""
                 if not self._stop_flag.is_set():
                     err_s = str(exc)[:600]
-                    self.store.update_agent(self.agent_id, status="error", error=err_s, last_tool="")
-                    self.store.append_message(self.agent_id, "worker_to_orch", "error", err_s)
-                    fault = err_s if PROVIDER_FAULT.search(err_s) else ""
+                    if isinstance(exc, _ProviderDegraded) or AUTH_OR_QUOTA_FAULT.search(err_s):
+                        fault = err_s
+                    if self._update_turn_state(status="error", error=SUSPENDED_ERROR if fault else err_s, last_tool=""):
+                        self.store.append_message(self.agent_id, "worker_to_orch", "error", err_s)
                 self._stop_flag.set()
                 if fault and callable(self._on_fault):
                     try:
@@ -412,10 +511,19 @@ class AgentMeshManager:
         on_change: Callable[[], None] | None = None,
         adapter_factory: AdapterFactory = create_worker_adapter,
         max_workers: int | None = None,
+        concurrency_pool: LLMConcurrencyPool | None = None,
     ) -> None:
         self._on_change = on_change
         self._adapter_factory = adapter_factory
         self.max_workers = int(max_workers) if max_workers is not None else None
+        settings = _cfg.ConfigRepository.load().get("always_on", {})
+        self.concurrency_pool = concurrency_pool if concurrency_pool is not None else LLMConcurrencyPool(
+            default_limit=int(settings.get("llm_concurrency_default", 6)),
+            recovery_window_sec=float(settings.get("aimd_recovery_sec", 300)),
+            base_backoff_sec=float(settings.get("aimd_base_backoff_sec", 15)),
+            max_backoff_sec=float(settings.get("aimd_max_backoff_sec", 180)),
+            hard_fault_threshold=int(settings.get("hard_fault_threshold", 3)),
+        )
         self._lock = threading.Lock()
         self.sprint_lock = threading.Lock()
         self._suspend_lock = threading.Lock()
@@ -425,6 +533,7 @@ class AgentMeshManager:
         self._feedback_versions = {}
         self._ledger_receipts: set[tuple[str, str]] = set()
         self._runners: dict[str, _WorkerRunner] = {}
+        self._inbox_wakes: dict[tuple[Path, str], _InboxWake] = {}
         self._doctor_cache: tuple[float, dict[str, Any]] = (0.0, {})
         self._native_cache: dict[str, tuple[float, tuple[dict[str, Any], list[dict[str, Any]]]]] = {}
         self._ws_signals_cache: dict[str, tuple[float, dict[str, Any]]] = {}
@@ -446,16 +555,190 @@ class AgentMeshManager:
                 hub = self._hubs[key] = EventHub(Path(key), store)
             return hub
 
-    def board_post(self, ws: Path, **message) -> dict[str, Any]:
+    def board_post(self, ws: Path, *, dispatch_inboxes: bool = True, **message) -> dict[str, Any]:
         def wake(target_ids, row):
             with self._lock:
                 runners = [self._runners.get(agent_id) for agent_id in target_ids]
             woken = [runner.agent_id for runner in runners
                      if runner and runner.store.workspace == ws.resolve() and runner.wake_for_board()]
+            if dispatch_inboxes:
+                self.process_pending_inboxes(ws)
             self._notify()
             return woken
 
         return blackboard.post_board_message(self._store(ws), wake_callback=wake, **message)
+
+    def process_pending_inboxes(self, workspace: Path) -> int:
+        """Dispatch eligible inboxes and return the number of background wakes scheduled."""
+        if self._peer_stopped.is_set():
+            return 0
+        store = self._store(workspace)
+        ws = store.workspace
+        inbox_runtime.fire_due_timers(store)
+        pending = inbox_runtime.pending_inboxes(store)
+        if not pending:
+            return 0
+        reviewers = {}
+        reviewer_ids = set()
+        if any(key.startswith(("reviewer:", "reviewer-seat:")) for key in pending):
+            suspended = self.suspended_keys(ws)
+            seats = store.list_agents(include_stopped=False, limit=-1)
+            # An explicit reviewer owns the problem inbox when a calibration seat also exists.
+            for seat in sorted(seats, key=lambda row: row["role_label"] != "bench_reviewer"):
+                if (seat["lifecycle_mode"] == SLEEP_WAKE and seat["driver"] not in suspended
+                        and f"{seat['driver']}:{seat['model']}" not in suspended):
+                    reviewers.setdefault(seat["problem"].casefold(), seat["agent_id"])
+                    reviewer_ids.add(seat["agent_id"])
+        scheduled = 0
+        with self._lock:
+            if self._peer_stopped.is_set():
+                return 0
+            active = {wake.agent_id for (root, _), wake in self._inbox_wakes.items() if root == ws}
+            for key in pending:
+                role, _, target = key.partition(":")
+                if role == "reviewer":
+                    agent_id = reviewers.get(target.casefold())
+                elif role == "reviewer-seat" and target in reviewer_ids:
+                    agent_id = target
+                elif role == "dreamer" and target:
+                    agent_id = key
+                else:
+                    continue
+                if not agent_id or agent_id in active or (ws, key) in self._inbox_wakes:
+                    continue
+                wake = _InboxWake(agent_id)
+                wake.thread = threading.Thread(target=self._consume_inbox, args=(store, key, wake),
+                                               name=f"inbox-{key}", daemon=True)
+                self._inbox_wakes[ws, key] = wake
+                wake.thread.start()
+                active.add(agent_id)
+                scheduled += 1
+        return scheduled
+
+    def _consume_inbox(self, store: AgentBusStore, key: str, wake: _InboxWake) -> None:
+        ws, agent_id = store.workspace, wake.agent_id
+        claimed = False
+        try:
+            if wake.cancel.wait(INBOX_COALESCE_SEC):
+                return
+            role, problem = key.split(":", 1)
+            rec = store.get_agent(agent_id) if role != "dreamer" else None
+            if role != "dreamer" and (not rec or rec["status"] != "sleeping" or
+                                      self.is_target_suspended(ws, rec["driver"], rec["model"])):
+                return
+            # Keep a live owner exclusive even if a slow tool call outlasts the database lease.
+            lease_id = agent_id if rec else f"inbox-{uuid.uuid5(uuid.NAMESPACE_OID, key).hex}"
+            try:
+                lease = claim_runner(store.db_path.parent, lease_id)
+            except RuntimeError:
+                return
+            with lease:
+                if wake.cancel.is_set():
+                    return
+                batch = inbox_runtime.claim_batch(store, key, agent_id, lease_sec=900)
+                if not batch:
+                    return
+                claimed = True
+                event_ids = [row["id"] for row in batch]
+                try:
+                    if rec:
+                        self._review_inbox(store, rec, wake, batch)
+                    else:
+                        self._dream_inbox(ws, problem, batch, wake.cancel)
+                    if wake.cancel.is_set():
+                        inbox_runtime.fail_batch(store, event_ids, agent_id, error="Wake cancelled", requeue=True)
+                    else:
+                        inbox_runtime.complete_batch(store, event_ids, agent_id)
+                except Exception as exc:
+                    rate_limited = isinstance(exc, _TurnRateLimited) or (
+                        isinstance(exc, _ProviderDegraded) and not PROVIDER_FAULT.search(str(exc)))
+                    inbox_runtime.fail_batch(store, event_ids, agent_id, error=str(exc)[:600],
+                                             requeue=wake.cancel.is_set() or rate_limited)
+                    if isinstance(exc, _ProviderDegraded) and rec:
+                        self.suspend_driver(ws, rec["driver"], str(exc), model=rec["model"])
+        except Exception:
+            _LOG.exception("Inbox wake failed for %s", key)
+        finally:
+            with self._lock:
+                self._inbox_wakes.pop((ws, key), None)
+            self._notify()
+            if claimed and not wake.cancel.is_set():
+                # Events arriving during the leased batch are eligible as soon as it finishes.
+                self.process_pending_inboxes(ws)
+
+    def _review_inbox(self, store: AgentBusStore, rec: dict[str, Any], wake: _InboxWake,
+                      batch: list[dict[str, Any]]) -> None:
+        ws, agent_id, problem = store.workspace, rec["agent_id"], rec["problem"]
+        turn_count = int(rec.get("turn_count") or 0) + 1
+        events = []
+        for row in batch:
+            payload = row["payload"]
+            ref = f" · board #{payload['board_seq']}" if payload.get("board_seq") else ""
+            body = payload.get("body") or json.dumps(payload, ensure_ascii=False)
+            events.append(f"[{row['event_type']}{ref}] {str(body)[:2500]}")
+        messages = store.list_messages(agent_id=agent_id, direction="orch_to_worker", limit=1)
+        instructions = messages[0]["body"] if messages and messages[0]["kind"] == "task" else ""
+        # Rebuild the memory prefix for each wake. The event batch always comes last.
+        prompt = "\n\n".join((redlines.read_redlines(ws), war_room.read_war_room(ws, problem),
+                              f"{problem} · {rec['role_label']}\n{REVIEWER_BRIEF}\n"
+                              "Read linked calibration evidence in your inbox and handle this event batch.",
+                              instructions,
+                              "\n\n".join(events)))
+
+        def set_status(status):
+            if not _update_live_agent(store, agent_id, status=status, turn_count=turn_count, error=""):
+                wake.cancel.set()
+                raise InterruptedError("Reviewer seat stopped")
+            self._notify()
+
+        def send():
+            with wake.adapter_lock:
+                if wake.cancel.is_set():
+                    raise InterruptedError("Reviewer wake cancelled")
+                if wake.adapter is None:
+                    wake.adapter = self._build_adapter(
+                        ws, Path(rec["worktree"] or ws), rec["driver"], agent_id,
+                        resolve_session_logs_dir() / f"mesh-{agent_id}.jsonl", model=rec["model"] or None,
+                        worktree_mode=rec["worktree_mode"], role_label=rec["role_label"],
+                    )
+                    wake.adapter.on_spawn = lambda pid, pgid: store.update_agent(agent_id, pid=pid, pgid=pgid)
+                adapter = wake.adapter
+            return adapter.send_turn(prompt)
+
+        try:
+            reply = _pooled_turn(self.concurrency_pool, rec["driver"], rec["model"], agent_id, P1_REVIEWER,
+                                 wake.cancel, lambda: set_status("queued"), lambda: set_status("working"), send)
+        finally:
+            try:
+                wake.stop_adapter()
+            finally:
+                _update_live_agent(store, agent_id, status="sleeping", pid=None, pgid=None, native_session_id="",
+                                   context_percent=None, last_tool="")
+        if reply and not wake.cancel.is_set():
+            peer.result_row(store, ws, agent_id=agent_id, text=reply, direction="squad_note",
+                            commit_sha=rec["last_commit_sha"], problem=problem)
+
+    def _dream_inbox(self, ws: Path, problem: str, batch: list[dict[str, Any]], cancel: threading.Event) -> None:
+        reasons = list(dict.fromkeys(row["event_type"] for row in batch))
+        key = f"dreamer:inbox:{batch[0]['id']}:{batch[-1]['id']}"
+        drift = next((row for row in reversed(batch) if row["event_type"] == "DRIFT_ALERT"), None)
+        trigger = {**drift["payload"], "drift_alert": True} if drift else batch[-1]["payload"]
+        result = self.run_dream(ws, problem, reason=reasons[0], cancel_event=cancel,
+                                trigger_meta={**trigger, "events": reasons, "dedup_key": key})
+        if result["changed"] or result["split_opportunity"] or result["refuted_count"] > 0:
+            summary = result["summary"]
+            if result["split_opportunity"]:
+                summary += " Compare the distinct per-case winners in WAR_ROOM.md for a split."
+            self.board_post(ws, scope=problem, author_id="dreamer", author_role="dreamer", tag="INSIGHT",
+                            body=summary, mentions=[f"@{problem}:architects"], event_key=key)
+
+    def run_dream(self, ws: Path, problem: str, *, reason: str, trigger_meta: dict[str, Any],
+                  cancel_event: threading.Event | None = None) -> dict[str, Any]:
+        """Run the local reconciliation at dreamer priority, including before a seat handoff."""
+        with self.concurrency_pool.acquire("local", "dreamer", priority=P3_DREAMER,
+                                           agent_id=inbox_runtime.dreamer_inbox_key(problem),
+                                           cancel_event=cancel_event):
+            return dreamer.run_dream(ws, problem, reason=reason, trigger_meta=trigger_meta)
 
     def board_read(self, ws: Path, **filters) -> dict[str, Any]:
         return blackboard.read_board_messages(self._store(ws), **filters)
@@ -492,7 +775,8 @@ class AgentMeshManager:
         mod = str(model or "").strip()
         if AUTH_BILLING_FAULT.search(str(reason or "")):
             return drv, ""
-        if mod and (QUOTA_CAPACITY_FAULT.search(str(reason or "")) or not str(reason or "").strip()):
+        text = str(reason or "")
+        if mod and (QUOTA_CAPACITY_FAULT.search(text) or RATE_LIMIT_FAULT.search(text) or not text.strip()):
             return f"{drv}:{mod}", mod
         return drv, ""
 
@@ -570,6 +854,7 @@ class AgentMeshManager:
             self.last_outage_resume = self.resume_after_outage(ws, drv, model=mod)
         except Exception as exc:  # recovery must never turn a lifted suspension into an error
             self.last_outage_resume = {"resumed_seats": [], "orchestrator": "", "error": str(exc)[:200]}
+        self.process_pending_inboxes(ws)
         return True
 
     OUTAGE_FOLLOWUP = "The provider is available again. Resume your current experiment where you left it."
@@ -620,7 +905,9 @@ class AgentMeshManager:
                      *, resume: bool = False) -> _WorkerRunner:
         runner = _WorkerRunner(
             agent_id, store, adapter, self._notify, resume=resume,
-            on_fault=lambda drv, err: self.suspend_target(ws, drv, str(getattr(adapter, "model", "") or ""), err),
+            concurrency_pool=self.concurrency_pool,
+            on_state_change=lambda **fields: _update_live_agent(store, agent_id, **fields),
+            on_fault=lambda drv, err: self.suspend_driver(ws, drv, err, model=str(getattr(adapter, "model", "") or "")),
         )
         runner.on_turn_end = lambda: self._flush_peer(ws, agent_id)
         return runner
@@ -680,11 +967,15 @@ class AgentMeshManager:
                     "reason": text,
                     "driver": drv,
                     "model": scoped_model,
+                    "outage_id": uuid.uuid4().hex,
                 }
                 doc[key] = entry
                 self._write_suspensions(ws, doc)
         store = self._store(ws)
         target_label = f"{drv}:{scoped_model}" if scoped_model else drv
+        outbox.emit_outbox(store, "PROVIDER_DEGRADED", f"Provider suspended: {target_label}", entry["reason"],
+                           severity="warning", meta={"driver": drv, "model": scoped_model, "since": entry["since"]},
+                           dedup_key=f"outbox:provider:{key}:{entry.get('outage_id') or entry['since']}")
         if fresh:
             store.append_message(
                 "platform", "worker_to_orch", "error",
@@ -698,6 +989,14 @@ class AgentMeshManager:
                 and (not scoped_model or str(getattr(r.adapter, "model", "") or "") == scoped_model)
                 and r._thread is not threading.current_thread()
             ]
+            wakes = [wake for (root, _), wake in self._inbox_wakes.items() if root == ws]
+        for wake in wakes:
+            if wake.thread is threading.current_thread():
+                continue
+            seat = store.get_agent(wake.agent_id)
+            if seat and seat["driver"] == drv and (not scoped_model or seat["model"] == scoped_model):
+                wake.cancel.set()
+                wake.stop_adapter()
         stopped = []
         for runner in runners:
             rec = store.get_agent(runner.agent_id) or {}
@@ -750,9 +1049,10 @@ class AgentMeshManager:
                                        problem=str(record.get("problem") or ""), event_key=f"test:{request_id}")
             if msg and not record.get("observed"):
                 rec = store.get_agent(agent_id)
-                if rec and rec.get("status") == "idle":
+                if rec and (rec.get("status") == "idle" or rec.get("lifecycle_mode") == SLEEP_WAKE):
                     try:
-                        self._enqueue_to_worker(ws, rec, f"{line} Full digest: test_wait request_id={request_id}")
+                        self._enqueue_to_worker(ws, rec, f"{line} Full digest: test_wait request_id={request_id}",
+                                                inbox_event="TEST_RESULT", event_key=f"inbox:test:{request_id}")
                     except Exception:
                         pass
             test_runs.mark_delivered(ws, request_id)
@@ -762,6 +1062,14 @@ class AgentMeshManager:
         return delivered
 
     def deliver_judgements(self, ws: Path, threshold: float) -> None:
+        ws = Path(ws).expanduser().resolve()
+        try:
+            self._deliver_judgements(ws, threshold)
+        finally:
+            # The daemon calls this on every queue tick, even when the receipt journal is unchanged.
+            self.process_pending_inboxes(ws)
+
+    def _deliver_judgements(self, ws: Path, threshold: float) -> None:
         ledger = ws / "results/submit-queue-outcome.jsonl"
         if not ledger.is_file():
             return
@@ -794,6 +1102,11 @@ class AgentMeshManager:
                 first_recent = next((i for i, (row, _) in enumerate(results) if receipt_stamp(row) >= cutoff), len(results))
                 calibration_start = max(0, first_recent - MAX_BACKFILL_CALIBRATION)
             gains = ledger_auto.guard(epoch_gains, rows, gamma) or {}
+            from scheduler import receipts
+
+            dream_threshold = max(1, int(_cfg.ConfigRepository.load().get("always_on", {}).get(
+                "dreamer_no_gain_threshold", 3)))
+            no_gain = 0
             calibration_seqs = []
             for i, (row, events) in enumerate(results):
                 if events and (latest_stamp - receipt_stamp(row)).total_seconds() > 86400:
@@ -805,6 +1118,15 @@ class AgentMeshManager:
                     if ledger_auto.guard(ledger_auto.on_receipt, ws, title, row, agent, gain=gain, prior=prior):
                         self._ledger_receipts.add((title, sid))
                 body = f"{title} {sha[:7]} · {row['status']} · score {row.get('score')} · submission {sid}"
+                facts = {"submission_id": sid, "sha": sha, "status": row["status"], "score": row.get("score"),
+                         "agent_id": agent or ""}
+                outbox.emit_outbox(store, "OFFICIAL_RECEIPT", f"Official receipt for {title}", body,
+                                   problem=title, meta=facts, dedup_key=f"outbox:receipt:{sid}")
+                no_gain = 0 if receipts.beat_board(row) else no_gain + 1
+                if no_gain == dream_threshold:
+                    inbox_runtime.enqueue_event(store, inbox_runtime.dreamer_inbox_key(title), "NO_GAIN",
+                                                {**facts, "no_gain_streak": no_gain},
+                                                dedup_key=f"dreamer:no-gain:{sid}")
                 revision = ":unscored" if row["status"] == "Pass" and row.get("score") is None else ""
                 board_key = f"board:receipt:{sid}{revision}"
                 if not store.has_board_message(board_key):
@@ -813,8 +1135,10 @@ class AgentMeshManager:
                     except (OSError, TypeError, KeyError, ValueError):
                         board_body, meta = body, {"submission_id": sid, "sha": sha, "status": row["status"],
                                                   "score": row.get("score"), "per_case": [], "drift_alerts": []}
-                    self.board_post(ws, scope=title, author_id="platform", author_role="platform",
+                    meta["drift_alerts"] = meta.get("drift_alerts") or row.get("drift_alerts") or row.get("drift_alert") or []
+                    self.board_post(ws, dispatch_inboxes=False, scope=title, author_id="platform", author_role="platform",
                                     tag="RECEIPT", body=board_body, meta=meta, event_key=board_key,
+                                    reviewer_event_type="JUDGE_RECEIPT",
                                     mentions=[f"@{title}:reviewer", f"@{title}:architects", "@orchestrator"])
                 if author and i >= calibration_start:
                     key = f"calibration:{sid}:{sha}:{author}{revision}"
@@ -828,6 +1152,12 @@ class AgentMeshManager:
                     from ..services.queue_service import check_commit_safety_gate
                     if sha and check_commit_safety_gate(ws, title, sha):
                         events.append(("escape_zero", "Review the local/online divergence, add a regression case, and assign an independent KB review."))
+                        outbox.emit_outbox(store, "ESCAPE_DETECTED", f"Online escape for {title}", body,
+                                           problem=title, severity="warning", meta=facts,
+                                           dedup_key=f"outbox:escape:{sid}")
+                        self.board_post(ws, dispatch_inboxes=False, scope=title, author_id="platform",
+                                        author_role="platform", tag="ESCAPE",
+                                        body=body, meta=facts, event_key=f"board:escape:{sid}")
                 if agent:
                     self._note_boundary(agent, "judged")  # a hypothesis just got its conclusion
                     feedback = body + " " + " ".join(message for _, message in events)
@@ -835,10 +1165,16 @@ class AgentMeshManager:
                                                problem=title, commit_sha=sha, event_key=f"receipt:{sid}:{agent}{revision}")
                     if msg:
                         target = store.get_agent(agent)
-                        if target:
+                        if target and target["lifecycle_mode"] != SLEEP_WAKE:
                             self._enqueue_to_worker(ws, target, feedback, spawn_runner=False)
                         self._notify()
                 for kind, message in events:
+                    if kind == "stagnation":
+                        outbox.emit_outbox(store, "STAGNATION_HANDOFF", f"Stagnation handoff for {title}",
+                                           f"{body} {message}", problem=title, meta=facts,
+                                           dedup_key=f"outbox:stagnation:{sid}")
+                        inbox_runtime.enqueue_event(store, inbox_runtime.dreamer_inbox_key(title), "STAGNATION",
+                                                    facts, dedup_key=f"dreamer:stagnation:{sid}")
                     msg = store.append_message(agent or "platform", "worker_to_orch", kind, body + " " + message,
                                                problem=title, priority="strategic", commit_sha=sha,
                                                event_key=f"strategy:{sid}:{kind}")
@@ -851,7 +1187,7 @@ class AgentMeshManager:
                         f"starting at since_seq={calibration_seqs[0] - 1} through seq {calibration_seqs[-1]}. "
                         "Use the linked reports to assess coverage, then send actionable findings to your teammates.")
                 author_rec = store.get_agent(author)
-                if author_rec:
+                if author_rec and author_rec["lifecycle_mode"] != SLEEP_WAKE:
                     self._enqueue_to_worker(ws, author_rec, note, squad=True, spawn_runner=False)
                 self._notify()
         self._feedback_versions[ws] = version
@@ -896,7 +1232,7 @@ class AgentMeshManager:
         return reaped
 
     def guide_stuck_seats(self, ws: Path, *, force: bool = False) -> dict[str, Any]:
-        """4.4 P30-P32: classify live seats, refresh their dossiers, issue and deliver guide cards.
+        """4.4 P30-P32: classify live seats, issue and deliver guide cards.
 
         Throttled to ``guidance.tick_sec`` inside ``guidance.monitor.tick``; it never raises.
         """
@@ -968,7 +1304,15 @@ class AgentMeshManager:
             with lease:
                 reap_groups(aid, groups.get(aid, set()))
                 current = store.get_agent(aid)
-                if current and current["status"] not in ("stopped", "error"):
+                if current and current["lifecycle_mode"] == SLEEP_WAKE and current["status"] != "stopped":
+                    with closing(store._connect()) as conn:
+                        leased = conn.execute("SELECT id FROM event_inbox WHERE lease_owner = ? AND status = 'leased'",
+                                              (aid,)).fetchall()
+                    inbox_runtime.fail_batch(store, [row["id"] for row in leased], aid,
+                                             error="Previous reviewer runtime ended", requeue=True)
+                    store.update_agent(aid, status="sleeping", error="", pid=None, pgid=None, last_tool="",
+                                       native_session_id="", context_percent=None)
+                elif current and current["status"] not in ("stopped", "error"):
                     error = "Previous worker runtime ended; send a follow-up to resume this seat."
                     store.update_agent(aid, status="error", error=error, pid=None, pgid=None, last_tool="")
                 elif current:
@@ -1185,6 +1529,10 @@ class AgentMeshManager:
         safe_role = re.sub(r"[^A-Za-z0-9._-]+", "-", (role_label or "worker").strip().lower()).strip("-")[:20] or "worker"
         if safe_role == "bench-reviewer":
             safe_role = "bench_reviewer"
+        cfg = _cfg.ConfigRepository.load()
+        lifecycle_mode = worker_lifecycle(
+            safe_role, reviewer_sleep_wake=bool(cfg.get("always_on", {}).get("reviewer_sleep_wake", True)) and bool(problem.strip()),
+        )
         raw_driver = str(driver or "").strip().lower()
         raw_model = str(model or "").strip()
         if raw_driver and raw_driver not in VALID_DRIVERS:
@@ -1223,7 +1571,8 @@ class AgentMeshManager:
                 "subagents, and only dispatch Claude after an administrator enables it "
                 "(`PARHELION_ALLOW_CLAUDE_WORKERS=1` or config allow_claude_workers=true)."
             )
-        if not str(task or "").strip():
+        task = str(task or "").strip()
+        if not task and lifecycle_mode != SLEEP_WAKE:
             raise ValueError("task prompt must be non-empty")
 
         if self.is_target_suspended(ws, drv_kind, resolved_model or ""):
@@ -1239,7 +1588,6 @@ class AgentMeshManager:
             if live_count >= self.max_workers:
                 raise RuntimeError(f"External worker limit reached ({live_count}/{self.max_workers}); stop an idle worker first.")
         if is_aux_role:
-            cfg = _cfg.ConfigRepository.load()
             agents_cfg = cfg.get("agents") if isinstance(cfg.get("agents"), dict) else {}
             raw_cap = agents_cfg.get("max_aux_workers", 4)
             try:
@@ -1278,29 +1626,6 @@ class AgentMeshManager:
             wt = ws
 
         branch, sha7 = _git_branch_and_sha(wt)
-        worker_prompt = (
-            f"{prob_title or ws.name} · {safe_role}\n{task.strip()}\n\n"
-            "Use Parhelion for tests and candidate submissions. Use squad to share findings with teammates."
-        )
-        if safe_role in SEAT_CONTRACTS and (prob_title or safe_role == "knowledge"):
-            # 4.3 P26 item 8: race/recon/integrator/knowledge seats get their own contract under the same
-            # 1.5 KB cap, instead of the generic worker brief.
-            worker_prompt = compose_seat_contract(ws, safe_role, problem=prob_title, worktree=wt, branch=branch,
-                                                  goal=task.strip())
-        elif safe_role in BENCH_CALIBRATOR_ROLES and prob_title:
-            worker_prompt = compose_bench_author_brief(ws, prob_title) + "\n\n" + task.strip()
-            if safe_role == "bench_reviewer":
-                worker_prompt += "\n\n" + REVIEWER_BRIEF
-        elif prob_title:
-            try:
-                worker_prompt = compose_session_brief(ws, prob_title, goal=task.strip(), worktree=wt, branch=branch,
-                                                      role=safe_role, agent_id=agent_id,
-                                                      include_startup_pack=True, driver=drv_kind,
-                                                      handover=handover)
-            except Exception:
-                pass
-        if handover and safe_role in SEAT_CONTRACTS:
-            worker_prompt = worker_prompt + "\n\n" + str(handover).strip()
         rec = store.create_agent({
             "agent_id": agent_id,
             "driver": drv_kind,
@@ -1313,12 +1638,38 @@ class AgentMeshManager:
             "worktree": str(wt),
             "worktree_mode": mode,
             "branch": branch,
-            "status": "spawning",
+            "status": "sleeping" if lifecycle_mode == SLEEP_WAKE else "spawning",
+            "lifecycle_mode": lifecycle_mode,
             "last_commit_sha": sha7,
         })
         if rec["agent_id"] != agent_id:
             return {"ok": rec["status"] != "error", "agent": rec, "reused": True}
-        msg = store.append_message(agent_id, "orch_to_worker", "task", task.strip(), problem=prob_title or ws.name)
+        msg = store.append_message(agent_id, "orch_to_worker", "task", task, problem=prob_title or ws.name) if task else None
+        if lifecycle_mode == SLEEP_WAKE:
+            self.process_pending_inboxes(ws)
+            self._notify()
+            return {"ok": True, "agent": rec, "message": msg}
+        worker_prompt = (
+            f"{prob_title or ws.name} · {safe_role}\n{task}\n\n"
+            "Use Parhelion for tests and candidate submissions. Use squad to share findings with teammates."
+        )
+        if safe_role in SEAT_CONTRACTS and (prob_title or safe_role == "knowledge"):
+            worker_prompt = compose_seat_contract(ws, safe_role, problem=prob_title, worktree=wt, branch=branch,
+                                                  goal=task)
+        elif safe_role in BENCH_CALIBRATOR_ROLES and prob_title:
+            worker_prompt = compose_bench_author_brief(ws, prob_title) + "\n\n" + task
+            if safe_role == "bench_reviewer":
+                worker_prompt += "\n\n" + REVIEWER_BRIEF
+        elif prob_title:
+            try:
+                worker_prompt = compose_session_brief(ws, prob_title, goal=task, worktree=wt, branch=branch,
+                                                      role=safe_role, agent_id=agent_id,
+                                                      include_startup_pack=True, driver=drv_kind,
+                                                      handover=handover)
+            except Exception:
+                pass
+        if handover and safe_role in SEAT_CONTRACTS:
+            worker_prompt = worker_prompt + "\n\n" + str(handover).strip()
         log_path = resolve_session_logs_dir() / f"mesh-{agent_id}.jsonl"
         try:
             with self._lock:
@@ -1353,7 +1704,7 @@ class AgentMeshManager:
         return out
 
     def _enqueue_to_worker(self, ws, rec, message, *, interrupt=False, squad=False, explicit=False,
-                           spawn_runner=True) -> dict[str, Any]:
+                           spawn_runner=True, inbox_event="FOLLOWUP", event_key=None) -> dict[str, Any]:
         """Wake a worker with `message`. Never wakes stopped seats or seats of a suspended driver.
 
         Error seats are skipped unless an explicit orchestrator follow-up resumes them.
@@ -1363,6 +1714,27 @@ class AgentMeshManager:
         agent_id = rec["agent_id"]
         if self.is_target_suspended(ws, rec.get("driver") or "", rec.get("model") or ""):
             return {"ok": False, "reason": "driver suspended"}
+        if rec.get("lifecycle_mode") == SLEEP_WAKE:
+            # Directed follow-ups must reach the named seat even if another reviewer owns the board inbox.
+            key = f"reviewer-seat:{agent_id}"
+            with self._lock:
+                current = store.get_agent(agent_id)
+                if not current or current["status"] == "stopped":
+                    return {"ok": False, "reason": "worker stopped"}
+                if current["status"] == "error":
+                    if not explicit:
+                        return {"ok": False, "reason": "worker error"}
+                    store.update_agent(agent_id, status="sleeping", error="")
+                inbox_runtime.enqueue_event(store, key, inbox_event, {"body": message, "agent_id": agent_id},
+                                            dedup_key=event_key)
+                wake = next((job for (root, _), job in self._inbox_wakes.items()
+                             if root == store.workspace and job.agent_id == agent_id), None) if interrupt else None
+            if wake:
+                with wake.adapter_lock:
+                    if wake.adapter is not None:
+                        wake.adapter.interrupt()
+            self.process_pending_inboxes(ws)
+            return {"ok": True}
         with self._lock:
             old = self._runners.get(agent_id)
         if explicit and rec["status"] == "error" and old and spawn_runner:
@@ -1760,10 +2132,16 @@ class AgentMeshManager:
             raise KeyError(f"Unknown agent_id: {agent_id}")
         with self._lock:
             runner = self._runners.get(agent_id)
+            wakes = [wake for (root, _), wake in self._inbox_wakes.items()
+                     if root == ws and wake.agent_id == agent_id]
+            for wake in wakes:
+                wake.cancel.set()
         if runner is not None:
             runner.stop()
-        lease = claim_runner(store.db_path.parent, agent_id)
-        with lease:
+        for wake in wakes:
+            wake.stop_adapter()
+            wake.thread.join(timeout=10)
+        with self._lock, claim_runner(store.db_path.parent, agent_id):
             if not runner or rec.get("pid"):
                 reap_groups(agent_id, owned_groups({agent_id}).get(agent_id, set()))
             updated = store.update_agent(agent_id, status="stopped", pid=None, pgid=None, last_tool="")
@@ -1795,10 +2173,19 @@ class AgentMeshManager:
             self._hubs.clear()
             timers = list(self._peer_timers.values())
             self._peer_timers.clear()
+            wakes = list(self._inbox_wakes.values())
+            for wake in wakes:
+                wake.cancel.set()
         for timer in timers:
             timer.cancel()
         for hub in hubs:
             hub.stop()
+        for wake in wakes:
+            try:
+                wake.stop_adapter()
+                wake.thread.join(timeout=10)
+            except Exception:
+                _LOG.exception("Could not stop inbox wake for %s", wake.agent_id)
         # A daemon shutdown is not an administrator stopping the seat: `stopped` refuses follow-ups and
         # blocks sprint_start, so a restart used to end every worker of a running sprint (4.3 run 2).
         # The seat stays resumable, as after a crash (`recover_workers`).
@@ -1870,7 +2257,7 @@ class AgentMeshManager:
         # Cache hit/miss fields are optional: served from a background-refreshed cache, never parsed here.
         orch_usage_target = orchestrator_target(orch_session, active)
         usage_targets = [worker_target(w["agent_id"], str(w["driver"]).lower(), stopped=w.get("status") == "stopped")
-                         for w in workers]
+                         for w in workers if w["lifecycle_mode"] != SLEEP_WAKE]
         usage_fields = self._usage_monitor.fields(ws, usage_targets + ([orch_usage_target] if orch_usage_target else []))
 
         guidance = guidance_monitor.hot_fields(ws)  # 4.4 P30/P32: stuck class and active guide card
@@ -1907,6 +2294,7 @@ class AgentMeshManager:
                 "jump_mode": w_jump_mode,
                 "role_label": w["role_label"],
                 "status": w["status"],
+                "lifecycle_mode": w["lifecycle_mode"],
                 "problem": prob,
                 "collab_mode": str(w.get("collab_mode") or "solo"),
                 "axis": str(w.get("axis") or ""),
@@ -1956,6 +2344,11 @@ class AgentMeshManager:
             })
         squads.sort(key=lambda s: (-int(s["escape_locked"]), -s["difficulty"], -s["active_count"], s["problem"]))
 
+        with closing(store._connect()) as conn:
+            counts = conn.execute("""SELECT
+                (SELECT COUNT(*) FROM outbox_events WHERE acknowledged_at = '') AS outbox_unacked_count,
+                (SELECT COUNT(*) FROM pending_approvals WHERE status = 'pending') AS pending_approvals_count
+            """).fetchone()
         return {
             "orchestrator": {
                 "driver": active,
@@ -1976,6 +2369,9 @@ class AgentMeshManager:
             "squads": squads,
             "strategic_alerts": strategic_alerts[:12],
             "workers": worker_rows,
+            "external_workers": worker_rows,
+            "concurrency_pool": self.concurrency_pool.snapshot(),
+            **dict(counts),
             "pulses": pulses,
             "suspensions": self.suspension_rows(ws, all_workers),
             "latest_seq": store.latest_seq(),

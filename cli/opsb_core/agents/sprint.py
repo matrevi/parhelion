@@ -21,6 +21,7 @@ from ..drivers.registry import get_active_driver_kind, resolve_role_target
 from ..services.contest_service import resolve_workspace_meta
 from . import seat_plan
 from .seat_plan import DEVICE_HINT, MODES, expand_seats, normalize_specs, orthogonal_direction, replace_handover
+from .seat_plan import seat_is_live, worker_lifecycle
 from .seat_plan import seat_of, sprint_seats, track_name
 
 HANDOFF_DIRECTIVE = (
@@ -67,7 +68,7 @@ def scout_seat(ws: Path, title: str, occupied: dict[tuple[str, str], dict[str, A
     Its task is the scout contract goal plus the platform's latest question for the problem.
     """
     name, n = "scout", 1
-    while (title, name) in occupied and occupied[(title, name)]["status"] in ("stopped", "error"):
+    while (title, name) in occupied and not seat_is_live(occupied[(title, name)]):
         n += 1
         name = f"scout-{n}"
     try:
@@ -88,7 +89,7 @@ def calibrator_seat(title: str, occupied: dict[tuple[str, str], dict[str, Any]],
     """Read-only bench calibrator seat of one problem: ``calibrator`` while live, else ``calibrator-N``."""
     stem = "reviewer" if role == "bench_reviewer" else "calibrator"
     name, n = stem, 1
-    while (title, name) in occupied and occupied[(title, name)]["status"] in ("stopped", "error"):
+    while (title, name) in occupied and not seat_is_live(occupied[(title, name)]):
         n += 1
         name = f"{stem}-{n}"
     return {
@@ -99,13 +100,14 @@ def calibrator_seat(title: str, occupied: dict[tuple[str, str], dict[str, Any]],
         "track": track_name(name),
         "mode": role,
         "testable": True,
+        "lifecycle_mode": worker_lifecycle(role),
     }
 
 
 def architect_seat(title: str, occupied: dict[tuple[str, str], dict[str, Any]]) -> dict[str, Any]:
     """The first-principles architect seat of one problem: ``architect`` while live, else next ``architect-N``."""
     name, n = "architect", 1
-    while (title, name) in occupied and occupied[(title, name)]["status"] in ("stopped", "error"):
+    while (title, name) in occupied and not seat_is_live(occupied[(title, name)]):
         n += 1
         name = f"architect-{n}"
     return {
@@ -116,6 +118,7 @@ def architect_seat(title: str, occupied: dict[tuple[str, str], dict[str, Any]]) 
         "track": track_name(name),
         "mode": "architect",
         "testable": True,
+        "lifecycle_mode": worker_lifecycle("architect"),
     }
 
 
@@ -151,7 +154,7 @@ def _stop_seats(manager, ws: Path, names: list[str], *, preview: bool,
         if not title and len({w["problem"] for w in hits}) > 1:
             raise ValueError(f"Seat {name!r} exists on several problems; name it as '<title>/<seat>'")
         for worker in hits:
-            live = worker["status"] not in ("stopped", "error")
+            live = seat_is_live(worker)
             slot: dict[str, Any] = {
                 "problem": worker["problem"],
                 "seat": seat_of(worker),
@@ -190,10 +193,10 @@ def _live_replacement(occupied: dict[tuple[str, str], dict[str, Any]], title: st
     start looked the old seat name up, found the stopped row and reported the problem blocked although
     its replacement was working, which invited a second ``replace`` that would restart it (4.3 run 2).
     """
-    if not existing or existing["status"] not in ("stopped", "error"):
+    if not existing or seat_is_live(existing):
         return None
     live = [w for (problem, seat), w in occupied.items()
-            if problem == title and seat.startswith("replace-") and w["status"] not in ("stopped", "error")
+            if problem == title and seat.startswith("replace-") and seat_is_live(w)
             and str(w.get("created_at") or "") > str(existing.get("created_at") or "")]
     return max(live, key=lambda w: str(w.get("created_at") or ""), default=None)
 
@@ -235,7 +238,7 @@ def _replace_seats(manager, ws: Path, titles: list[str], *, preview: bool, drive
         base = bases.get(title, "")
         repo = (ws / (problem.get("path") or title)).resolve()
         live = [w for w in workers if str(w["problem"]).lower() == title.lower()
-                and w["status"] not in ("stopped", "error")]
+                and seat_is_live(w)]
         # The replacement continues the harness of the seats it replaces; an explicit driver wins when
         # its CLI is ready here.
         drv = driver or get_active_driver_kind()
@@ -250,7 +253,7 @@ def _replace_seats(manager, ws: Path, titles: list[str], *, preview: bool, drive
             if row is None:
                 break
             prior = store.get_agent(str(row.get("agent_id") or ""))
-            if prior is not None and prior["status"] not in ("stopped", "error"):
+            if seat_is_live(prior):
                 break
             prior = None
             retry += 1
@@ -285,6 +288,7 @@ def _replace_seats(manager, ws: Path, titles: list[str], *, preview: bool, drive
             out.append(slot)
             continue
         try:
+            manager.run_dream(ws, title, reason="seat_replacement", trigger_meta={"dedup_key": key, "trigger": trigger})
             result = manager.spawn_agent(
                 ws, driver=drv, problem=title, axis=seat, seat=seat, role_label="worker",
                 task=seat_plan.TASKS["solo"] if resume_solo else REPLACE_TASK.format(title=title, direction=direction),
@@ -423,16 +427,20 @@ def start_sprint(manager, workspace: Path, *, driver: str = "", preview: bool = 
             title = plan["problem"]["title"]
             repo = (ws / (plan["problem"].get("path") or title)).resolve()
             seat = plan["seat"]
+            lifecycle = worker_lifecycle(plan["role"], reviewer_sleep_wake=bool(
+                config.get("always_on", {}).get("reviewer_sleep_wake", True)))
             slot = dict(problem=title, seat=seat, axis=seat, branch=plan["track"], role=plan["role"],
-                        mode=plan["mode"])
+                        mode=plan["mode"], lifecycle_mode=lifecycle)
             assignments.append(slot)
             existing = occupied.get((title, seat))
+            if existing:
+                slot["lifecycle_mode"] = existing.get("lifecycle_mode", lifecycle)
             successor = _live_replacement(occupied, title, existing)
             base = bases.get(title, "")
             if base:
-                live = successor or (existing if existing and existing["status"] not in ("stopped", "error") else None)
+                live = successor or (existing if seat_is_live(existing) else None)
                 slot.update(_live_binding(live, base) if live else _bound_slot(repo, plan["track"], base))
-            if plan["role"] == "scout" and existing and existing["status"] not in ("stopped", "error"):
+            if plan["role"] == "scout" and seat_is_live(existing):
                 # A live scout takes the new question as a follow-up instead of a second seat.
                 if not preview:
                     manager.send_message(ws, existing["agent_id"], plan["task"])
@@ -440,7 +448,7 @@ def start_sprint(manager, workspace: Path, *, driver: str = "", preview: bool = 
             elif successor:
                 slot.update(state="existing", agent_id=successor["agent_id"], live_seat=seat_of(successor),
                             replaces=existing["agent_id"])
-            elif existing and existing["status"] in ("stopped", "error"):
+            elif existing and not seat_is_live(existing):
                 slot.update(state="blocked", agent_id=existing["agent_id"],
                             reason=existing.get("error") or "Worker explicitly stopped")
             elif existing:
@@ -475,6 +483,7 @@ def start_sprint(manager, workspace: Path, *, driver: str = "", preview: bool = 
                         slot.update(state="blocked", reason=result.get("reason") or "driver suspended")
                         continue
                     agent = result["agent"]
+                    slot["lifecycle_mode"] = agent.get("lifecycle_mode", lifecycle)
                     occupied[(title, seat)] = agent
                     if base:
                         slot.update(branch=agent["branch"], worktree=agent["worktree"])
@@ -489,7 +498,7 @@ def start_sprint(manager, workspace: Path, *, driver: str = "", preview: bool = 
                         mode="knowledge")
             assignments.append(slot)
             existing = occupied.get((ws.name, seat))
-            if existing and existing["status"] not in ("stopped", "error"):
+            if seat_is_live(existing):
                 slot.update(state="existing", agent_id=existing["agent_id"])
             elif suspended:
                 slot.update(state="blocked", reason="driver suspended")

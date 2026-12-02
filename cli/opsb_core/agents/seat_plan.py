@@ -15,7 +15,11 @@ import re
 from pathlib import Path
 from typing import Any
 
+from ..worker_access import REVIEWER_ROLES
+
 DEVICE_HINT = " Device work: test, then test_wait."
+SLEEP_WAKE = "sleep_wake"
+POOLED_SESSION = "pooled_session"
 #: Axis names the 4.2 layout used as ``.worktrees/sprint-<axis>``; a record without a ``seat``
 #: column is still recognised through them.
 LEGACY_SEATS = ("solo", "algorithm", "dataflow", "calibration")
@@ -100,6 +104,15 @@ def seat_role(seat: str) -> str:
     return seat if seat in ("recon", "knowledge", "integrator", "race") else "worker"
 
 
+def worker_lifecycle(role: str, *, reviewer_sleep_wake: bool = True) -> str:
+    return SLEEP_WAKE if role in REVIEWER_ROLES and reviewer_sleep_wake else POOLED_SESSION
+
+
+def seat_is_live(worker: dict[str, Any] | None) -> bool:
+    # A sleeping reviewer still owns its seat even though it has no process.
+    return bool(worker and worker["status"] not in ("stopped", "error"))
+
+
 def expand_seats(mode: str, tracks: int | None = None) -> list[dict[str, Any]]:
     """The seat specs of one problem under ``mode``; ``tracks`` overrides N (race) or K (pipeline/explore)."""
     mode = str(mode or "solo").strip().lower()
@@ -149,6 +162,7 @@ def expand_seats(mode: str, tracks: int | None = None) -> list[dict[str, Any]]:
             "seat": name, "role": role, "task": task + ("" if role in NON_TEST_ROLES else DEVICE_HINT),
             "collab": "solo" if mode == "solo" else "pipeline" if mode == "pipeline" else "orthogonal",
             "track": track_name(name), "mode": mode, "testable": role not in NON_TEST_ROLES,
+            "lifecycle_mode": worker_lifecycle(role),
         })
     return out
 
@@ -169,7 +183,8 @@ def seat_of(worker: dict[str, Any]) -> str:
 def sprint_seats(workers) -> dict[tuple[str, str], dict[str, Any]]:
     """``{(problem, seat): worker}`` for the live seat of every (problem, seat), newest first."""
     seats: dict[tuple[str, str], dict[str, Any]] = {}
-    for worker in sorted(workers, key=lambda w: (w["status"] != "stopped", w["created_at"]), reverse=True):
+    for worker in sorted(workers, key=lambda w: (seat_is_live(w), w["status"] != "stopped", w["created_at"]),
+                         reverse=True):
         seat = seat_of(worker)
         if seat:
             seats.setdefault((worker["problem"], seat), worker)
