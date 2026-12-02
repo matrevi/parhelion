@@ -22,7 +22,7 @@ from __future__ import annotations
 import math
 from typing import Any
 
-from . import case_calibration, receipts
+from . import case_calibration, receipts, submit_intent
 
 Z = 1.2816  # two-sided 80% for the Gaussian fallback
 UNKNOWN_SPAN = math.log(2.0)
@@ -81,22 +81,25 @@ def _stamp(file) -> tuple[int, int]:
         return 0, 0
 
 
-def calibration_table(ws, title: str, as_of=None) -> dict[str, Any]:
-    """The problem's calibration table, cached per process until receipts or records change."""
-    key = (str(ws), title, as_of.isoformat() if as_of else None, _stamp(receipts.ledger_path(ws)),
-           _stamp(case_calibration.path(ws, title)))
-    if key not in _TABLES:
+def calibration_table(ws, title: str, as_of=None, *,
+                      exclude_forced: bool = submit_intent.DEFAULT_EXCLUDE_FORCED) -> dict[str, Any]:
+    """Cache each policy's calibration table until its receipt, queue or pair evidence changes."""
+    key = (str(ws), title, as_of.isoformat() if as_of else None, exclude_forced, _stamp(receipts.ledger_path(ws)),
+           _stamp(submit_intent.queue_path(ws)), _stamp(case_calibration.path(ws, title)))
+    table = _TABLES.get(key)
+    if table is None:
+        table = case_calibration.table(ws, title, write=as_of is None, as_of=as_of, exclude_forced=exclude_forced)
         if len(_TABLES) > 256:
             _TABLES.clear()
-        _TABLES[key] = case_calibration.table(ws, title, write=as_of is None, as_of=as_of)
-    return _TABLES[key]
+        _TABLES[key] = table
+    return table
 
 
 def build(ws, title: str, rp: dict[str, Any] | None, estimate: float, sigma: float, *,
-          shift: float = 0.0, as_of=None) -> dict[str, Any]:
+          shift: float = 0.0, as_of=None, exclude_forced: bool = submit_intent.DEFAULT_EXCLUDE_FORCED) -> dict[str, Any]:
     """The interval the gate returns with its predicted score; never raises."""
     try:
-        table = calibration_table(ws, title, as_of)
+        table = calibration_table(ws, title, as_of, exclude_forced=exclude_forced)
     except Exception:  # noqa: BLE001 - calibration is advisory; the estimate stands without it
         table = {}
     try:

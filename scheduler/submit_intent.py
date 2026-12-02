@@ -31,6 +31,7 @@ from .intent_pricing import (
 )
 
 INTENTS: tuple[str, ...] = ("exploit", "probe", "restore")
+DEFAULT_EXCLUDE_FORCED = True
 PROBE_CODE = "PROBE_INTENT"
 RESTORE_CODE = "RESTORE_INTENT"
 #: Judge verdicts after which a restore should go out without waiting for a better estimate.
@@ -80,8 +81,12 @@ def _stamp(row: dict[str, Any]) -> datetime.datetime | None:
     return _parse_iso(row.get("submitted_at") or row.get("finished_at") or row.get("queued_at"))
 
 
+def queue_path(workspace: pathlib.Path) -> pathlib.Path:
+    return pathlib.Path(workspace) / "results" / "submit-queue.jsonl"
+
+
 def queue_rows(workspace: pathlib.Path) -> list[dict[str, Any]]:
-    return _read_jsonl(pathlib.Path(workspace) / "results" / "submit-queue.jsonl")
+    return _read_jsonl(queue_path(workspace))
 
 
 def queued_intent(workspace: pathlib.Path, title: str, sha: str) -> str:
@@ -162,14 +167,11 @@ def forced(row: dict[str, Any], workspace: pathlib.Path | None = None) -> bool:
     return bool(matched) and all_forced
 
 
-#: GateConfig.calibration_excludes_forced, set by the gate before each evaluation (4.2.1 when False).
-EXCLUDE_FORCED: bool = True
-
-
-def calibration_marks(workspace: pathlib.Path, row: dict[str, Any]) -> dict[str, Any]:
-    """``{excluded, intent}`` for one receipt row: forced shots leave the calibration samples."""
+def calibration_marks(workspace: pathlib.Path, row: dict[str, Any], *,
+                      exclude_forced: bool = DEFAULT_EXCLUDE_FORCED) -> dict[str, Any]:
+    """Report the receipt's intent and whether the given calibration policy excludes it."""
     intent = receipt_intent(workspace, row)
-    return {"excluded": bool(EXCLUDE_FORCED) and forced(row, workspace), "intent": intent}
+    return {"excluded": exclude_forced and forced(row, workspace), "intent": intent}
 
 
 def has_scored_pass(outcomes: list[dict[str, Any]], title: str,

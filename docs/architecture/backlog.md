@@ -6,7 +6,7 @@
 | --- | --- | --- | --- |
 | P0 | 导入与共享状态 | `cli/opsb` 启动 `opsb_core`，`scheduler/estimator.py`、`scheduler/parhelion_paths.py` 等延迟导入 `cli.opsb_core`。两种身份及 scheduler→CLI 依赖一起盘点 | 同一进程配置及缓存只有一个实例，实际 CLI、直接 scheduler 和 bundle 均可运行 |
 | P0 | 配置与环境 | scheduler 内九份配置适配和两份入口工作区发现、集体记忆的五份默认值合并、驱动与配置仓库的重复读写已收敛。控制端与远端仍重复定义部分设备默认值 | 逐入口核对默认值和原子写入，保留隔离 home、离线脚本和已有环境变量优先级 |
-| P0 | 提交与判题 | CLI、MCP、daemon 和 history reconcile 各自持有部分派发或回写语义。统一回执读口后对照 `queue_service`、`submit_runner`、`submit_reconcile`、`sync_reconciler` 的状态迁移矩阵 | 同一 SHA 从验证到收件箱，重试/回放不重复计费及投递，best/latest 和三种 intent 均覆盖 |
+| P0 | 提交与判题 | 计分、回执归一已统一，强制回执校准策略已从进程全局改为每次判定传入。CLI、MCP、daemon 和对账仍分别负责部分派发或回写，需对照状态迁移矩阵 | 同一 SHA 从验证到收件箱，重试/回放不重复计费及投递，best/latest 和三种 intent 均覆盖 |
 | P1 | 测试与 CI | pytest 已统一发现与 CLI 导入路径并迁移 40 个 pytest 模块。独立 unittest、SSH 与设备运行器仍有专用装配。macOS 工作流在分支中已定义 | 首次托管运行确认 Python 与 Swift；后续按真实入口审计剩余测试路径与可重复耗时 |
 | P1 | 依赖方向 | `mcp/handlers_agents.py` 代理 daemon，daemon 注册 MCP 路由；`agents/manager.py`、`drivers/registry.py` 与 `guidance/monitor.py` 有相互调用。回放和知识库的边界各移除一组循环，剩 5 组，最大一组包含 97 个模块 | 协议入口只做身份、解析和接线。明确应用用例所有者，按已清理模块增加依赖方向检查 |
 | P1 | API 与数据模型 | MCP schema/角色清单、CLI argparse 和 Swift Codable 各自描述部分公共字段。热/冷队列卡还根据 badge 文本分流 | 以字段契约和真实载荷测试覆盖两端。对旧 daemon 和 CLI 载荷留兼容读口 |

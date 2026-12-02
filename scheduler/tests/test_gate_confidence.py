@@ -175,16 +175,17 @@ class CaseBenchEvidenceTest(unittest.TestCase):
 
     def test_confidence_weights_own_problem_receipts(self) -> None:
         at = datetime.datetime(2026, 11, 26, tzinfo=UTC)
-        self.est._residuals = [
+        samples = [
             {"title": "Op", "at": at, "residual": -4.0},
             {"title": "Op", "at": at, "residual": -2.0},
             {"title": "Other", "at": at, "residual": 2.0},
         ]
-        conf = self.est.prediction_confidence("Op")
+        with mock.patch.object(self.est, "_receipt_residuals", return_value=samples):
+            conf = self.est.prediction_confidence("Op")
+            early = self.est.prediction_confidence("Op", as_of=at)
         self.assertEqual(conf["n_eff"], 2.5)
         self.assertAlmostEqual(conf["mean"], (-4 - 2 + 1) / 2.5)
         self.assertIsNotNone(conf["var"])
-        early = self.est.prediction_confidence("Op", as_of=at)
         self.assertEqual(early["n_eff"], 0.0)
 
 

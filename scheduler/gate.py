@@ -217,7 +217,7 @@ class GateConfig:
     probe_min_prob: float = 0.3
     # Forced and overridden receipts stay out of the estimator residuals and the per-case calibration
     # table (R5 §7). Off: they count again, as in 4.2.1.
-    calibration_excludes_forced: bool = True
+    calibration_excludes_forced: bool = submit_intent.DEFAULT_EXCLUDE_FORCED
     # 4.3 P24 (docs/v4.3/P24-escape-health.md). Each switch restores the 4.2.1 behaviour when flipped.
     # A WA/RE whose reproducer variants pass on the bad SHA's own formal final runs releases the lock
     # for every other SHA (EXPLORE, half priority) and only keeps the bad SHA itself out.
@@ -1433,8 +1433,6 @@ class SubmissionGate:
         ``intent`` (4.3 P23) is ``exploit`` (the 4.2.1 gate), ``probe`` or ``restore``;
         ``probe_used`` lets the replay price a hypothetical probe series against the budget.
         """
-        # The estimator and the calibration table read this through submit_intent, below the gate.
-        submit_intent.EXCLUDE_FORCED = bool(self.config.calibration_excludes_forced)
         canonical_sha = resolve_sha(self.workspace, title, sha)
         ov = self._find_override(title, canonical_sha)
         ov_action = ov.get("action")
@@ -1452,6 +1450,7 @@ class SubmissionGate:
             # 4.3 P29: measured judge jitter (on) and the two-tier cross-generation prediction (off).
             jitter_from_noise=self.config.jitter_sigma_from_judge_noise,
             ranking_v2=self.config.ranking_v2,
+            exclude_forced=bool(self.config.calibration_excludes_forced),
         )
         ledger = self.estimator.get_problem_ledger(
             title,

@@ -520,9 +520,8 @@ class SchedulerEngine:
         held_cache = _QueueViewCache(self.state_dir / "held_verdict_cache.json", 200)
         pending_cache = _QueueViewCache(self.state_dir / "pending_verdict_cache.json", 64)
         excludes_forced = bool(self.gate.config.calibration_excludes_forced)
-        submit_intent.EXCLUDE_FORCED = excludes_forced
         # Older receipts can get their intent and force flags from the queue.
-        calibration_marks = tuple(submit_intent.calibration_marks(self.workspace, row)
+        calibration_marks = tuple(submit_intent.calibration_marks(self.workspace, row, exclude_forced=excludes_forced)
                                   for row in outcomes if row.get("status") == "Pass")
         shared_sig = (str(self.workspace), self._queue_model_sig, _queue_model_evidence(results),
                       calibration_marks)
@@ -780,6 +779,7 @@ class SchedulerEngine:
                     fast_cached_cal=True,
                     jitter_from_noise=jitter_from_noise,
                     ranking_v2=ranking_v2,
+                    exclude_forced=excludes_forced,
                 )
                 fields = _queue_estimate_fields(est)
                 fields["no_perf_telemetry"] = "no perf telemetry" in est.detail.lower()

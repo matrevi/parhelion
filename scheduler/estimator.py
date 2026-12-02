@@ -280,7 +280,7 @@ _EXEC_ROW_RE = re.compile(
 _RUNTIME_SOC_RE = re.compile(r"^RUNTIME_SOC=(\S+)")
 
 
-from . import paired_timing, pairing, plausibility, predict_interval, ranking, receipt_predict, receipts, timing
+from . import paired_timing, pairing, plausibility, predict_interval, ranking, receipt_predict, receipts, submit_intent, timing
 from .parhelion_paths import atomic_write_json, device_setting, get_parhelion_home, load_problem_manifest, read_json_safe
 
 _FP_CACHE: dict[str, str | None] = {}
@@ -723,6 +723,7 @@ class ScoreEstimator:
         self.workspace = workspace.resolve()
         self.verified_escapes = verified_escapes if verified_escapes is not None else {}
         self._calibrator: Any = None
+        self._residuals_by_policy: dict[tuple[str, bool], list[dict[str, Any]]] = {}
         self.problems_meta = self._load_problems()
         self.public_tbest = self._load_public_tbest()
         self.frontier = self._load_frontier()
@@ -1384,26 +1385,21 @@ class ScoreEstimator:
                                          ledger.public_score, ledger.hidden_score, submitted)
         return None if cb is None else {"projected": cb["projected"], "local_quality": cb["local_quality"]}
 
-    def _receipt_residuals(self, method: str = CASE_BENCH_METHOD) -> list[dict[str, Any]]:
+    def _receipt_residuals(self, method: str = CASE_BENCH_METHOD, *,
+                           exclude_forced: bool = submit_intent.DEFAULT_EXCLUDE_FORCED) -> list[dict[str, Any]]:
         """(official score - projection) for every Pass receipt that had local evidence.
 
         The projection of ``method`` is replayed as of the submission time, so only runs finished
         before it count. Results never change once computed and are cached per receipt; keys of
         methods other than the original case-bench projection carry the method name.
         """
-        if method == CASE_BENCH_METHOD and getattr(self, "_residuals", None) is not None:
-            return self._residuals
-        by_method = getattr(self, "_residuals_by_method", None)
-        if by_method is None:
-            by_method = self._residuals_by_method = {}
-        if method in by_method:
-            return by_method[method]
+        sample_key = (method, exclude_forced)
+        if sample_key in self._residuals_by_policy:
+            return self._residuals_by_policy[sample_key]
         cache_path = self.workspace / "results" / ".case-bench-residuals.json"
         cache, _ = read_json_safe(cache_path)
         cache = cache if isinstance(cache, dict) else {}
         changed, out = False, []
-        from . import submit_intent
-
         for row in self.outcomes:
             title = row.get("title")
             score = receipts.official_score(row)  # includes receipts that did not beat the board
@@ -1412,7 +1408,7 @@ class ScoreEstimator:
             if (row.get("status") != "Pass" or not isinstance(score, (int, float)) or score <= 0
                     or submitted is None or not re.fullmatch(r"[0-9a-f]{40}", sha)):
                 continue
-            marks = submit_intent.calibration_marks(self.workspace, row)
+            marks = submit_intent.calibration_marks(self.workspace, row, exclude_forced=exclude_forced)
             if marks["excluded"]:
                 # 4.3 P23 (R5 §7): a forced or overridden shot says nothing about the estimator's
                 # own accuracy; its receipt never enters the residual sample.
@@ -1435,19 +1431,19 @@ class ScoreEstimator:
                 atomic_write_json(cache_path, cache)
             except OSError:
                 pass
-        if method == CASE_BENCH_METHOD:
-            self._residuals = out
-        by_method[method] = out
+        self._residuals_by_policy[sample_key] = out
         return out
 
     def prediction_confidence(self, title: str, as_of: datetime.datetime | None = None,
-                              method: str = CASE_BENCH_METHOD) -> dict[str, Any]:
+                              method: str = CASE_BENCH_METHOD, *,
+                              exclude_forced: bool = submit_intent.DEFAULT_EXCLUDE_FORCED) -> dict[str, Any]:
         """Effective receipt count, mean residual and residual variance (None below two samples).
 
         Receipts of this problem count once, other problems' receipts half.
         """
+        samples = self._receipt_residuals(method, exclude_forced=exclude_forced)
         weights = [(1.0 if r["title"] == title else OTHER_PROBLEM_WEIGHT, r["residual"])
-                   for r in self._receipt_residuals(method) if as_of is None or r["at"] < as_of]
+                   for r in samples if as_of is None or r["at"] < as_of]
         n_eff = sum(w for w, _ in weights)
         if n_eff <= 0:
             return {"n_eff": 0.0, "mean": 0.0, "var": None}
@@ -1587,6 +1583,8 @@ class ScoreEstimator:
         fast_cached_cal: bool = False,
         ranking_v2: bool = False,
         jitter_from_noise: bool = True,
+        *,
+        exclude_forced: bool = submit_intent.DEFAULT_EXCLUDE_FORCED,
     ) -> ScoreEstimate:
         """Estimate contemporary online score, expected delta, and uncertainty sigma.
 
@@ -1773,7 +1771,7 @@ class ScoreEstimator:
             effective_speedup = rp["geo"]
             local_quality = rp["coverage"] * (1.0 if min(rp["runs"]) >= 2 else 0.75)
             prior_var = jitter ** 2 + (1.0 + 3.0 * (1.0 - local_quality)) ** 2
-            conf = self.prediction_confidence(title, as_of, receipt_predict.METHOD)
+            conf = self.prediction_confidence(title, as_of, receipt_predict.METHOD, exclude_forced=exclude_forced)
             n_eff, k0 = conf["n_eff"], CONFIDENCE_PRIOR_WEIGHT
             calibration_samples = n_eff
             calibration_bias = round(n_eff / (n_eff + k0) * conf["mean"], 2)
@@ -1803,7 +1801,7 @@ class ScoreEstimator:
             effective_speedup = cb["effective_speedup"]
             local_quality = cb["local_quality"]
             prior_var = jitter ** 2 + (1.8 + 2.2 * (1.0 - local_quality)) ** 2
-            conf = self.prediction_confidence(title, as_of)
+            conf = self.prediction_confidence(title, as_of, exclude_forced=exclude_forced)
             n_eff, k0 = conf["n_eff"], CONFIDENCE_PRIOR_WEIGHT
             calibration_samples = n_eff
             calibration_bias = round(n_eff / (n_eff + k0) * conf["mean"], 2)
@@ -1962,7 +1960,8 @@ class ScoreEstimator:
         )
 
         interval = predict_interval.build(self.workspace, title, receipt_rp, estimated_score, sigma,
-                                          shift=calibration_bias if receipt_rp else 0.0, as_of=as_of)
+                                          shift=calibration_bias if receipt_rp else 0.0, as_of=as_of,
+                                          exclude_forced=exclude_forced)
         return ScoreEstimate(
             title=title,
             sha=canonical_sha,

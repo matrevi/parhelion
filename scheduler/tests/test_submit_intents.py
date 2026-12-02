@@ -444,12 +444,10 @@ class CalibrationExclusionTest(unittest.TestCase):
             for one in (BASE, OTHER):
                 (ws / "results" / title / one / "bench-runs").mkdir(parents=True)
             estimator = ScoreEstimator(ws)
-            try:
-                submit_intent.EXCLUDE_FORCED = False
-                with mock.patch.object(estimator, "_replay_projection", return_value={"projected": 40.0}):
-                    rows = estimator._receipt_residuals()
-            finally:
-                submit_intent.EXCLUDE_FORCED = True
+            with mock.patch.object(estimator, "_replay_projection", return_value={"projected": 40.0}):
+                self.assertEqual(estimator.prediction_confidence(title)["n_eff"], 1.0)
+                rows = estimator._receipt_residuals(exclude_forced=False)
+                self.assertEqual(estimator.prediction_confidence(title)["n_eff"], 1.0)
             self.assertEqual(sorted(r["residual"] for r in rows), [14.0, 15.0])
             self.assertIn("calibration_excludes_forced", GATE_SWITCHES)
 
