@@ -71,6 +71,21 @@ class DeviceEnvExportsTest(unittest.TestCase):
             self.assertEqual(device_env.device_env_exports(), "")
 
 
+    def test_equal_file_stamps_do_not_share_settings_between_homes(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            for name in ("one", "two"):
+                home = root / name
+                home.mkdir()
+                config = home / "config.json"
+                config.write_text(json.dumps({"device": {"work_prefix": name}}), encoding="utf-8")
+                os.utime(config, ns=(1700000000000000000, 1700000000000000000))
+            with mock.patch.dict(os.environ, {"OPSB_DEVICE_ISOLATED": "0", "OPSB_DEVICE_WORK_PREFIX": ""}):
+                for name in ("one", "two", "one"):
+                    with mock.patch.object(device_env, "parhelion_home", return_value=root / name):
+                        self.assertEqual(device_env.device_text("work_prefix"), name)
+
+
 class ProbeEnvOverrideTest(unittest.TestCase):
     """The deployed copy must accept structured settings from the environment."""
 

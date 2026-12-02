@@ -92,8 +92,7 @@ def parhelion_home() -> Path:
     return (Path.home() / ".parhelion").resolve()
 
 
-def _config_document() -> dict[str, Any]:
-    path = parhelion_home() / "config.json"
+def _config_document(path: Path) -> dict[str, Any]:
     try:
         raw = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
@@ -104,7 +103,7 @@ def _config_document() -> dict[str, Any]:
     return device if isinstance(device, dict) else {}
 
 
-_CACHE: dict[str, Any] = {"stamp": None, "value": None}
+_CACHE: tuple[tuple, dict[str, Any]] | None = None
 
 
 def _config_stamp(path: Path) -> tuple:
@@ -114,24 +113,25 @@ def _config_stamp(path: Path) -> tuple:
     except OSError:
         file_part = (0, 0)
     env_part = tuple(os.environ.get("OPSB_DEVICE_" + k.upper(), "") for k in sorted(DEFAULTS))
-    return (file_part, env_part)
+    return path, file_part, env_part
 
 
 def device_settings() -> dict[str, Any]:
     """Full merged settings map (defaults < config file < env override).
 
-    Cached on the config file's (mtime, size) plus the environment overrides, because
-    the scheduler probes call this from polling loops.
+    The cache uses the config path, file stamp and environment overrides.
     """
+    global _CACHE
     if os.environ.get("OPSB_DEVICE_ISOLATED") == "1":
         return {k: (list(v) if isinstance(v, list) else dict(v) if isinstance(v, dict) else v)
                 for k, v in DEFAULTS.items()}
     path = parhelion_home() / "config.json"
     stamp = _config_stamp(path)
-    if _CACHE["stamp"] == stamp and _CACHE["value"] is not None:
-        return dict(_CACHE["value"])
+    cached = _CACHE
+    if cached is not None and cached[0] == stamp:
+        return dict(cached[1])
     merged: dict[str, Any] = {k: (list(v) if isinstance(v, list) else v) for k, v in DEFAULTS.items()}
-    for key, value in _config_document().items():
+    for key, value in _config_document(path).items():
         if key in merged and value not in (None, ""):
             merged[key] = value
     for key in list(merged):
@@ -159,8 +159,7 @@ def device_settings() -> dict[str, Any]:
                 merged[key] = [part for part in raw.split(os.pathsep) if part]
         else:
             merged[key] = raw
-    _CACHE["stamp"] = stamp
-    _CACHE["value"] = dict(merged)
+    _CACHE = stamp, merged
     return dict(merged)
 
 
