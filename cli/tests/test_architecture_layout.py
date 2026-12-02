@@ -126,6 +126,59 @@ def test_cannlab_status_does_not_import_the_poll_worker(import_graph):
     assert "opsb_core.services.cannlab_poll" not in reachable(import_graph, "opsb_core.services.cannlab_service")
 
 
+def test_policy_and_handoff_readers_do_not_depend_on_runtime_orchestration(import_graph):
+    for reader, orchestrator in (
+        ("agents.compact_window", "agents.manager"),
+        ("drivers.availability", "drivers.registry"),
+        ("ledger.handoff", "drivers.registry"),
+        ("ledger.seed", "guidance.monitor"),
+    ):
+        assert f"opsb_core.{orchestrator}" not in reachable(import_graph, f"opsb_core.{reader}")
+    assert "opsb_core.agents.manager" not in import_graph["opsb_core.agents.sprint"]
+
+
+def test_agent_bus_and_compaction_policy_do_not_load_the_manager(tmp_path):
+    cli_dir = Path(__file__).resolve().parents[1]
+    run = """
+import sys
+
+sys.path.insert(0, sys.argv[1])
+from opsb_core.agents import AgentBusStore, compact_window
+
+assert compact_window.compact_threshold(cfg={}) == 120_000
+assert "opsb_core.agents.manager" not in sys.modules
+from opsb_core.agents import AgentMeshManager, bus_store, manager
+
+assert AgentBusStore is bus_store.AgentBusStore
+assert AgentMeshManager is manager.AgentMeshManager
+assert compact_window.compact_threshold is manager.compact_threshold
+"""
+    subprocess.run([sys.executable, "-c", run, str(cli_dir)], cwd=tmp_path, check=True,
+                   capture_output=True, text=True)
+
+
+def test_driver_availability_and_session_storage_do_not_load_the_registry(tmp_path):
+    cli_dir = Path(__file__).resolve().parents[1]
+    run = """
+import sys
+
+sys.path.insert(0, sys.argv[1])
+from opsb_core.drivers import availability, session_store
+
+assert availability.available({"agents": {"available_drivers": ["deepseek"]}}) == ["deepseek"]
+assert "opsb_core.drivers.registry" not in sys.modules
+from opsb_core.drivers import DRIVER_CLASSES, SessionRecord, VALID_DRIVERS, get_driver, registry
+
+assert SessionRecord is session_store.SessionRecord
+assert DRIVER_CLASSES is registry.DRIVER_CLASSES
+assert VALID_DRIVERS is availability.VALID_DRIVERS is registry.VALID_DRIVERS
+assert VALID_DRIVERS == ("antigravity", "codex", "claude", "pi", "deepseek")
+assert get_driver is registry.get_driver
+"""
+    subprocess.run([sys.executable, "-c", run, str(cli_dir)], cwd=tmp_path, check=True,
+                   capture_output=True, text=True)
+
+
 def test_opsb_pmu_entrypoint_does_not_load_gate_execution(tmp_path):
     entrypoint = Path(__file__).resolve().parents[1] / "opsb"
     run = """
