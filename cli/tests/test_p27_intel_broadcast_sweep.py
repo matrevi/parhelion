@@ -326,10 +326,13 @@ def test_an_old_envelope_without_evidence_reads_as_local(mesh):
            "ts": "2026-11-26T00:00:00+00:00"}
     peer.queue(ws, mate, [old])
     mgr._flush_peer(ws, mate)
-    body = _peer_rows(ws, mgr, mate)[-1]["body"]
+    # The runner may already have claimed the message before this flush.
+    assert _wait(lambda: _peer_rows(ws, mgr, mate))
+    row = _peer_rows(ws, mgr, mate)[-1]
+    body = row["body"]
     assert body.startswith("待验证 (local)")
     assert "evidence=local" in body and "pre-P27 message" in body
-    assert _peer_rows(ws, mgr, mate)[-1]["evidence_class"] == "local"
+    assert row["evidence_class"] == "local"
 
 
 def test_the_squad_schema_carries_the_evidence_object_and_both_roles():
