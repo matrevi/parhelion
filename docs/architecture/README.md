@@ -80,6 +80,7 @@ CI 运行 `python scripts/architecture_audit.py --check-directory-names`，检�
 | 候选与在途提交 | 队列服务在 `.submit-queue-io.lock` 下改写候选。`inflight_io` 管每账号在途文件，[quota_helpers](../../cli/opsb_core/services/quota_helpers.py) 统一账号归属、用量与冷却，[judge_sync](../../cli/opsb_core/services/judge_sync.py) 投影在途卡与状态优先级 | 冷路径复用本次读取的回执，热路径复用缓存并在后台补齐远端判题。预测和门禁消息可派生，账号在途所有权需要文件级互斥 |
 | 响应不明的回滚 | 上传前记录原账号、排队时间与源码指纹。[回执恢复](../../cli/opsb_core/services/restore_receipts.py) 核实后在派发锁和日志锁内落盘 | 守护进程独立于自动派发核对历史。回执带原始 Judge 提交时间，按提交 ID 进入当前结算链 |
 | 官方回执与榜单 | 判题结果为业务权威，上传轮询、对账和历史补全向 `<比赛>/results/submit-queue-outcome.jsonl` 追加，`judge_rules` 维护规则快照 | `receipts` 去重及判分，规则、成绩和榜单快照共用原子发布，榜单和同代估分均有观察时间及来源 |
+| 评分证据 | [ScoreState](../../scheduler/score_state.py) 读取工作区评分数据并重放同代账本，[candidate_revision](../../scheduler/candidate_revision.py) 统一精确提交定位与源码指纹 | 估分和校准共用账本能力。每次构造从同一份实时榜单取 tbest、前沿和当前分。历史截止按回执计算 |
 | 席位与消息 | `AgentBusStore` 写 `<状态>/agent_bus.db`，`AgentMeshManager` 拥有本进程执行器与租约。收件箱、定时器、Outbox 和审批记录也在总线库 | 用户浏览与各类收件箱有独立进度。休眠与排队保留席位。审批只接受首个决定，超时租约可回收 |
 | 供应商停派 | [provider_health](../../cli/opsb_core/agents/provider_health.py) 在工作区文件锁内增删停派记录，再向总线发布告警 | 守护进程停止和恢复本进程的席位。分离式驱动任务先记录会话失败，再提交同一份停派记录 |
 | Harness 能力与派发 | [catalog](../../cli/opsb_core/drivers/catalog.py) 登记内置驱动，[availability](../../cli/opsb_core/drivers/availability.py) 解释管理员设置 | 派发和诊断消费同一可用性规则，会话读取独立于启动器 |
@@ -89,14 +90,14 @@ CI 运行 `python scripts/architecture_audit.py --check-directory-names`，检�
 
 ## 依赖方向与目标
 
-估分和校准的双向构造是剩余的静态导入环。席位、驱动、引导、MCP 回环客户端与回放种子之间的静态导入已无循环。SSH 下发、JSON/SSE 和 SQLite 状态仍须通过行为测试验证。
+生产 Python 静态导入已无循环。估分和校准都依赖共享评分状态，校准构造可以直接读取账本或使用调用方传入的估分器。SSH 下发、JSON/SSE 和 SQLite 状态仍须通过行为测试验证。
 
 ```bash
 python3 scripts/architecture_audit.py
 python3 scripts/architecture_audit.py --dot > /tmp/parhelion-imports.dot
 ```
 
-脚本遍历生产 Python 源码的静态 import，包括函数内导入，并拒绝通过旧的 `cli.opsb_core` 路径加载同一包。动态载入、进程边界与 Swift 依赖以模块表和行为测试为准。当前静态图有 281 个模块、1,145 条边。pytest 允许已记录的估分与校准循环，并拒绝任何新循环，另检查压缩、交接、驱动可用性、补测、会话、运行登记和云状态的依赖方向。独立进程检查总线读取、分离式驱动故障及跨进程停派状态。
+脚本遍历生产 Python 源码的静态 import，包括函数内导入，并拒绝通过旧的 `cli.opsb_core` 路径加载同一包。动态载入、进程边界与 Swift 依赖以模块表和行为测试为准。当前静态图有 283 个模块、1,157 条边。pytest 拒绝全部循环，另检查压缩、交接、驱动可用性、补测、会话、运行登记和云状态的依赖方向。独立进程检查总线读取、分离式驱动故障、跨进程停派和评分读入口。
 
 目标路径为 **入口 → 应用用例 → 领域规则**。外部调用、设备、持久化与显示均由当前入口组合。跨领域读写经领域所有者的有限接口。历史格式的兼容放在该格式的读取边界。状态投影应能从权威数据或实时源重建。拆分文件仅在它能封装完整职责和减少调用方需要知道的细节时进行。参考 [John Ousterhout 的设计讨论](https://web.stanford.edu/~ouster/cgi-bin/book.php)。
 
