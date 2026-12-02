@@ -137,19 +137,19 @@ def test_elf_guard_reads_probe_latest_bench_build_metrics_without_result_json(tm
     }), encoding="utf-8")
 
     res = evaluate_elf_guard(ws, "NeighborListPbcFixedK", sha=sha)
-    assert res["status"] == "redline"
+    assert res["status"] == "ok"
     assert res["metrics"]["has_telemetry"] is True
     assert res["metrics"]["kernel_o_max_bytes"] == 150864
     assert res["metrics"]["kernel_o_sum_bytes"] == 162000
     assert res["metrics"]["kernel_o_count"] == 2
     assert res["metrics"]["phase_a_cpu_sec"] == 21.4
-    assert any(a["code"] == "ELF_OBJECT_BLOAT" for a in res["alerts"])
+    assert any(a["code"] == "ELF_OBJECT_BLOAT" and a["severity"] == "info" for a in res["alerts"])
 
     # Verify the MCP tool wrapper returns the same populated ELF metrics.
     from opsb_core.mcp.tools import call_tool
     mcp_res = call_tool("parhelion_elf_cold3_check", {"problem": "NeighborListPbcFixedK", "sha": sha}, ws)
     assert mcp_res["elf_guard"]["metrics"]["kernel_o_max_bytes"] == 150864
-    assert mcp_res["elf_guard"]["status"] == "redline"
+    assert mcp_res["elf_guard"]["status"] == "ok"
 
 
 def test_elf_guard_merges_bench_build_metrics_when_result_build_lacks_binary_stats(tmp_path, monkeypatch):
@@ -189,13 +189,13 @@ def test_elf_guard_merges_bench_build_metrics_when_result_build_lacks_binary_sta
     }), encoding="utf-8")
 
     res = evaluate_elf_guard(ws, "PatchEmbedOverlap", sha=sha)
-    assert res["status"] == "warn"
+    assert res["status"] == "ok"
     assert res["metrics"]["has_telemetry"] is True
     assert res["metrics"]["kernel_o_max_bytes"] == 121248
     assert res["metrics"]["kernel_o_sum_bytes"] == 121248
     assert res["metrics"]["phase_a_cpu_sec"] == 17.5
     assert res["metrics"]["largest_objects"] == {"kernel.asc.o": 121248}
-    assert any(a["code"] == "ELF_OBJECT_WARN" for a in res["alerts"])
+    assert any(a["code"] == "ELF_OBJECT_WARN" and a["severity"] == "info" for a in res["alerts"])
 
 
 def test_npu_test_template_build_only_persists_kernel_o_stats_to_result_build_json(tmp_path, monkeypatch):
@@ -259,7 +259,7 @@ def test_npu_test_template_build_only_persists_kernel_o_stats_to_result_build_js
     assert persisted["template_instantiations"] == 4
 
     guard = evaluate_elf_guard(ws, "FFT3DBatchComplex", sha=sha)
-    assert guard["status"] == "warn"
+    assert guard["status"] == "ok"
     assert guard["metrics"]["kernel_o_max_bytes"] == 109360
     assert guard["metrics"]["largest_objects"]["kernel.asc.o"] == 109360
 

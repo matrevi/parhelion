@@ -14,7 +14,7 @@ from typing import IO, Any, Callable
 
 from .. import config as _cfg
 from .. import worker_boundary, worker_sandbox
-from ..worker_access import prepare_worker_command
+from ..worker_access import READONLY_ROLES, prepare_worker_command
 from ..drivers.antigravity_acp import AcpSessionClient, build_acp_mcp_servers
 from ..drivers.base import resolve_parhelion_home, resolve_workspace_state_dir
 from ..drivers.brief import _local_commit_sha, resolve_board_champion_sha
@@ -107,9 +107,6 @@ def _daemon_worker_mcp_url(agent_id: str) -> str | None:
     return None
 
 
-READONLY_ROLES = frozenset({"scout", "bench_calibrator", "bench-author", "knowledge"})
-
-
 class BaseWorkerAdapter:
     """Unified persistent worker runtime interface managed by `AgentMeshManager`."""
 
@@ -183,6 +180,10 @@ class BaseWorkerAdapter:
     def is_readonly(self) -> bool:
         return self.worktree_mode == "readonly" or self.role_label in READONLY_ROLES
 
+    @property
+    def problem_repo(self) -> Path:
+        return self.worktree.parent.parent if self.worktree.parent.name == ".worktrees" else self.worktree
+
     def _launch(self, cmd: list[str], env: dict[str, str]) -> subprocess.Popen[str]:
         self.log_path.parent.mkdir(parents=True, exist_ok=True)
         child_env = worker_sandbox.worker_env(os.environ, {**env, "PARHELION_AGENT_ID": self.agent_id})
@@ -191,15 +192,13 @@ class BaseWorkerAdapter:
             # Use the worker account's normal Git configuration and credential store.
             child_env = {k: v for k, v in child_env.items() if k != "GIT_CONFIG_COUNT"
                          and not k.startswith(("GIT_CONFIG_KEY_", "GIT_CONFIG_VALUE_"))}
-        try:
-            wrapped_cmd = prepare_worker_command(
-                cmd, child_env, self.workspace, self.agent_id,
-                worktree_mode=self.worktree_mode,
-                role_label=self.role_label,
-                repo_dir=self.worktree,
-            )
-        except TypeError:
-            wrapped_cmd = prepare_worker_command(cmd, child_env, self.workspace, self.agent_id)
+        wrapped_cmd = prepare_worker_command(
+            cmd, child_env, self.workspace, self.agent_id,
+            worktree_mode=self.worktree_mode,
+            role_label=self.role_label,
+            repo_dir=self.problem_repo,
+            runtime_dir=self.runtime_dir,
+        )
         proc = subprocess.Popen(
             wrapped_cmd,
             cwd=str(self.worktree),
@@ -476,9 +475,14 @@ class CodexWorkerAdapter(BaseWorkerAdapter):
         toml_path = c_home / "config.toml"
         toml_path.touch(mode=0o600, exist_ok=True)
         toml_path.chmod(0o600)
+        readable_dirs = None
+        if self.is_readonly:
+            readable_dirs = [self.problem_repo, self.problem_repo / ".worktrees",
+                             _cfg.workspace_data_dir(self.workspace) / "bench-specs"]
         toml_path.write_text(
             render_codex_config_toml(self.workspace, role="worker", agent_id=self.agent_id,
-                                     host_config=host_home / "config.toml", worktree=self.worktree),
+                                     host_config=host_home / "config.toml", worktree=self.worktree,
+                                     readonly=self.is_readonly, readable_dirs=readable_dirs),
             encoding="utf-8",
         )
         host_auth = host_home / "auth.json"

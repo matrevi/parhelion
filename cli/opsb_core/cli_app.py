@@ -4,6 +4,7 @@ from __future__ import annotations
 import argparse
 
 from .commands.admin_cmd import run_auth, run_collab, run_skills, run_ssh, run_workspace
+from .commands.board_cmd import register_board_subcommands
 from .commands.bench_cmd import run_bench
 from .commands.cannlab_cmd import register_cannlab_subcommands
 from .commands.close_cmd import register_close_subcommands
@@ -202,6 +203,10 @@ def build_parser() -> argparse.ArgumentParser:
     q_ls.add_argument("--json", action="store_true")
     q_ls.set_defaults(func=run_queue_list)
     q_cfg = q_sub.add_parser("config")
+    from scheduler.gate import SUBMIT_MODES
+    q_cfg.add_argument("--workspace", "-w")
+    q_cfg.add_argument("--submit-mode", choices=SUBMIT_MODES)
+    q_cfg.add_argument("--problem-budget", action="append", metavar="OP=N", help="24-hour cap per problem (repeatable)")
     q_cfg.add_argument("--auto-consumer")
     q_cfg.add_argument("--closing-reserve", type=int)
     q_cfg.add_argument("--noise-floor", type=float)
@@ -557,6 +562,7 @@ def build_parser() -> argparse.ArgumentParser:
     register_close_subcommands(sub)
 
     register_doctor_subcommands(sub)
+    register_board_subcommands(sub)
     register_docs_subcommands(sub)
     register_driver_and_mcp_subcommands(sub)
     register_cannlab_subcommands(sub)

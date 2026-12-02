@@ -10,14 +10,61 @@ from __future__ import annotations
 
 from typing import Any
 
+_STRING = {"type": "string"}
+_STRINGS = {"type": "array", "items": _STRING}
+_BOARD_FILTERS = {"since": {"type": "integer"}, "scope": _STRING, "tags": _STRINGS}
+
 TOOL_SCHEMAS: list[dict[str, Any]] = [
     {
+        "name": "parhelion_board_post",
+        "description": "Post a collaboration card and wake mentioned seats.",
+        "inputSchema": {"type": "object", "properties": {
+            "scope": _STRING, "tag": _STRING, "body": _STRING, "mentions": _STRINGS,
+            "meta": {"type": "object"},
+        }, "required": ["tag", "body"]},
+    },
+    {
+        "name": "parhelion_board_read",
+        "description": "Read blackboard cards in sequence order.",
+        "inputSchema": {"type": "object", "properties": {
+            **_BOARD_FILTERS, "limit": {"type": "integer"}, "include_global": {"type": "boolean"},
+            "seqs": {"type": "array", "items": {"type": "integer"}},
+        }},
+    },
+    {
+        "name": "parhelion_board_wait",
+        "description": "Block for blackboard updates for up to 50 seconds.",
+        "inputSchema": {"type": "object", "properties": {
+            **_BOARD_FILTERS, "mentions_only": {"type": "boolean"}, "timeout_sec": {"type": "number"},
+        }},
+    },
+    {
+        "name": "parhelion_reviewer_gate",
+        "roles": ("orchestrator", "bench_reviewer", "bench_calibrator"),
+        "description": "Approve and queue a validated SHA, or request revisions.",
+        "inputSchema": {"type": "object", "properties": {
+            "problem": _STRING, "sha": _STRING, "decision": {"enum": ["APPROVE", "REVISE"]},
+            "rationale": _STRING, "submit_now": {"type": "boolean"},
+        }, "required": ["problem", "sha", "decision", "rationale"]},
+    },
+    {
+        "name": "parhelion_suite_update",
+        "roles": ("orchestrator", "bench_reviewer", "bench_calibrator"),
+        "description": "Update suite atomically. Ops: upsert_variant, replace_timed, move_to_guard, set_weight, remove_variant.",
+        "inputSchema": {"type": "object", "properties": {
+            "problem": _STRING, "ops": {"type": "array", "items": {"type": "object"}}, "reason": _STRING,
+        }, "required": ["problem", "ops", "reason"]},
+    },
+    {
         "name": "parhelion_seat_source",
-        "roles": ("worker",),
-        "description": "Page seat template source or preview exact kernel.asc edits vs SHA-256 (unapplied diff).",
+        "roles": ("orchestrator", "worker"),
+        "description": "Read seat source or suite. Implementation seats can preview unapplied kernel edits.",
         "annotations": {"readOnlyHint": True},
         "inputSchema": {"type": "object", "additionalProperties": False, "properties": {
-            "file": {"type": "string", "enum": ["kernel.asc", "main.asc", "reference.py", "sample.py", "PROBLEM.md", "README.md"]},
+            "file": {"enum": ["kernel.asc", "main.asc", "reference.py", "sample.py", "PROBLEM.md", "README.md", "suite.json"]},
+            "problem": _STRING,
+            "seat": _STRING,
+            "agent_id": _STRING,
             "offset": {"type": "integer", "minimum": 0},
             "sha256": {"type": "string"},
             "edits": {"type": "array", "items": {"type": "object", "properties": {
@@ -27,17 +74,18 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
     {
         "name": "parhelion_inspect",
         "roles": ("orchestrator", "worker"),
-        "description": "Read-only X-ray: elf, sdk, history_diff, stage_breakdown.",
+        "description": "X-ray: elf, sdk, history_diff, stage_breakdown, worktree_diff, suite.",
         "annotations": {"readOnlyHint": True},
         "inputSchema": {
             "type": "object",
             "properties": {
-                "kind": {"type": "string", "enum": ["elf", "sdk", "history_diff", "stage_breakdown"]},
+                "kind": {"enum": ["elf", "sdk", "history_diff", "stage_breakdown", "worktree_diff", "suite"]},
                 "problem": {"type": "string"},
                 "sha": {"type": "string"},
                 "base_sha": {"type": "string"},
                 "query": {"type": "string"},
                 "path": {"type": "string"},
+                "seat": _STRING,
                 "limit": {"type": "integer", "minimum": 1},
                 "offset": {"type": "integer", "minimum": 0},
             },
@@ -265,7 +313,7 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
     },
     {
         "name": "parhelion_suite_propose",
-        "roles": ("orchestrator", "bench_calibrator"),
+        "roles": ("orchestrator", "bench_calibrator", "bench_reviewer"),
         "description": "Append local/* calibration variants (<=4/call, <=20/op).",
         "inputSchema": {
             "type": "object",
@@ -426,7 +474,7 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
             "mode": {"type": "string", "enum": ["solo", "dual", "full", "race", "pipeline", "explore"], "description": "solo|dual|full|race(N)|pipeline|explore(solo+architect)"},
             "problems": {"type": "array", "items": {"anyOf": [{"type": "string"}, {"type": "object"}]}},
             "seats": {"type": "integer"},
-            "role": {"type": "string", "enum": ["worker", "knowledge", "scout", "architect", "bench_calibrator"]},
+            "role": {"type": "string", "enum": ["worker", "knowledge", "scout", "architect", "bench_calibrator", "bench_reviewer"]},
             "adjust": {"type": "boolean"},
             "stop": {"type": "array", "items": {"type": "string"}},
             "force_stop": {"type": "boolean"},

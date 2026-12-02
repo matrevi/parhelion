@@ -89,6 +89,8 @@ def seat_role(seat: str) -> str:
     """Role label of a seat: the axis name, except calibration/harness which are bench-author seats."""
     if seat in ("calibration", "harness"):
         return "bench-author"
+    if seat in ("reviewer", "bench_reviewer") or seat.startswith("reviewer-"):
+        return "bench_reviewer"
     if seat.startswith("race-"):
         return "race"
     if seat == "scout" or seat.startswith("scout-"):
@@ -192,8 +194,10 @@ def normalize_specs(raw: Any, *, mode: str, tracks: int | None) -> list[dict[str
         role = str(item.get("role") or "").strip().lower()
         if role in ("bench-author", "calibration"):
             role = "bench_calibrator"
-        if role and role not in ("worker", "knowledge", "architect", "bench_calibrator", "scout"):
-            raise ValueError("problem role must be worker, knowledge, architect, scout or bench_calibrator")
+        if role == "bench-reviewer":
+            role = "bench_reviewer"
+        if role and role not in ("worker", "knowledge", "architect", "bench_calibrator", "bench_reviewer", "scout"):
+            raise ValueError("problem role must be worker, knowledge, architect, scout, bench_calibrator or bench_reviewer")
         base = item.get("base_sha")
         if base is not None and (not isinstance(base, str) or not re.fullmatch(r"[a-fA-F0-9]{40}", base) or not title):
             raise ValueError("base_sha requires a named problem and a full Git commit SHA")

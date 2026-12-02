@@ -57,6 +57,12 @@ def run_submit(args: argparse.Namespace) -> int:
         eval_args.extend(["--intent", intent])
     bridge_eval = invoke_bridge(ws, "evaluate", eval_args, use_cache=False)
 
+    bridge_safety = next((stage for stage in (bridge_eval or {}).get("stages", [])
+                          if stage.get("code") in {"KERNEL_PREFLIGHT_BLOCK", "PROBLEM_BUDGET_EXCEEDED"}), None)
+    if bridge_safety:
+        print(json.dumps({"ok": False, "blocked_by": bridge_safety["code"], "safety": bridge_safety}))
+        return 2
+
     bridge_est = (bridge_eval or {}).get("estimate") or {}
     est = (
         (matched_cand or {}).get("estimated_score")
@@ -249,6 +255,19 @@ def run_queue(args: argparse.Namespace) -> int:
         if args.noise_floor is not None:
             sched["noise_floor_delta"] = round(max(0.0, min(15.0, float(args.noise_floor))), 2)
             bridge_extra.extend(["--noise-floor", str(sched["noise_floor_delta"])])
+        mode = getattr(args, "submit_mode", None)
+        budgets = getattr(args, "problem_budget", None)
+        if mode is not None:
+            bridge_extra.extend(["--submit-mode", mode])
+        if budgets:
+            from scheduler.gate import parse_problem_budgets
+            try:
+                parse_problem_budgets(budgets)
+            except ValueError as exc:
+                print(str(exc), file=sys.stderr)
+                return 2
+            for budget in budgets:
+                bridge_extra.extend(["--problem-budget", budget])
         for text in getattr(args, "gate", None) or []:
             bridge_extra.extend(["--gate", str(text)])
         if getattr(args, "breakthrough_threshold", None) is not None:
@@ -258,7 +277,7 @@ def run_queue(args: argparse.Namespace) -> int:
         ConfigRepository.save(cfg)
         if bridge_extra:
             applied = invoke_bridge(ws, "config", bridge_extra)
-            if getattr(args, "gate", None) and not isinstance(applied, dict):
+            if (mode or budgets or getattr(args, "gate", None)) and not isinstance(applied, dict):
                 # The bridge refuses an unknown switch before saving its state; say so instead of
                 # printing an unchanged snapshot.
                 print("gate switch rejected: use NAME=VALUE with a name listed in --help", file=sys.stderr)
@@ -341,13 +360,33 @@ def run_queue(args: argparse.Namespace) -> int:
         prob = next((p for p in resolve_workspace_meta(ws)["problems"] if p["title"].lower() == args.problem.lower()), None)
         if not prob:
             raise SystemExit(f"Unknown problem: {args.problem}")
-        sha = resolve_commit_sha(ws / prob["path"], args.sha) or args.sha
+        title = prob["title"]
+        sha = resolve_commit_sha(ws / prob["path"], args.sha)
+        force = bool(getattr(args, "force", False))
+        note = args.note or "jump-queue submit via Parhelion"
+        if not sha:
+            print(json.dumps({"ok": False, "error": f"Unknown commit {args.sha}"}))
+            return 2
+        from scheduler.health import check_preflight
+        violations = check_preflight(ws, title, sha)
+        if any(item["severity"] == "block" for item in violations):
+            print(json.dumps({"ok": False, "blocked_by": "PREFLIGHT_VIOLATION",
+                              "preflight_violations": violations}, ensure_ascii=False))
+            return 2
+        if force:
+            approval = invoke_bridge(ws, "override", ["--title", title, "--sha", sha, "--action",
+                                                      "approve", "--reason", note])
+            if not approval or not approval.get("override_written"):
+                safety = (approval or {}).get("safety") or {}
+                print(json.dumps({**(approval or {}), "ok": False,
+                                  "blocked_by": safety.get("code", "APPROVAL_FAILED")}, ensure_ascii=False))
+                return 2
         res = spawn_jump_submit(
             CLI_DIR / "opsb",
             ws,
             prob["title"],
             sha,
-            args.note or "jump-queue submit via Parhelion",
+            note,
             account_id=getattr(args, "account_id", None),
             enforce_operator_mutex=not getattr(args, "force", False),
             force=bool(getattr(args, "force", False)),

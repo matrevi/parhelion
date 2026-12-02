@@ -66,14 +66,16 @@ def isolated_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 
 def test_parhelion_inspect_registered_for_all_roles_and_subroles() -> None:
     assert "parhelion_inspect" in TOOL_HANDLERS
-    for role in ("orchestrator", "worker", "recon", "scout", "knowledge", "architect"):
+    for role in ("orchestrator", "worker", "recon", "scout", "knowledge", "architect", "bench_reviewer"):
         names = {t["name"] for t in list_tool_schemas(role)}
         assert "parhelion_inspect" in names, role
         assert tool_allowed("parhelion_inspect", role), role
     spec = {t["name"]: t for t in list_tool_schemas("worker")}["parhelion_inspect"]
     assert spec["annotations"]["readOnlyHint"] is True
     assert spec["inputSchema"]["required"] == ["kind"]
-    assert spec["inputSchema"]["properties"]["kind"]["enum"] == ["elf", "sdk", "history_diff", "stage_breakdown"]
+    assert spec["inputSchema"]["properties"]["kind"]["enum"] == [
+        "elf", "sdk", "history_diff", "stage_breakdown", "worktree_diff", "suite",
+    ]
     assert {"kind", "problem", "sha", "base_sha", "query", "path", "limit", "offset"} <= set(
         spec["inputSchema"]["properties"]
     )
@@ -200,8 +202,8 @@ def test_v5_schemas_and_byte_budget() -> None:
 
     orch_bytes = len(json.dumps(list_tool_schemas("orchestrator"), ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
     worker_bytes = len(json.dumps(list_tool_schemas("worker"), ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
-    assert orch_bytes <= 14_950
-    assert worker_bytes <= 13_000
+    assert orch_bytes <= 17_500  # v5.7.0: five new tool schemas
+    assert worker_bytes <= 13_500
 
 
 def test_sprint_start_forwards_force_stop_and_stop_reason(isolated_env: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

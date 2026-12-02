@@ -31,6 +31,7 @@ class AutoRequestTest(unittest.TestCase):
         (self.ws / "results" / "Op" / SHA).mkdir(parents=True)
         self.engine = SchedulerEngine.__new__(SchedulerEngine)
         self.engine.workspace = self.ws
+        self.engine.config = cli_bridge.GateConfig()
         self.engine.held_items = {}
         self.saved = 0
         self.engine._save_state = lambda: setattr(self, "saved", self.saved + 1)

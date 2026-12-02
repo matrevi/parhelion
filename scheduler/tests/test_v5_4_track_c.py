@@ -188,8 +188,8 @@ def test_roi_sweep_keeps_highest_headroom_within_budget(tmp_path):
     gaps = [row[4] for row in result["problems"]]
     assert gaps == list(range(149, 149 - len(gaps), -1)) and 0 < len(gaps) < 150
     assert result["truncated"] and _size(result) <= 4096
-    assert _size(list_tool_schemas("orchestrator")) <= 14950
-    assert _size(list_tool_schemas("worker")) <= 13000
+    assert _size(list_tool_schemas("orchestrator")) <= 17_500  # v5.7.0: five new tool schemas
+    assert _size(list_tool_schemas("worker")) <= 13_500
 
 
 def test_macos_clone_failure_copies_database_and_wal_once(tmp_path, monkeypatch):

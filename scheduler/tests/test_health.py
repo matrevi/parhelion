@@ -447,19 +447,19 @@ def test_preflight_rules_check_committed_tree_strip_comments_and_respect_max_mat
     ids = {v["rule_id"]: v["severity"] for v in bad_view["preflight_violations"]}
     assert ids == {"ban-standalone": "block", "max-one-hybrid": "block", "soft-warn": "warn"}
 
-    # Gate integration: exploit blocked, intent=probe & health_preflight_holds=False leave hint only
+    # Hard preflight blocks every intent, including probes and legacy advisory configurations.
     gate = SubmissionGate(ws)
     with mock.patch("scheduler.health.check", return_value=bad_view):
         blocked = gate._apply_health("Op", sha_bad, sha_clean, _stage())
         probed = gate._apply_health("Op", sha_bad, sha_clean, _stage(), probe=True)
     assert blocked.passed is False and blocked.code == "KERNEL_PREFLIGHT_BLOCK"
     assert "replace with fused entrypoint" in blocked.reason
-    assert probed.passed is True and "kernel pre-flight:" in probed.reason
+    assert probed.passed is False and probed.code == "KERNEL_PREFLIGHT_BLOCK"
 
     gate_hint_only = SubmissionGate(ws, config=GateConfig(health_preflight_holds=False))
     with mock.patch("scheduler.health.check", return_value=bad_view):
         hinted = gate_hint_only._apply_health("Op", sha_bad, sha_clean, _stage())
-    assert hinted.passed is True and "kernel pre-flight:" in hinted.reason
+    assert hinted.passed is False and hinted.code == "KERNEL_PREFLIGHT_BLOCK"
 
     from opsb_core.services import gate_view
     assert gate_view.safety_badge("KERNEL_PREFLIGHT_BLOCK") == "HOLD: PREFLIGHT"

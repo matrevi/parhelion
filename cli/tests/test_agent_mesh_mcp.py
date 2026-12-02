@@ -53,7 +53,7 @@ class _FakeAdapter(BaseWorkerAdapter):
 class AgentMeshAndMcpTests(unittest.TestCase):
     def test_restart_and_stop_close_worker_pipes(self):
         with tempfile.TemporaryDirectory() as tmp, mock.patch(
-            "opsb_core.agents.adapters.prepare_worker_command", side_effect=lambda cmd, *_: cmd
+            "opsb_core.agents.adapters.prepare_worker_command", side_effect=lambda cmd, *args, **kwargs: cmd
         ):
             ws = Path(tmp)
             adapter = BaseWorkerAdapter(ws, ws, "deepseek", "test-restart", ws / "log")
@@ -80,7 +80,7 @@ class AgentMeshAndMcpTests(unittest.TestCase):
                 raise RuntimeError("provider balance exhausted")
         with tempfile.TemporaryDirectory() as tmp, mock.patch(
             "opsb_core.agents.bus_store.agent_bus_db_path", return_value=Path(tmp) / "test.db"
-        ), mock.patch("opsb_core.agents.adapters.prepare_worker_command", side_effect=lambda cmd, *_: cmd):
+        ), mock.patch("opsb_core.agents.adapters.prepare_worker_command", side_effect=lambda cmd, *args, **kwargs: cmd):
             ws = Path(tmp)
             aid = "test-seat-" + str(os.getpid())
             store = AgentBusStore(ws)

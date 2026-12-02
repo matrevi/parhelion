@@ -59,9 +59,12 @@ def test_identity_path_and_subrole_bounds(seats):
                  {"file": "relay.json"}, {"agent_id": "cod-b"}, {"workspace": "/tmp"}]:
         with pytest.raises((ValueError, PermissionError)):
             request(ws, args)
-    for role in ("recon", "knowledge", "scout", "orchestrator"):
+    for role in ("recon", "knowledge", "scout"):
         with pytest.raises(PermissionError):
             request(ws, {}, role=role)
+    assert request(ws, {"agent_id": "cod-a"}, role="orchestrator")["text"] == "line one\nline two"
+    with pytest.raises(PermissionError):
+        request(ws, {"agent_id": "cod-a", "edits": []}, role="orchestrator")
     for agent in ("cod-b", None):
         with pytest.raises(PermissionError):
             request(ws, {"_caller_agent_id": "cod-a"}, agent=agent)

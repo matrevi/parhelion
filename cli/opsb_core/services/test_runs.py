@@ -212,7 +212,7 @@ def _stall_sec() -> float:
 
 def _dedup_key(rec: dict[str, Any]) -> tuple[Any, ...]:
     return (rec.get("problem"), rec.get("sha"), rec.get("level"), tuple(sorted(rec.get("cases") or [])),
-            bool(rec.get("build_only")), rec.get("compare") or None)
+            bool(rec.get("build_only")), rec.get("compare") or None, rec.get("suite_cache_key"))
 
 
 def _base_command(ws: Path) -> list[str]:
@@ -266,17 +266,22 @@ def submit(ws: Path, *, problem: str, sha: str | None = None, level: str | None 
     rec_level = "build" if build_only else req_level
     gc(ws)
 
+    from ..ledger import retest
+
     compare = _compare_ref(ws, title, compare) if compare and not build_only else None
-    candidate = {"problem": title, "sha": full_sha, "level": rec_level, "cases": case_ids, "build_only": bool(build_only),
-                 "compare": compare}
-    key = _dedup_key(candidate)
     with _flock(registry_dir(ws) / ".submit.lock"):
+        signature = retest.suite_cache_signature(ws, title)
+        candidate = {"problem": title, "sha": full_sha, "level": rec_level, "cases": case_ids,
+                     "build_only": bool(build_only), "compare": compare, "suite_cache_key": signature["key"]}
+        key = _dedup_key(candidate)
+        can_reuse = (rec_level not in ("sim", "probe") and not remeasure
+                     and not retest.needs_fresh_repro(ws, title, full_sha, rec_level))
         for rec in reversed(_all_records(ws)):
             if _dedup_key(rec) != key:
                 continue
             if rec.get("status") in ACTIVE and _pid_alive(rec.get("pid")):
                 return {**public_view(rec), "joined": True}
-            if (rec_level not in ("sim", "probe") and not remeasure and rec.get("status") == "finished" and rec.get("exit_code") == 0
+            if (can_reuse and rec.get("status") == "finished" and rec.get("exit_code") == 0
                     and (age := _age_sec(rec.get("finished_at"))) is not None and age <= REUSE_WINDOW_SEC):
                 return {**public_view(rec), "reused": True}
 
@@ -632,6 +637,7 @@ def public_view(record: dict[str, Any], *, full: bool = False) -> dict[str, Any]
         "request_id": record.get("request_id"), "problem": record.get("problem"),
         "sha7": str(record.get("sha") or "")[:7], "level": record.get("level"), "status": record.get("status"),
         "run_id": record.get("run_id"), "exit_code": record.get("exit_code"), "progress": record.get("progress"),
+        "suite_cache_key": record.get("suite_cache_key"),
         "digest": record.get("digest"), "report": record.get("report"), "joined": record.get("joined"),
         "reused": record.get("reused"), "reason": record.get("reason"),
         "error": (str(error) if full else str(error)[-ERROR_LIMIT:]) if error else None,

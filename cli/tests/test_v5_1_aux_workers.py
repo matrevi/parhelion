@@ -641,6 +641,11 @@ def test_wp3_aux_concurrency_cap_idle_reaper_and_calibrator_trigger(isolated_env
 
         # Idle TTL reaper stops idle scout past 10m TTL, leaving fresh calibrator alive
         store = mgr._store(ws)
+        ids = [r["agent"]["agent_id"] for r in (r1, r2)]
+        deadline = time.monotonic() + 3
+        while any(store.get_agent(agent)["status"] != "idle" for agent in ids) and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert all(store.get_agent(agent)["status"] == "idle" for agent in ids)
         now = time.time()
         store.update_agent(r1["agent"]["agent_id"], status="idle", last_active_epoch=now - 700)
         store.update_agent(r2["agent"]["agent_id"], status="idle", last_active_epoch=now - 60)

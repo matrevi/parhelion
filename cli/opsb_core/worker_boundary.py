@@ -138,6 +138,8 @@ def _category_of_path(path: Path, ph: Path, home: Path) -> str:
             return "platform_state"
     if _under(path, ph / "hardware") or _under(path, ph / "cache"):
         return "platform_state"
+    if _under(path, ph / "docs-mirror"):
+        return ""
     if any(_under(path, root) for root in platform_source_dirs()):
         return "platform_import"
     return ""

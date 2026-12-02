@@ -18,6 +18,9 @@ from .handlers_agents import (
     tool_parhelion_squad,
     tool_parhelion_wait,
 )
+from .handlers_board import (
+    tool_parhelion_board_post, tool_parhelion_board_read, tool_parhelion_board_wait, tool_parhelion_reviewer_gate,
+)
 from .handlers_bench import (
     tool_parhelion_bench_diagnose,
     tool_parhelion_elf_cold3_check,
@@ -25,6 +28,7 @@ from .handlers_bench import (
     tool_parhelion_status,
     tool_parhelion_submit_gate,
     tool_parhelion_suite_propose,
+    tool_parhelion_suite_update,
     tool_parhelion_test,
     tool_parhelion_test_cancel,
     tool_parhelion_test_plan,
@@ -55,8 +59,9 @@ ToolHandler = Callable[[dict[str, Any], Path], dict[str, Any]]
 VALID_ROLES = ("orchestrator", "worker")
 #: Worker subroles (4.3 P26 item 3, 5.0 WP5, 5.1 WP2). They narrow the worker table and are the only
 #: permission boundary: every ``parhelion_*`` call passes through this registry, whatever the driver.
-WORKER_SUBROLES = ("recon", "knowledge", "scout", "architect", "bench_calibrator")
+WORKER_SUBROLES = ("recon", "knowledge", "scout", "architect", "bench_calibrator", "bench_reviewer")
 SUBROLE_ALIASES: dict[str, str] = {
+    "bench-reviewer": "bench_reviewer",
     "bench-author": "bench_calibrator",
     "bench_author": "bench_calibrator",
     "calibration": "bench_calibrator",
@@ -97,7 +102,6 @@ SUBROLE_DENIED: dict[str, frozenset[str]] = {
     }),
     # 5.1 WP2: bench_calibrator diagnoses, runs committed-SHA tests, and proposes append-only local/* variants.
     "bench_calibrator": frozenset({
-        "parhelion_seat_source",
         "parhelion_submit_gate",
         "parhelion_escape_rebind",
         "parhelion_escape_reproducer",
@@ -106,6 +110,7 @@ SUBROLE_DENIED: dict[str, frozenset[str]] = {
         "parhelion_test_plan",
     }),
 }
+SUBROLE_DENIED["bench_reviewer"] = SUBROLE_DENIED["bench_calibrator"]
 #: Tools a subrole may call only in their preview form (never to enqueue or change state).
 SUBROLE_PREVIEW_ONLY = {
     "recon": ("parhelion_submit_gate",),
@@ -117,13 +122,20 @@ WORKER_SCOPED_TEST_TOOLS = ("parhelion_test", "parhelion_test_wait", "parhelion_
 ROLE_AWARE_TOOLS = WORKER_SCOPED_TEST_TOOLS + (
     "parhelion_wait", "parhelion_note", "parhelion_ledger", "parhelion_recall",
     "parhelion_spill_read", "parhelion_squad", "parhelion_suite_propose",
-    "parhelion_kb_record", "parhelion_kb_feedback",
+    "parhelion_kb_record", "parhelion_kb_feedback", "parhelion_seat_source",
+    "parhelion_board_post", "parhelion_board_read", "parhelion_board_wait",
+    "parhelion_reviewer_gate", "parhelion_suite_update", "parhelion_submit_gate",
 )
 # Tools that check a worker acts on the problem its bus record names (escape locks, report views, inspect).
 WORKER_SCOPED_PROBLEM_TOOLS = ("parhelion_escape_status", "parhelion_escape_rebind", "parhelion_escape_reproducer",
                                "parhelion_report", "parhelion_inspect")
 
 TOOL_HANDLERS: dict[str, ToolHandler] = {
+    "parhelion_board_post": tool_parhelion_board_post,
+    "parhelion_board_read": tool_parhelion_board_read,
+    "parhelion_board_wait": tool_parhelion_board_wait,
+    "parhelion_reviewer_gate": tool_parhelion_reviewer_gate,
+    "parhelion_suite_update": tool_parhelion_suite_update,
     "parhelion_seat_source": read_seat_source,
     "parhelion_inspect": tool_parhelion_inspect,
     "parhelion_status": tool_parhelion_status,
@@ -174,7 +186,8 @@ _HIDDEN_FOR_ROLES: dict[str, tuple[str, ...]] = {
 
 
 def normalize_role(role: str | None) -> str:
-    return "orchestrator" if role is None else str(role).strip().lower()
+    label = "orchestrator" if role is None else str(role).strip().lower()
+    return SUBROLE_ALIASES.get(label, label)
 
 
 def tool_allowed(name: str, role: str | None = None) -> bool:
@@ -248,6 +261,7 @@ def call_tool(
     call_args = dict(arguments or {})
     call_args.pop("_caller_agent_id", None)
     call_args.pop("_caller_role", None)
+    call_args.pop("_worker_request", None)
     if name in ROLE_AWARE_TOOLS or name in WORKER_SCOPED_PROBLEM_TOOLS:
         call_args["_worker_request"] = norm_role in WORKER_ROLES
         call_args["_caller_role"] = norm_role

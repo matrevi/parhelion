@@ -31,7 +31,7 @@ from .backfill import BackfillScheduler, offline_npu_sentinel
 from .bench_evolution import compute_spearman
 from .calibration import BenchmarkCalibrator
 from .estimator import ScoreEstimate, ScoreEstimator, _parse_iso, resolve_sha
-from .gate import GateConfig, QuotaStatus, SubmissionGate
+from .gate import SUBMIT_MODES, GateConfig, QuotaStatus, SubmissionGate, parse_problem_budgets
 from . import candidate_archive, case_map, close_sweep, judge_align_cmd, judge_cases, receipts, submit_intent
 from .npu_scheduler import NpuTaskScheduler
 from .parhelion_paths import (
@@ -272,6 +272,9 @@ class SchedulerEngine:
                 cfg_dict["circuit_limit_shots"] = int(ph_sched["circuit_breaker_limit"])
         if ph_sched.get("rate_limit_gap_sec") is not None:
             cfg_dict["rate_limit_gap_sec"] = int(ph_sched["rate_limit_gap_sec"])
+        for key in ("submit_mode", "problem_budgets"):
+            if key in ph_sched:
+                cfg_dict[key] = ph_sched[key]
         cfg_dict.pop("probe_submissions_per_problem", None)  # Previously persisted default was two.
         self.config = GateConfig.from_dict(cfg_dict)
         self.overrides: dict[str, dict[str, Any]] = dict(self._raw_state.get("overrides", {}))
@@ -716,6 +719,8 @@ class SchedulerEngine:
         )
         held_sorted.sort(key=lambda kv: str(kv[1].get("held_at") or ""), reverse=True)
         for _, h_rec in held_sorted:
+            if self.config.submit_mode != "stats_gate" and h_rec.get("requested_by") == "platform":
+                continue
             t = h_rec["title"]
             csha = str(h_rec["sha"]).lower()
             if (
@@ -952,8 +957,7 @@ class SchedulerEngine:
             },
             "npu_queue": npu_live.get("tasks", []),
             "submit_queue": (submit_queue := self.build_submit_queue_view(limit_history=limit_history, quota=quota)),
-            "unsubmitted_candidates": (unsubmitted := self._auto_request(self._discover_unsubmitted_candidates(),
-                                                                     submit_queue)),
+            "unsubmitted_candidates": (unsubmitted := self._visible_unsubmitted(submit_queue)),
             "candidate_archive": self._candidate_archive(unsubmitted, submit_queue),
             "quota": {
                 **quota.to_dict(),
@@ -968,6 +972,13 @@ class SchedulerEngine:
             "problem_priorities": [p.to_dict() for p in priorities],
             "config": self.config.to_dict(),
         })
+
+    def _visible_unsubmitted(self, queue):
+        candidates = self._discover_unsubmitted_candidates()
+        if self.config.submit_mode == "reviewer_gate":
+            candidates = [row for row in candidates if row.get("is_critical_restore")
+                          or self.gate._find_override(row["title"], row["sha"]).get("action") == "approve"]
+        return self._auto_request(candidates, queue)
 
     def _auto_request(self, candidates: list[dict[str, Any]],
                       queue: list[dict[str, Any]] | None = None) -> list[dict[str, Any]]:
@@ -986,6 +997,8 @@ class SchedulerEngine:
         receipt, so an old queue row whose outcome carries a differently formatted ``queued_at``
         no longer marks its problem busy forever (4.3.1; before, 11 of 14 problems were stuck).
         """
+        if self.config.submit_mode != "stats_gate":
+            return candidates
         sched = read_parhelion_scheduler_config() or {}
         if not sched.get("auto_consumer_enabled") or sched.get("auto_request_candidates") is False:
             return candidates
@@ -1154,13 +1167,22 @@ class SchedulerEngine:
         doc["enqueued"] = queued
         return doc
 
-    def override(
+    def override(self, title, action, sha=None, reason="", dry_run=False, *, agent_id=""):
+        if action == "approve" and not dry_run:
+            self.state_dir.mkdir(parents=True, exist_ok=True)
+            with (self.state_dir / ".reviewer-approval.lock").open("a") as lock:
+                fcntl.flock(lock, fcntl.LOCK_EX)
+                return self._override(title, action, sha, reason, dry_run, agent_id=agent_id)
+        return self._override(title, action, sha, reason, dry_run, agent_id=agent_id)
+
+    def _override(
         self,
         title: str,
         action: str,
         sha: str | None = None,
         reason: str = "",
         dry_run: bool = False,
+        *, agent_id: str = "",
     ) -> dict[str, Any]:
         """Operator/UI override (`approve`, `skip`, or `rollback`)."""
         self.refresh_models()
@@ -1172,7 +1194,9 @@ class SchedulerEngine:
             target_sha = resolve_sha(self.workspace, title, sha) if sha else (ledger.historical_best_sha or "")
             if not target_sha:
                 raise RuntimeError(f"No verified historical best SHA found for {title} rollback")
-            s1 = self.gate.evaluate_safety(title, target_sha)
+            s1 = (self.gate.preflight_stage(title, target_sha)
+                  or self.gate.problem_budget_stage(title, target_sha)
+                  or self.gate.evaluate_safety(title, target_sha, allow_online_pass=True))
             if not s1.passed:
                 raise RuntimeError(f"Rollback target {title} {target_sha[:7]} failed Stage 1 SAFETY: {s1.reason}")
             ov_key = f"{title}:{target_sha}"
@@ -1201,7 +1225,9 @@ class SchedulerEngine:
 
         if action == "approve":
             # Stage 1 SAFETY is never bypassed even on approve!
-            s1 = self.gate.evaluate_safety(title, canonical_sha)
+            s1 = (self.gate.preflight_stage(title, canonical_sha)
+                  or self.gate.problem_budget_stage(title, canonical_sha)
+                  or self.gate.evaluate_safety(title, canonical_sha, allow_online_pass=True))
             if not s1.passed:
                 return {
                     "action": "approve",
@@ -1222,7 +1248,7 @@ class SchedulerEngine:
                         "title": title,
                         "sha": canonical_sha,
                         "note": reason or held.get("note") or "operator approved override",
-                        "agent_id": held.get("agent_id", ""),
+                        "agent_id": agent_id or held.get("agent_id", ""),
                         "queued_at": _utc_now(),
                         "status": "queued",
                         "force": True,
@@ -1279,8 +1305,19 @@ class SchedulerEngine:
         q0_quantum: int | None = None,
         aging_tau: float | None = None,
         gate: list[str] | None = None,
+        submit_mode: str | None = None,
+        problem_budget: list[str] | None = None,
         dry_run: bool = False,
     ) -> dict[str, Any]:
+        budgets = parse_problem_budgets(problem_budget)
+        if submit_mode is not None:
+            if submit_mode not in SUBMIT_MODES:
+                raise ValueError(f"Invalid submit mode: {submit_mode}")
+            self.config.submit_mode = submit_mode
+        if budgets:
+            previous = {title: limit for title, limit in self.config.problem_budgets.items()
+                        if title.casefold() not in {name.casefold() for name in budgets}}
+            self.config.problem_budgets = {**previous, **budgets}
         for text in gate or []:
             self.config.set_switch(text)  # 4.2.1 switches; an unknown name raises before anything is saved
         if noise_floor is not None:
@@ -1304,6 +1341,10 @@ class SchedulerEngine:
                 ph_updates["closing_reserve"] = self.config.min_closing_reserve
             if circuit_shots is not None:
                 ph_updates["circuit_breaker_limit"] = self.config.circuit_limit_shots
+            if submit_mode is not None:
+                ph_updates["submit_mode"] = self.config.submit_mode
+            if budgets:
+                ph_updates["problem_budgets"] = self.config.problem_budgets
             if ph_updates:
                 write_parhelion_scheduler_config(ph_updates)
         self.refresh_models()
@@ -1922,6 +1963,8 @@ def _build_parser() -> argparse.ArgumentParser:
     p_cfg.add_argument("--aging-tau", type=float, default=None, help="Aging time constant tau in seconds (default 600)")
     p_cfg.add_argument("--gate", action="append", default=[], metavar="NAME=VALUE",
                        help="Set a 4.2.1 gate switch, e.g. circuit_blocks=true (repeatable)")
+    p_cfg.add_argument("--submit-mode", choices=SUBMIT_MODES)
+    p_cfg.add_argument("--problem-budget", action="append", metavar="OP=N")
     p_cfg.add_argument("--dry-run", action="store_true", help="Preview config without saving")
 
     p_tst = sub.add_parser("schedule-test", parents=[common], help="3-Phase MLFQ (Q0/Q1) NPU test runner")
@@ -2090,6 +2133,8 @@ def main(argv: list[str] | None = None) -> int:
                 q0_quantum=args.q0_quantum,
                 aging_tau=args.aging_tau,
                 gate=args.gate,
+                submit_mode=args.submit_mode,
+                problem_budget=args.problem_budget,
                 dry_run=args.dry_run,
             )
         elif args.command == "schedule-test":

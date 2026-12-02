@@ -204,15 +204,12 @@ def test_enqueue_once_requeues_a_restore_but_keeps_one_row_for_an_exploit(
 
 def test_the_tool_table_stays_within_the_budget() -> None:
     """The `close` view is an enum value, not a new tool: re-check the byte budget here too."""
-    budget = {"orchestrator": 15_000, "worker": 13_000}
+    budget = {"orchestrator": 17_500, "worker": 13_500}  # v5.7.0 adds five tools
     for role, limit in budget.items():
         size = len(json.dumps(list_tool_schemas(role=role), ensure_ascii=False,
                               separators=(",", ":")).encode("utf-8"))
         assert size <= limit, (role, size)
-        if role == "orchestrator":
-            # `main` itself is 14951 of the 15000 budget (P21/P22/P23/P24/P26/P27/P28 merged), so the
-            # goal is the ceiling plus a little air, not the old 14800 planning number.
-            assert size <= 14_950, "the closing view must not push the orchestrator table to the ceiling"
+
 
 
 def test_the_status_payload_carries_the_slot_rows_and_the_hint(tmp_path: pathlib.Path) -> None:

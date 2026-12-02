@@ -45,12 +45,13 @@ def ledger_path(workspace: Path) -> Path:
 
 
 class SourceScanner:
-    """Holds the cursors of the four event sources for one workspace."""
+    """Holds the cursors of the event sources for one workspace."""
 
     def __init__(self, workspace: Path, store: AgentBusStore) -> None:
         self.ws = Path(workspace).expanduser().resolve()
         self.store = store
         self.bus_seq = store.latest_seq()
+        self.board_seq = store.latest_board_seq()
         self.agents = {a["agent_id"]: str(a["status"]) for a in store.list_agents(limit=-1)}
         self.tests: dict[str, dict[str, Any]] = {}
         for rid, mtime, rec in self._registry(prime=True):
@@ -64,12 +65,20 @@ class SourceScanner:
     # ------------------------------------------------------------------ scans
     def scan(self) -> list[dict[str, Any]]:
         out: list[dict[str, Any]] = []
-        for part in (self._bus, self._agents, self._tests, self._judge):
+        for part in (self._bus, self._agents, self._tests, self._judge, self._board):
             try:
                 out.extend(part())
             except Exception:
                 continue  # one broken source must not silence the others
         return out
+
+    def _board(self) -> list[dict[str, Any]]:
+        messages = self.store.list_board_messages(since=self.board_seq, limit=None)
+        if messages:
+            self.board_seq = messages[-1]["seq"]
+        return [{"source": "board", "problem": row["scope"], "ref": str(row["seq"]),
+                 "kind": row["tag"], "line": f"Board #{row['seq']} {row['tag']} {_preview(row['body'])}"}
+                for row in messages]
 
     def _bus(self) -> list[dict[str, Any]]:
         out = []

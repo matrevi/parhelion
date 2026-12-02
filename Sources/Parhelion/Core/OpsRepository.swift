@@ -139,6 +139,10 @@ struct OpsRepository: Sendable {
         _ = try await client.execute(["queue", "config", "--gate", "\(name)=\(value)"])
     }
 
+    func setSubmitGateMode(_ mode: SubmitGateMode, workspace: String) async throws {
+        _ = try await client.execute(["queue", "config", "--workspace", workspace, "--submit-mode", mode.rawValue])
+    }
+
     func boostNpuTicket(host: String, pid: Int, problem: String, sha: String) async throws {
         _ = try await client.execute(["npu", "boost", "\(pid)", "--problem", problem, "--sha", sha, "--host", host, "--json"], timeout: 8.0)
     }

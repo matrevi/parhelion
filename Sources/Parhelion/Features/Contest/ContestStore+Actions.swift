@@ -69,6 +69,17 @@ extension ContestStore {
         }
     }
 
+    func updateSubmitGateMode(_ mode: SubmitGateMode) async {
+        let workspace = selectedWorkspace
+        do {
+            try await repository.setSubmitGateMode(mode, workspace: workspace)
+            await daemonClient.invalidate(workspace: workspace)
+            await refreshLocal(force: true)
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
     func syncBreakthroughs() async {
         do {
             let (created, total) = try await repository.syncBreakthroughPlaybook(

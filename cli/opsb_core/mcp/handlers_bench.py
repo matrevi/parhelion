@@ -417,6 +417,28 @@ def _test_commit(workspace: Path, problem: str, revision: str, agent_id: str | N
     return title, revision
 
 
+def tool_parhelion_suite_update(args: dict[str, Any], workspace: Path) -> dict[str, Any]:
+    from scheduler import suite as suites
+
+    from ..drivers.brief import resolve_problem_repo
+    from .handlers_board import bound_problem, post_board
+
+    problem, worker = bound_problem(args, workspace, args.get("problem"))
+    title, repo, registered = resolve_problem_repo(workspace, problem)
+    if not problem or not registered:
+        raise ValueError("A registered problem is required")
+    ops, reason = args.get("ops"), args.get("reason")
+    doc = suites.update_suite(workspace, title, ops, reason, repo=repo)
+    version = doc["suite_version"]
+    post = post_board(workspace, scope=title, tag="BENCH_UPDATE",
+                      author_id=worker["agent_id"] if worker else "orchestrator",
+                      author_role=worker["role_label"] if worker else "orchestrator",
+                      body=f"Benchmark suite v{version} · {reason.strip()}",
+                      mentions=[f"@{title}:architects", "@orchestrator"],
+                      meta={"suite_version": version, "ops_count": len(ops), "reason": reason.strip()})
+    return {"ok": True, "problem": title, "suite_version": version, "suite": doc, "board_seq": post["seq"]}
+
+
 def tool_parhelion_suite_propose(args: dict[str, Any], workspace: Path) -> dict[str, Any]:
     """Append-only gated calibration variant proposal (v5.1 ``bench_calibrator`` / ``orchestrator``)."""
     problem = str(args.get("problem") or "").strip()
@@ -429,16 +451,8 @@ def tool_parhelion_suite_propose(args: dict[str, Any], workspace: Path) -> dict[
     from ..drivers.brief import resolve_problem_repo
     title, repo, _ = resolve_problem_repo(workspace, problem)
 
-    if args.get("_worker_request"):
-        agent_id = str(args.get("_caller_agent_id") or "").strip()
-        if agent_id:
-            from ..agents.bus_store import AgentBusStore
-            rec = AgentBusStore(workspace).get_agent(agent_id) or {}
-            owned = str(rec.get("problem") or "").strip()
-            if owned and owned.lower() != title.lower():
-                raise PermissionError(
-                    f"bench_calibrator seat {agent_id} is bound to {owned}; cannot propose variants for {title}"
-                )
+    from .handlers_board import bound_problem
+    bound_problem(args, workspace, title)
 
     cfg = load_parhelion_config()
     cal_cfg = ((cfg.get("guidance") or {}).get("calibrator") or {}) if isinstance(cfg.get("guidance"), dict) else {}
@@ -670,6 +684,22 @@ def tool_parhelion_submit_gate(args: dict[str, Any], workspace: Path) -> dict[st
     intent = normalize_intent(args.get("intent"))  # 4.3 P23: exploit (default), probe or restore
 
     title, sha = _problem_commit(workspace, problem, str(args.get("sha") or "HEAD"))
+    from scheduler.parhelion_paths import read_parhelion_scheduler_config
+
+    submit_mode = read_parhelion_scheduler_config().get("submit_mode", "stats_gate")
+    board_request = enqueue and args.get("_worker_request") and submit_mode != "stats_gate"
+    if board_request:
+        from .handlers_board import bound_problem, post_board
+
+        _, author = bound_problem(args, workspace, title)
+        requested = post_board(workspace, scope=title, tag="SUBMIT_REQ",
+                               author_id=author["agent_id"], author_role=author["role_label"],
+                               body=f"Review {sha[:7]} · {note or 'submission requested'}",
+                               mentions=([f"@{title}:reviewer"] if submit_mode == "reviewer_gate" else [])
+                               + ["@orchestrator"],
+                               meta={"sha": sha, "intent": intent},
+                               event_key=f"submit-request:{title}:{sha}:{author['agent_id']}:{intent}")
+        enqueue = False
     options = ["--title", title, "--sha", sha, "--note", note]
     if intent != "exploit":
         options.extend(["--intent", intent])
@@ -722,4 +752,6 @@ def tool_parhelion_submit_gate(args: dict[str, Any], workspace: Path) -> dict[st
     hints = gate_hints(workspace, title, sha, note)
     if hints:
         result["knowledge_hints"] = hints
+    if board_request:
+        result.update(board_seq=requested["seq"], awaiting_approval=True, dry_run=False)
     return result

@@ -5,19 +5,25 @@ from pathlib import Path
 from typing import Any
 
 from ..services.xray_inspect import (
+    DIFF_PATCH_LIMIT,
     inspect_elf,
     inspect_history_diff,
     inspect_sdk,
     inspect_stage_breakdown,
+    inspect_suite,
+    inspect_worktree_diff,
 )
 from .handlers_ledger import problem_of
+from .seat_source import REVIEW_SCOPE_ROLES
 
-VALID_KINDS = ("elf", "sdk", "history_diff", "stage_breakdown")
+VALID_KINDS = ("elf", "sdk", "history_diff", "stage_breakdown", "worktree_diff", "suite")
 _DEFAULT_LIMITS = {
     "elf": 15,
     "sdk": 20,
     "history_diff": 15,
     "stage_breakdown": 6,
+    "worktree_diff": DIFF_PATCH_LIMIT,
+    "suite": DIFF_PATCH_LIMIT,
 }
 
 
@@ -77,6 +83,15 @@ def tool_parhelion_inspect(args: dict[str, Any], workspace: Path) -> dict[str, A
     problem = _resolve_scoped_problem(args, ws)
     sha_raw = str(args.get("sha") or "").strip()
 
+    if kind in {"worktree_diff", "suite"}:
+        if args.get("_caller_role", "orchestrator") not in REVIEW_SCOPE_ROLES:
+            raise PermissionError("Sibling worktrees and suites require a reviewer or orchestrator role")
+        offset = _parse_int(args.get("offset"), "offset", default=0, minimum=0)
+        if kind == "suite":
+            return inspect_suite(ws, problem, offset=offset, limit=limit)
+        return inspect_worktree_diff(ws, problem, seat=str(args.get("seat") or ""), sha=sha_raw,
+                                     path=str(args.get("path") or ""), base_sha=str(args.get("base_sha") or ""),
+                                     offset=offset, limit=limit)
     if kind == "elf":
         return inspect_elf(ws, problem, sha=sha_raw or None, limit=limit)
     if kind == "history_diff":

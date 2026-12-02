@@ -26,7 +26,9 @@ def worker_token(secret, workspace, agent_id):
     return hmac.digest(secret.encode(), identity, "sha256").hex()
 
 
-READONLY_ROLES = frozenset({"scout", "bench_calibrator", "bench-author", "knowledge"})
+REVIEWER_ROLES = frozenset({"bench_reviewer", "bench-reviewer", "bench_calibrator",
+                            "bench-author", "bench_author", "calibration", "harness"})
+READONLY_ROLES = REVIEWER_ROLES | {"scout", "knowledge"}
 
 
 def _canon(path: Path | str) -> str:
@@ -44,11 +46,11 @@ def readonly_seatbelt_rules(
     repo_dir: Path | str | None = None,
     docs_mirror: Path | str | None = None,
     parhelion: Path | None = None,
+    runtime_dir: Path | str | None = None,
 ) -> list[str]:
     """macOS Seatbelt ``(deny file-write* ...)`` rules for read-only / auxiliary worker seats.
 
-    Seatbelt applies last-match-wins precedence, so broad ``deny`` rules come first and narrow
-    ``allow`` exceptions (``/tmp``, ``docs_mirror/web``, ``staging/knowledge``) follow.
+    Protect source even in a temporary checkout, then allow the seat's specific runtime paths.
     """
     norm_role = str(role_label or "worker").strip().lower()
     is_ro = str(worktree_mode or "isolated").strip().lower() == "readonly" or norm_role in READONLY_ROLES
@@ -59,7 +61,8 @@ def readonly_seatbelt_rules(
     bench_specs = _canon(Path(ws_data) / "bench-specs")
     agents_dir = _canon(Path(ws_canon) / ".agents")
     ph = _canon(parhelion if parhelion is not None else worker_sandbox.parhelion_home())
-    rules: list[str] = []
+    rules = [f'(allow file-write* (subpath {json.dumps(path)}))'
+             for path in ("/tmp", "/private/tmp", "/private/var/folders")]
 
     if norm_role == "scout":
         rules.append(f'(deny file-write* (subpath {json.dumps(ws_canon)}))')
@@ -93,11 +96,12 @@ def readonly_seatbelt_rules(
     else:
         target_repo = _canon(repo_dir if repo_dir is not None else workspace)
         rules.append(f'(deny file-write* (subpath {json.dumps(target_repo)}))')
+        rules.append(f'(deny file-write* (subpath {json.dumps(_canon(Path(target_repo) / ".worktrees"))}))')
         rules.append(f'(deny file-write* (subpath {json.dumps(bench_specs)}))')
         rules.append(f'(deny file-write* (subpath {json.dumps(agents_dir)}))')
 
-    for tmp_dir in ("/private/tmp", "/tmp"):
-        rules.append(f'(allow file-write* (subpath {json.dumps(tmp_dir)}))')
+    if runtime_dir is not None:
+        rules.append(f'(allow file-write* (subpath {json.dumps(_canon(runtime_dir))}))')
     return rules
 
 
@@ -111,6 +115,7 @@ def prepare_worker_command(
     role_label: str = "worker",
     repo_dir: Path | str | None = None,
     docs_mirror: Path | str | None = None,
+    runtime_dir: Path | str | None = None,
 ):
     """Bind one worker to its own route and wrap its process in the worker sandbox profile.
 
@@ -136,6 +141,7 @@ def prepare_worker_command(
         role_label=role_label,
         repo_dir=repo_dir,
         docs_mirror=docs_mirror,
+        runtime_dir=runtime_dir,
     )
     profile += ['(deny network-outbound (remote tcp "*:22"))', '(deny process-exec (regex #"/(ssh|scp|sftp)$"))']
     env.pop("SSH_AUTH_SOCK", None)

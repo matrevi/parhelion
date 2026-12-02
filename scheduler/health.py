@@ -268,7 +268,7 @@ def _warnings(view: dict[str, Any]) -> list[dict[str, Any]]:
            for a in view.get("elf_alerts") or []]
     for key, pct in (view.get("growth_pct") or {}).items():
         if pct is not None and pct >= GROWTH_WARN_PCT:
-            out.append({"code": "HEALTH_METRIC_GROWTH", "severity": "warn", "metric": key,
+            out.append({"code": "HEALTH_METRIC_GROWTH", "severity": "info" if key == "kernel_max_bytes" or "line" in key else "warn", "metric": key,
                         "value": view["metrics"].get(key),
                         "reason": f"{key} is {pct:+.1f}% vs the board SHA "
                                   f"{str(view.get('board_sha') or '')[:7]}"})
@@ -388,61 +388,78 @@ def _preflight_rules(ws: Path) -> list[dict[str, Any]]:
 def _resolve_problem_repo(ws: Path, title: str) -> Path | None:
     try:
         from .parhelion_paths import load_problem_manifest
-        entry = load_problem_manifest(ws, title)
+        entry = next((row for row in load_problem_manifest(ws) if row["title"].casefold() == title.casefold()), None)
         if isinstance(entry, dict) and entry.get("path"):
             cand = (ws / str(entry["path"])).resolve()
-            if (cand / ".git").exists():
+            if cand.is_relative_to(ws) and (cand / ".git").exists():
                 return cand
     except Exception:
         pass
     cand = (ws / title).resolve()
-    return cand if (cand / ".git").exists() else None
+    return cand if cand.is_relative_to(ws) and (cand / ".git").exists() else None
 
 
-def _preflight_check(ws: Path, title: str, sha: str) -> list[dict[str, Any]]:
-    """Evaluate configured static pre-flight regex rules against the exact committed git tree of ``sha``."""
+def check_preflight(workspace: Path | str, title: str, sha: str) -> list[dict[str, Any]]:
+    """Check the exact committed source tree against built-in and configured rules."""
+    from .static_preflight import builtin_checks
+
+    ws = Path(workspace).expanduser().resolve()
     if not sha:
         return []
     rules = _preflight_rules(ws)
-    if not rules:
-        return []
     repo = _resolve_problem_repo(ws, title)
     if repo is None:
         return []
+    git = ["git", "--no-replace-objects", "-C", str(repo)]
+    env = {**os.environ, "GIT_NO_LAZY_FETCH": "1"}
     try:
+        commit = subprocess.run(
+            [*git, "rev-parse", "--verify", "--end-of-options", sha + "^{commit}"],
+            capture_output=True, text=True, timeout=5, env=env,
+        )
+        if commit.returncode:
+            return []
+        sha = commit.stdout.strip()
         listed = subprocess.run(
-            ["git", "-C", str(repo), "ls-tree", "-r", "--name-only", sha],
-            capture_output=True, text=True, timeout=10, check=False,
+            [*git, "ls-tree", "-rz", "--name-only", sha, "--"],
+            capture_output=True, text=True, timeout=10, check=False, env=env,
         )
     except (OSError, subprocess.SubprocessError):
         return []
     if listed.returncode != 0:
         return []
-    all_files = [line.strip() for line in listed.stdout.splitlines() if line.strip()]
+    all_files = [name for name in listed.stdout.split("\0") if name]
     if not all_files:
         return []
 
     file_cache: dict[str, str] = {}
     stripped_cache: dict[str, str] = {}
+    unavailable = []
 
     def _read_committed(rel: str, *, strip_comments: bool) -> str:
         if rel not in file_cache:
             try:
                 proc = subprocess.run(
-                    ["git", "-C", str(repo), "show", f"{sha}:{rel}"],
+                    [*git, "cat-file", "blob", f"{sha}:{rel}"],
                     capture_output=True, text=True, encoding="utf-8", errors="replace",
-                    timeout=10, check=False,
+                    timeout=10, check=False, env=env,
                 )
                 file_cache[rel] = proc.stdout if proc.returncode == 0 else ""
+                if proc.returncode:
+                    unavailable.append(rel)
             except (OSError, subprocess.SubprocessError):
                 file_cache[rel] = ""
+                unavailable.append(rel)
         if not strip_comments:
             return file_cache[rel]
         if rel not in stripped_cache:
             stripped_cache[rel] = _strip_c_comments(file_cache[rel])
         return stripped_cache[rel]
 
-    violations: list[dict[str, Any]] = []
+    violations = builtin_checks({
+        rel: _read_committed(rel, strip_comments=False)
+        for rel in all_files if any(fnmatch.fnmatch(rel, glob) for glob in DEFAULT_PREFLIGHT_GLOBS)
+    })
     for rule in rules:
         try:
             flags = re.MULTILINE | (re.IGNORECASE if rule.get("ignore_case") else 0)
@@ -455,7 +472,7 @@ def _preflight_check(ws: Path, title: str, sha: str) -> list[dict[str, Any]]:
         if not matched_paths:
             continue
         severity = str(rule.get("severity") or "block").strip().lower()
-        if severity not in ("block", "warn"):
+        if severity not in ("block", "warn", "info"):
             severity = "block"
         try:
             max_matches = max(0, int(rule.get("max_matches", 0)))
@@ -492,6 +509,10 @@ def _preflight_check(ws: Path, title: str, sha: str) -> list[dict[str, Any]]:
                         "reason": f"[{rule['id']}] {reason} ({rel}: {cnt} matches > max {max_matches})",
                         "next_step": step,
                     })
+    violations.extend({"rule_id": "PREFLIGHT_SOURCE_UNAVAILABLE", "code": "KERNEL_PREFLIGHT_BLOCK",
+                       "severity": "block", "file": path, "matches": 1, "max_matches": 0,
+                       "reason": f"Cannot read committed source {path}",
+                       "next_step": "Restore the local Git object and retry preflight."} for path in unavailable)
     return violations
 
 
@@ -510,7 +531,7 @@ def check(workspace: Path | str, title: str, sha: str, board_sha: str | None = N
     found = _metrics(ws, title, sha)
     board = _metrics(ws, title, str(board_sha or "")) if board_sha else {"metrics": {}}
     metrics = found["metrics"]
-    preflight = _preflight_check(ws, title, sha)
+    preflight = check_preflight(ws, title, sha)
     view: dict[str, Any] = {
         "checked": bool(metrics or preflight), "sha": sha, "board_sha": (str(board_sha) if board_sha else None),
         "metrics": metrics, "board_metrics": board.get("metrics") or {},
@@ -540,7 +561,7 @@ def check(workspace: Path | str, title: str, sha: str, board_sha: str | None = N
     ]
     has_block = any(v.get("severity") == "block" for v in preflight)
     view["status"] = ("redline" if (has_block or any(a.get("severity") == "redline" for a in view["elf_alerts"]))
-                      else "warn" if view["warnings"] else "ok")
+                      else "warn" if any(a.get("severity") == "warn" for a in view["warnings"]) else "ok")
     return view
 
 

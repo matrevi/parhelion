@@ -145,6 +145,18 @@ def get_parhelion_home() -> pathlib.Path:
     return (pathlib.Path.home() / ".parhelion").resolve()
 
 
+def _registered_data_dir(resolved: pathlib.Path) -> pathlib.Path | None:
+    root = get_parhelion_home() / "workspaces"
+    if not resolved.is_relative_to(root):
+        return None
+    if resolved.parent == root and (
+        (resolved / "meta.json").is_file()
+        or any((resolved / name).is_dir() for name in ("bench-specs", "state"))
+    ):
+        return resolved
+    raise ValueError("Cannot use an uninitialized path inside ~/.parhelion/workspaces as a contest workspace root")
+
+
 def canonical_workspace(workspace: pathlib.Path | str) -> pathlib.Path:
     """Map a worker worktree (``<contest>/<problem>/.worktrees/<track>``) to its contest root.
 
@@ -152,6 +164,14 @@ def canonical_workspace(workspace: pathlib.Path | str) -> pathlib.Path:
     a contest's state across one data directory per worktree.
     """
     resolved = pathlib.Path(workspace).expanduser().resolve()
+    if data_dir := _registered_data_dir(resolved):
+        meta, ok = read_json_safe(data_dir / "meta.json")
+        original = meta.get("workspace") if ok and isinstance(meta, dict) else None
+        if isinstance(original, str) and pathlib.Path(original).is_absolute():
+            candidate = pathlib.Path(original).resolve()
+            if not candidate.is_relative_to(get_parhelion_home() / "workspaces"):
+                return canonical_workspace(candidate)
+        return data_dir
     parts = resolved.parts
     if ".worktrees" in parts:
         for parent in pathlib.Path(*parts[:parts.index(".worktrees")]).parents:
@@ -162,13 +182,16 @@ def canonical_workspace(workspace: pathlib.Path | str) -> pathlib.Path:
 
 def workspace_id(workspace: pathlib.Path | str) -> str:
     resolved = canonical_workspace(workspace)
+    if _registered_data_dir(resolved):
+        return resolved.name
     slug = re.sub(r"[^A-Za-z0-9._-]+", "-", resolved.name).strip("-") or "workspace"
     digest = hashlib.sha1(str(resolved).encode("utf-8")).hexdigest()[:8]
     return f"{slug}-{digest}"
 
 
 def workspace_data_dir(workspace: pathlib.Path | str) -> pathlib.Path:
-    return get_parhelion_home() / "workspaces" / workspace_id(workspace)
+    resolved = pathlib.Path(workspace).expanduser().resolve()
+    return _registered_data_dir(resolved) or get_parhelion_home() / "workspaces" / workspace_id(resolved)
 
 
 def workspace_bench_specs_dir(workspace: pathlib.Path | str) -> pathlib.Path:
@@ -189,7 +212,7 @@ def ensure_workspace_data_dirs(workspace: pathlib.Path | str) -> pathlib.Path:
     (ws_dir / "bench-specs").mkdir(mode=0o700, parents=True, exist_ok=True)
     (ws_dir / "state").mkdir(mode=0o700, parents=True, exist_ok=True)
     meta_path = ws_dir / "meta.json"
-    if not meta_path.is_file():
+    if not meta_path.is_file() and ws_dir != resolved:
         payload = {
             "workspace": str(resolved),
             "workspace_id": ws_dir.name,

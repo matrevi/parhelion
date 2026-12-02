@@ -14,6 +14,7 @@ struct SchedulerBarView: View {
     @UIState private var noiseVal: Double = 2.7
     @UIState private var lowGainVal: Double = 0.6
     @UIState private var syncingGateValues: Bool = false
+    @UIState private var requestedMode: SubmitGateMode? = nil
 
     private var lang: AppLanguage { store.lang }
     private var pipeline: LivePipelineState? { hotStore.pipeline ?? scheduler.pipeline }
@@ -23,6 +24,9 @@ struct SchedulerBarView: View {
     private var cooldownEndsEpoch: Double? { hotStore.schedulerHot?.cooldownEndsEpoch ?? scheduler.cooldownEndsEpoch }
     private var autoConsumerEnabled: Bool {
         store.effectiveAutoConsumer(hot: hotStore.schedulerHot?.autoConsumerEnabled)
+    }
+    private var submitMode: SubmitGateMode {
+        requestedMode ?? SubmitGateMode(rawValue: scheduler.submitMode ?? scheduler.gateSwitches?.submitMode ?? "") ?? .stats
     }
 
     private func syncGateValuesFromStore() {
@@ -127,8 +131,16 @@ struct SchedulerBarView: View {
             Button {
                 showGatePopover.toggle()
             } label: {
-                Label(lang.tr("门禁参数", "Gate Config"), systemImage: "slider.horizontal.3")
-                    .font(.system(size: 11.5))
+                HStack(spacing: 6) {
+                    Label(lang.tr("门禁参数", "Gate Config"), systemImage: "slider.horizontal.3")
+                        .font(.system(size: 11.5))
+                    Text(submitMode.title(lang))
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(submitMode == .reviewer ? Color.teal : .secondary)
+                        .padding(.horizontal, 5)
+                        .padding(.vertical, 2)
+                        .background(Color.primary.opacity(0.06), in: Capsule())
+                }
             }
             .buttonStyle(.bordered)
             .controlSize(.small)
@@ -229,8 +241,19 @@ struct SchedulerBarView: View {
 
     private var gateConfigPopover: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text(lang.tr("自动门禁与筛选阈值", "Gate & Filter Thresholds"))
-                .font(.system(size: 13, weight: .bold))
+            Picker(lang.tr("提交门控模式", "Submission Gate Mode"), selection: Binding(
+                get: { submitMode },
+                set: { mode in
+                    requestedMode = mode
+                    Task {
+                        await store.updateSubmitGateMode(mode)
+                        requestedMode = nil
+                    }
+                }
+            )) {
+                ForEach(SubmitGateMode.allCases) { mode in Text(mode.title(lang)).tag(mode) }
+            }
+            .disabled(requestedMode != nil)
 
             VStack(alignment: .leading, spacing: 4) {
                 HStack {

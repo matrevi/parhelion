@@ -16,9 +16,10 @@ import os
 import re
 import subprocess
 import sys
+from contextlib import contextmanager
 from pathlib import Path
 
-from .parhelion_paths import atomic_write_json, workspace_bench_specs_dir
+from .parhelion_paths import atomic_write_json, canonical_workspace, workspace_bench_specs_dir
 
 LEVELS = ("smoke", "standard", "final")
 LEGACY_SUITES = {"adaptive": "smoke", "all": "standard"}
@@ -28,7 +29,7 @@ WORKER_FORBIDDEN = ("profile", "experiment", "timing", "repeats", "runner", "buc
 WORKER_MESSAGE = "Workers select a level (smoke|standard|final); the platform owns the suite"
 SUITE_FIELDS = {
     "version", "suite_version", "updated_at", "strict_fp32", "warmup", "repeats",
-    "case_timeout", "reuse_session", "variants", "buckets", "timed", "weights", "timing_scope",
+    "case_timeout", "reuse_session", "variants", "buckets", "timed", "weights", "timing_scope", "judge_roster_aligned",
 }
 TIMING_SCOPES = ("official", "perf")
 # Provenance of platform-generated variants (scheduler.wa_repro, scheduler.hidden_final); never part
@@ -105,6 +106,8 @@ def normalize_variant(variant, index=0) -> dict:
     if unknown:
         raise ValueError(f"{where}.{sorted(unknown)[0]} is not a variant field")
     key = variant.get("id")
+    if isinstance(key, str) and (key.startswith("local/local/") or "//" in key):
+        raise ValueError(f"{where}.id has a duplicate local/ prefix or slash")
     if not isinstance(key, str) or not re.fullmatch(r"local/[\w.-]+", key):
         raise ValueError(f"{where}.id must look like local/<name>")
     if not isinstance(variant.get("base"), str) or not variant["base"]:
@@ -167,9 +170,12 @@ def normalize(doc, *, strict_default=False) -> dict:
     if not isinstance(buckets, dict) or not all(isinstance(k, str) and k for k in buckets):
         raise ValueError("suite.buckets must map labels to case ID lists")
     buckets = {label: _id_list(ids, f"buckets.{label}") for label, ids in buckets.items()}
+    aligned = doc.get("judge_roster_aligned")
+    if "judge_roster_aligned" in doc and not isinstance(aligned, bool):
+        raise ValueError("suite.judge_roster_aligned must be true or false")
     weights = doc.get("weights", {})
     if not isinstance(weights, dict) or not all(
-        isinstance(k, str) and type(w) in (int, float) and w >= 0 for k, w in weights.items()
+        isinstance(k, str) and type(w) in (int, float) and math.isfinite(w) and w >= 0 for k, w in weights.items()
     ):
         raise ValueError("suite.weights must map case IDs to non-negative numbers")
     return {
@@ -186,6 +192,7 @@ def normalize(doc, *, strict_default=False) -> dict:
         "timed": _id_list(doc.get("timed", []), "timed"),
         "weights": {k: float(w) for k, w in weights.items()},
         "timing_scope": _timing_scope(doc),
+        **({"judge_roster_aligned": aligned} if aligned is not None else {}),
     }
 
 
@@ -217,7 +224,7 @@ def load_document(doc, *, strict_default=False) -> dict:
 
 def load_suite(ws, title, path=None) -> dict:
     """Return the normalized suite: an explicit file, `suite.json`, the legacy profile, or the empty suite."""
-    strict = _strict_default(ws)
+    strict = _strict_default(canonical_workspace(ws))
     if path:
         return load_document(_read(Path(path)), strict_default=strict)
     current = suite_path(ws, title)
@@ -328,23 +335,108 @@ def fast_case_policy(repeats: int) -> dict:
     }
 
 
-def write_suite(ws, title, suite) -> dict:
-    """Validate and atomically write `suite.json`; the written version is one above the newest seen."""
+@contextmanager
+def _suite_lock(ws, title):
     path = suite_path(ws, title)
     path.parent.mkdir(parents=True, exist_ok=True)
     with (path.parent / ".suite.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        doc = normalize(suite, strict_default=bool(suite.get("strict_fp32", False)))
-        current = 0
-        if path.exists():
-            try:
-                current = int(_read(path).get("suite_version", 0))
-            except (OSError, ValueError, TypeError):
-                current = 0
-        doc["suite_version"] = max(doc["suite_version"], current) + 1
-        doc["updated_at"] = datetime.datetime.now(datetime.timezone.utc).isoformat()
-        atomic_write_json(path, doc)
+        yield path
+
+
+def _write_version(path, doc, previous):
+    doc["suite_version"] = max(doc["suite_version"], previous) + 1
+    doc["updated_at"] = datetime.datetime.now(datetime.timezone.utc).isoformat()
+    atomic_write_json(path, doc)
     return doc
+
+
+def write_suite(ws, title, suite) -> dict:
+    """Validate and atomically write a new revision of the suite."""
+    doc = normalize(suite, strict_default=bool(suite.get("strict_fp32", False)))
+    with _suite_lock(ws, title) as path:
+        current = int(_read(path).get("suite_version", 0)) if path.exists() else 0
+        return _write_version(path, doc, current)
+
+
+_UPDATE_FIELDS = {
+    "upsert_variant": {"variant"},
+    "replace_timed": {"raw_id", "variant_id"},
+    "move_to_guard": {"id"},
+    "set_weight": {"id", "weight"},
+    "remove_variant": {"id"},
+}
+
+
+def _update_case_id(op, key):
+    value = op.get(key)
+    if not isinstance(value, str) or not value or value.startswith("local/local/") or "//" in value:
+        raise ValueError(f"Invalid case ID for {key}")
+    return value
+
+
+def update_suite(ws, title, ops, reason, repo=None) -> dict:
+    """Validate and apply all reviewer operations under one suite revision lock."""
+    if not isinstance(reason, str) or not reason.strip() or not isinstance(ops, list) or not ops:
+        raise ValueError("A nonempty list of suite operations and a reason are required")
+    with _suite_lock(ws, title) as path:
+        doc = load_suite(ws, title)
+        variants = {variant["id"]: variant for variant in doc["variants"]}
+        timed, weights, buckets = doc["timed"], doc["weights"], doc["buckets"]
+        for op in ops:
+            kind = op.get("op") if isinstance(op, dict) else None
+            if not isinstance(kind, str) or kind not in _UPDATE_FIELDS:
+                raise ValueError(f"Unknown suite operation {kind!r}")
+            unknown = set(op) - _UPDATE_FIELDS[kind] - {"op", "judge_roster_aligned"}
+            if unknown:
+                raise ValueError(f"Unknown {kind} field {sorted(unknown)[0]}")
+            if "judge_roster_aligned" in op:
+                doc["judge_roster_aligned"] = op["judge_roster_aligned"]
+
+            if kind == "upsert_variant":
+                variant = normalize_variant(op.get("variant"))
+                variants[variant["id"]] = variant
+                continue
+            if kind == "replace_timed":
+                raw_id = _update_case_id(op, "raw_id")
+                variant_id = _update_case_id(op, "variant_id")
+                if variant_id not in variants:
+                    raise ValueError(f"Unknown variant {variant_id}")
+                if raw_id in timed:
+                    timed[:] = [variant_id if cid == raw_id else cid for cid in timed]
+                else:
+                    timed.append(variant_id)
+                if raw_id in weights:
+                    weights[variant_id] = weights.pop(raw_id)
+                for label, ids in buckets.items():
+                    buckets[label] = [variant_id if cid == raw_id else cid for cid in ids]
+                continue
+
+            case_id = _update_case_id(op, "id")
+            if kind == "set_weight":
+                weights[case_id] = op.get("weight")
+                continue
+            timed[:] = [cid for cid in timed if cid != case_id]
+            if kind == "remove_variant":
+                if case_id not in variants:
+                    raise ValueError(f"Unknown variant {case_id}")
+                del variants[case_id]
+                weights.pop(case_id, None)
+                for label, ids in buckets.items():
+                    buckets[label] = [cid for cid in ids if cid != case_id]
+            elif case_id in variants:
+                variants[case_id].update(perf=False, tier="final")
+
+        doc["variants"] = list(variants.values())
+        for case_id in set(timed) | set(weights) | {cid for ids in buckets.values() for cid in ids}:
+            if case_id.startswith("local/") and case_id not in variants:
+                raise ValueError(f"Suite references unknown local variant {case_id}")
+        updated = normalize(doc)
+        if repo is not None and (Path(repo) / "reference.py").is_file():
+            from .case_bench import catalog, committed
+
+            catalog(repo, committed(repo, "HEAD"), to_profile(updated))
+        return _write_version(path, updated, doc["suite_version"])
 
 
 def describe(ws, title, repo=None, rev="HEAD") -> dict:
@@ -409,12 +501,13 @@ def extend(suite, variants) -> dict:
 
 def add_variants(ws, title, variants, repo=None, rev="HEAD") -> dict:
     """Append validated local variants in one write: one suite version bump for the batch."""
-    trial = extend(load_suite(ws, title), variants)
-    if repo is not None:
-        from .case_bench import catalog, committed
+    with _suite_lock(ws, title) as path:
+        trial = extend(load_suite(ws, title), variants)
+        if repo is not None:
+            from .case_bench import catalog, committed
 
-        catalog(repo, committed(repo, rev), to_profile(trial))
-    return write_suite(ws, title, trial)
+            catalog(repo, committed(repo, rev), to_profile(trial))
+        return _write_version(path, normalize(trial), trial["suite_version"])
 
 
 _ORACLE_CHECK_SCRIPT = r"""

@@ -72,8 +72,12 @@ def test_adapter_launch_environment_has_no_platform_source_paths(monkeypatch):
         return _FakeProc()
 
     monkeypatch.setattr("opsb_core.agents.adapters.subprocess.Popen", _fake_popen)
-    monkeypatch.setattr("opsb_core.agents.adapters.prepare_worker_command",
-                        lambda cmd, env, ws, aid: captured.setdefault("prepared_env", dict(env)) and cmd or cmd)
+    def capture_command(cmd, env, ws, aid, **sandbox):
+        captured["prepared_env"] = dict(env)
+        captured["runtime_dir"] = sandbox["runtime_dir"]
+        return cmd
+
+    monkeypatch.setattr("opsb_core.agents.adapters.prepare_worker_command", capture_command)
     monkeypatch.setenv("PYTHONPATH", _platform_pythonpath())
     monkeypatch.setenv("PARHELION_SESSION_ID", "leaked-session")
 

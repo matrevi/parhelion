@@ -453,7 +453,7 @@ def test_recon_and_knowledge_tables_are_shorter_and_enforced(env, monkeypatch):
     worker = {t["name"] for t in list_tool_schemas(role="worker")}
     recon = {t["name"] for t in list_tool_schemas(role="recon")}
     knowledge = {t["name"] for t in list_tool_schemas(role="knowledge")}
-    assert len(worker) == 25 and len(recon) == 19 and len(knowledge) == 15
+    assert len(worker) == 28 and len(recon) == 22 and len(knowledge) == 18  # v5.7.0 board tools
     assert recon < worker and knowledge < recon
     assert {"parhelion_test", "parhelion_test_wait", "parhelion_test_cancel", "parhelion_test_plan"} & recon == set()
     assert "parhelion_submit_gate" in recon and "parhelion_submit_gate" not in knowledge

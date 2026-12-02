@@ -205,10 +205,12 @@ struct SchedulerState: Codable {
     let backfill: BackfillPassthrough?
     /// Gate switches the popover edits (`opsb queue config --gate`); absent from older daemons.
     let gateSwitches: GateSwitchValues?
+    let submitMode: String?
 
     enum CodingKeys: String, CodingKey {
         case pipeline, backfill
         case gateSwitches = "gate_switches"
+        case submitMode = "submit_mode"
         case autoConsumerEnabled = "auto_consumer_enabled"
         case rateLimitGapSec = "rate_limit_gap_sec"
         case cooldownRemainingSec = "cooldown_remaining_sec"
@@ -231,10 +233,28 @@ struct SchedulerState: Codable {
 struct GateSwitchValues: Codable, Hashable {
     let approveLowGainPositive: Bool?
     let lowGainMinProb: Double?
+    let submitMode: String?
 
     enum CodingKeys: String, CodingKey {
         case approveLowGainPositive = "approve_low_gain_positive"
         case lowGainMinProb = "low_gain_min_prob"
+        case submitMode = "submit_mode"
+    }
+}
+
+enum SubmitGateMode: String, CaseIterable, Identifiable {
+    case stats = "stats_gate"
+    case reviewer = "reviewer_gate"
+    case direct = "orchestrator_direct"
+
+    var id: String { rawValue }
+
+    func title(_ lang: AppLanguage) -> String {
+        switch self {
+        case .stats: lang.tr("统计门禁", "Statistical")
+        case .reviewer: lang.tr("评审门禁", "Reviewer")
+        case .direct: lang.tr("主控直交", "Orchestrator")
+        }
     }
 }
 
