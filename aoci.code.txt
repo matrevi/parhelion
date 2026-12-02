@@ -3,7 +3,7 @@
 ===/Users/winbeau/Developer/personal/parhelion/===
 .gitattributes[FC5T]: F:固定全仓库文本以LF检出，使AOCI Baseline的原始字节在各平台保持一致 | R:- | A:* text=auto eol=lf | S:缺少该规则时Windows的autocrlf会把整棵树标成stale，Baseline校验随之全量失败
 .gitignore[FC6T]: F:排除构建产物、Python缓存、密钥、AOCI托管文件备份与机器绑定的Agent/AOCI宿主集成文件，防止运行态数据进入仓库 | R:- | A:- | S:.mcp.json与.codex/config.toml携带本机绝对路径和凭据；*.backup.*是aoci改写AGENTS.md等托管文件时留下的副本，同样不得入库
-AGENTS.md[SG9S]: F:规定平台目标、主控与worker分工、冲刺席位模式（含race/pipeline与增停换席）、提交意图与开局豁免、证据等级、收官对账与五元知识库纪律，要求 worker 按证据自主设计实验，耦合变量可合并修改并验证，精确 SHA 应在本席分支发布后交给平台 | R:code:aoci.txt,code:README.md | A:- | S:aoci:begin到aoci:end的托管块由aoci init重写，块外内容必须原样保留；手改块内文字会让机器合同与索引失配
+AGENTS.md[SG9S]: F:规定平台与worker职责、设备验证调度、证据与提交策略、席位协作和收官对账，并定义长期治理阶段的AOCI维护节奏 | R:code:aoci.txt,code:README.md,code:docs/architecture/decisions.md | A:- | S:比赛候选以精确SHA交付，开局豁免不冲销身份与资源约束。长期治理可累积多笔已验证提交，阶段收口或交付前维护索引。aoci:begin到aoci:end由工具管理，团队节奏写在托管块外
 Package.swift[FV7T]: F:SwiftPM清单，声明Parhelion可执行产品、macOS 14平台、executableTarget与ParhelionTests测试目标 | R:code:Tests/ParhelionTests/SprintSquadTests.swift | A:Package,executableTarget,testTarget | S:ParhelionTests依赖Parhelion可执行模块，swift test与swift build均可用
 README.md[SG8S]: F:面向用户与开发者的入口，说明仓库和运行数据布局、协作与验证、比赛脚手架、开发测试与发布，并链接当前架构及迁移记录 | R:code:AGENTS.md,code:docs/architecture/README.md,code:Package.swift | A:- | S:~/.parhelion子目录是运维约定，调整运行数据布局时须同步本文
 conftest.py[TQ7T]: F:测试会话默认值：把PARHELION_HOME指到临时目录并在import期生效 | R:code:cli/opsb_core/config.py,code:cli/opsb_core/device_env.py | A:- | S:必须在被测模块import前设PARHELION_HOME；放到fixture里已太晚，config那时已把路径读成常量
@@ -214,15 +214,16 @@ pmu_extract.py[KA6S]: F:PMU日志与Markdown表提取：从profiler日志里抽p
 pmu_torch_card.py[KA7M]: F:PMU pipe利用率与ours/torch比值诊断卡：汇总ELF、cold3与分核指标成一张卡 | R:code:cli/opsb_core/fast_feedback/pmu_extract.py,code:cli/opsb_core/fast_feedback/elf_guard.py | A:build_pmu_torch_card | S:-
 
 ===/Users/winbeau/Developer/personal/parhelion/cli/opsb_core/knowledge/===
-__init__.py[CA5T]: F:五元知识库包门面：导出各支柱与进化模块，以及证据等级构成、强证据判定与证据等级迁移 | R:code:cli/opsb_core/knowledge/query.py,code:cli/opsb_core/knowledge/migration.py | A:evidence_composition,has_strong_evidence,migrate_evidence_classes | S:-
+__init__.py[CA5T]: F:为知识库公开查询、进化、审计回滚、生命周期迁移、模板播种和技能投影接口 | R:code:cli/opsb_core/knowledge/query.py,code:cli/opsb_core/knowledge/projection.py,code:cli/opsb_core/knowledge/seeding.py,code:cli/opsb_core/knowledge/migration.py | A:query_kb,project_readonly_skills,ensure_triad_kb_seeded,evidence_composition,has_strong_evidence,migrate_evidence_classes | S:-
 audit.py[PA7S]: F:知识库进化审计：kb-evolution.jsonl追加与按事件号回滚 | R:code:cli/opsb_core/knowledge/evolution.py | A:- | S:事件号单调且是回滚的唯一依据，不能重复使用或重排
 bugs.py[DA7M]: F:由权威提交回执物化每题事故卡，写入Bug档案 | R:code:cli/opsb_core/knowledge/store.py,code:scheduler/receipts.py | A:- | S:分数回落只看刷新最高分的score字段；低于榜单的Pass只在timing_score有分，故意不读，单纯低于榜单不算代码缺陷
 evolution.py[DA8L]: F:受证据门控的知识库变更：工作区SHA/回执反投毒核验、强制unverified隔离与作者元数据、贝叶斯置信度、晋升阈值及allow_promote开关 | R:code:cli/opsb_core/knowledge/store.py,code:cli/opsb_core/knowledge/audit.py,code:cli/opsb_core/knowledge/query.py | A:verify_workspace_evidence,record_kb_entry,record_kb_feedback,validate_evidence,compute_confidence | S:verify_workspace_evidence对online_receipt强制核验submit-queue-outcome.jsonl，其余核验回执/test_runs/results/git；force_unverified强制非反模式条目落unverified；allow_promote=False禁止反馈晋升
 migration.py[DA6M]: F:幂等迁移：把硬件发现的规律与社区来源分离到不同支柱，以及给已存证据行补evidence_class | R:code:cli/opsb_core/knowledge/store.py,code:cli/opsb_core/commands/kb_cmd.py | A:migrate_hardware_entries_from_community,migrate_evidence_classes | S:迁移必须幂等并保留legacy_id；证据等级迁移只补缺失字段为local、从不改status，无可补时不写索引
 query.py[DA8L]: F:条目归一化（含证据等级、机制确认、作者角色/模型与作废指针）、类目枚举、查询列举详情与证据构成，以及给worker的prompt缓存摘要 | R:code:cli/opsb_core/knowledge/store.py,code:cli/opsb_core/knowledge/seeding.py,code:cli/opsb_core/evidence.py | A:_normalize_entry,list_kb_entries,query_kb,evidence_composition,has_strong_evidence,VALID_CATEGORIES | S:prompt摘要默认截在2400字符；EVIDENCE_CLASSES是opsb_core.evidence.CLASSES别名；_normalize_entry保留author_role/author_model等可选字段，旧条目读时补默认值
-seeding.py[DA6S]: F:从模板初始化缺失的知识库索引和条目文件，同时向工作区生成只读技能投影 | R:code:cli/opsb_core/knowledge/store.py,code:cli/opsb_core/knowledge/query.py | A:ensure_triad_kb_seeded,project_readonly_skills | S:索引锁内只创建缺失的索引，等锁期间出现的本地索引原字节保留并归入skipped_pillars。投影文件为0400，遇到既有Claude目录时只附加技能子链接
+seeding.py[DA6T]: F:从模板补齐知识库可写支柱的缺失索引及条目文件，报告播种和跳过的支柱 | R:code:cli/opsb_core/knowledge/store.py,code:templates/snippets/index.json,code:templates/hardware/index.json,code:templates/community/index.json | A:ensure_triad_kb_seeded | S:索引锁内只创建缺失索引；等锁期间出现的本地索引按原字节保留并归入skipped_pillars。查询和工作区投影依赖播种，播种无需导入它们
 store.py[PA7M]: F:持有知识库目录布局、基础类型、内容归一与路径读取，提供索引和正文的原子存储与审计追加 | R:code:cli/opsb_core/config.py,code:cli/opsb_core/knowledge/seeding.py,code:cli/opsb_core/knowledge/evolution.py | A:resolve_parhelion_home,triad_kb_dirs,_atomic_write_json,_with_index_lock | S:索引读改写全程持支柱的.index.lock。only_if_missing在锁内检查已发布索引，存在时返回None，跳过mutator、时间戳更新和磁盘替换
 hints.py[DA7S]: F:门禁回复附带的知识提示：按本题同名或机制关键词交集确定性地选至多2条anti-pattern与bugs条目，合计不超600字节 | R:code:cli/opsb_core/mcp/handlers_bench.py,code:cli/opsb_core/knowledge/query.py | A:select_gate_hints,gate_hints,MAX_HINTS,MAX_HINT_BYTES | S:只是提示，不进任何门禁阶段、优先级与批准；不调模型、不联网、不播种，知识库缺失就返回空
+projection.py[DA6S]: F:用知识库查询归一的条目生成席位可读的技能说明、索引与代码积木，配置Claude技能链接 | R:code:cli/opsb_core/knowledge/query.py,code:cli/opsb_core/knowledge/store.py,code:cli/opsb_core/commands/kb_cmd.py | A:project_readonly_skills | S:主体文件以0400落盘；若已有.claude/skills目录则只添加parhelion-kb子链接，既有链接保持原样
 
 ===/Users/winbeau/Developer/personal/parhelion/cli/opsb_core/mcp/===
 __init__.py[CN5T]: F:本地MCP服务包门面：stdio与回环HTTP处理器 | R:code:cli/opsb_core/mcp/server.py | A:- | S:-
@@ -647,10 +648,10 @@ SprintSquadTests.swift[TQ5T]: F:Swift单元测试：校验SquadSprintMode各模�
 DevicePoolDecodingTests.swift[TQ5T]: F:Swift单元测试：校验热帧host_role、SSH/CANNLab的cpu_pool、SIM digest、JudgeAccountSlot钥匙串字段及CANNLabPollJob实时阶段字段向后兼容解码 | R:code:Sources/Parhelion/Domain/NpuModels.swift,code:Sources/Parhelion/Domain/SettingsModels.swift,code:Sources/Parhelion/Domain/CANNLabModels.swift,code:Sources/Parhelion/Domain/TestRunModels.swift | A:DevicePoolDecodingTests | S:-
 
 ===/Users/winbeau/Developer/personal/parhelion/docs/architecture/===
-README.md[SG8T]: F:记录题组交付、评估、派发与反馈的域级架构、运行协议、状态所有者、当前依赖环及并行改动边界 | R:code:AGENTS.md,code:docs/architecture/decisions.md,code:docs/architecture/backlog.md,code:docs/architecture/progress.md,code:scripts/architecture_audit.py | A:- | S:静态图会归并两种CLI导入名，不能用该视图判断运行时状态是否只有一份；跨进程及跨语言契约以行为验证补齐
-backlog.md[SG7T]: F:按真实调用、风险及验收条件排列架构债务，并记录功能退役、数据迁移和实机验证的待确认事项 | R:code:docs/architecture/README.md,code:docs/architecture/decisions.md,code:docs/architecture/progress.md | A:- | S:-
-decisions.md[SG7M]: F:记录各次架构迁移的动机、权威实现、保留的契约与验收依据，包含配置读写和知识索引的锁内播种选择 | R:code:docs/architecture/README.md,code:docs/architecture/backlog.md,code:scheduler/receipts.py,code:cli/opsb_core/config.py,code:cli/opsb_core/knowledge/seeding.py,code:pytest.ini | A:- | S:-
-progress.md[SG7T]: F:记录架构治理批次的提交、行为验证、串行及并行测试实测、待办入口和可复核的代码行数口径 | R:code:docs/architecture/README.md,code:docs/architecture/decisions.md,code:docs/architecture/backlog.md,code:pytest.ini | A:- | S:-
+README.md[SG8T]: F:记录候选交付到官方反馈的架构、数据所有权、跨进程协议、静态依赖基线与可并行的治理边界 | R:code:AGENTS.md,code:docs/architecture/decisions.md,code:docs/architecture/backlog.md,code:docs/architecture/progress.md,code:scripts/architecture_audit.py | A:- | S:静态图归并两种CLI导入名，运行时导入身份需另测。跨进程和Swift契约须用实际载荷验证，AOCI在治理阶段收口时集中对齐
+backlog.md[SG7T]: F:按真实调用、风险及验收条件排列架构债务，记录框架选型、功能退役、数据迁移与实机验证的待确认事项 | R:code:docs/architecture/README.md,code:docs/architecture/decisions.md,code:docs/architecture/progress.md | A:- | S:-
+decisions.md[SG7T]: F:记录架构治理的选型、权威实现、兼容责任和验收证据，列明AOCI阶段维护节奏及待验证的传输与工作流方案 | R:code:docs/architecture/README.md,code:docs/architecture/backlog.md,code:AGENTS.md,code:scheduler/receipts.py,code:cli/opsb_core/config.py,code:cli/opsb_core/knowledge/projection.py | A:- | S:-
+progress.md[SG7T]: F:记录隔离分支的治理批次、提交与验证结果、pytest及Swift入口、基线至当前的行数口径及按模块分布 | R:code:docs/architecture/README.md,code:docs/architecture/decisions.md,code:docs/architecture/backlog.md,code:pytest.ini | A:- | S:-
 
 ===/Users/winbeau/Developer/personal/parhelion/.github/workflows/===
 verify.yml[OV7T]: F:在macOS托管runner上验证主分支推送和拉取请求，安装固定测试依赖、并行跑Python回归及运行Swift测试 | R:code:requirements-test.txt,code:pytest.ini,code:Package.swift,code:conftest.py | A:- | S:checkout固定提交且不保存凭证，workflow只授予contents读取权限；不依赖真实设备或比赛凭据
