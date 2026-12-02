@@ -1,5 +1,5 @@
 """Parhelion v5.0 WP3: Diagnostic Radar cards, objective adoption, scout highlights,
-exploration-friendly dossier index, intelligence-first brief, and capability state card.
+intelligence-first brief, and capability state card.
 
 Temporary workspaces only; no daemon, device, model, or network.
 """
@@ -17,7 +17,7 @@ if str(CLI_DIR) not in sys.path:
     sys.path.insert(0, str(CLI_DIR))
 
 from opsb_core.drivers import availability, brief  # noqa: E402
-from opsb_core.guidance import cards, dossier, gap, monitor, scout, settings  # noqa: E402
+from opsb_core.guidance import cards, gap, monitor, scout, settings  # noqa: E402
 from opsb_core.ledger import store as lstore  # noqa: E402
 from opsb_core.services import state_card  # noqa: E402
 
@@ -105,11 +105,11 @@ def test_radar_cards_within_800_bytes_and_zero_micromanagement(cls: str) -> None
         STUCK_CASES[cls],
         _triage(),
         lead=lead,
-        kb=["prior-art.md#2 (Radial, online_receipt)"],
+        kb=["kb_query (Radial, online_receipt)"],
     )
     assert len(text.encode("utf-8")) <= 800
     assert text.startswith(f"[guide G-? · {cls} · FFT3DBatchComplex]")
-    assert "Sources:" in text and ".parhelion/dossier/index.md" in text
+    assert "Sources:" in text and ".parhelion/WAR_ROOM.md" in text
     # Prescriptive v4.4 micromanagement phrases are completely gone
     for forbidden in (
         "Change one thing",
@@ -118,7 +118,7 @@ def test_radar_cards_within_800_bytes_and_zero_micromanagement(cls: str) -> None
         "NeverLeakFreeFormApiCall",
     ):
         assert forbidden not in text
-    assert f"Untested lead of yours: {AGENT}/L-0007 (findings.md)." in text
+    assert f"Untested lead of yours: {AGENT}/L-0007 (ledger)." in text
     assert isinstance(meta.get("sources"), list)
 
 
@@ -170,7 +170,6 @@ def test_objective_adoption_without_gn_citation_prevents_not_adopted(
     mgr.store.create_agent({"agent_id": AGENT, "driver": "deepseek", "problem": "DemoOp", "worktree": str(ws)})
     mgr.store.update_agent(AGENT, status="idle")
     monkeypatch.setattr(monitor, "settings", lambda: dict(S))
-    monkeypatch.setattr(monitor, "kb_entries", lambda: [])
 
     led = lstore.Ledger(ws, "DemoOp", AGENT)
     for i in range(3):
@@ -267,25 +266,6 @@ def test_monitor_scouting_attaches_newest_highlights_clipped_to_90_chars(
     assert scout.open_request(ws, "DemoOp", AGENT, ctx.live) is None
 
 
-def test_dossier_render_index_has_xray_and_probe_hints_under_1kb() -> None:
-    mirror = {"docs_dir": "/tmp/" + ("long-mirror-dir/" * 4) + "docs-mirror", "files": 12}
-    idx = dossier.render_index("DemoOp", "gap summary " * 80, "2026-11-30T12:00:00+00:00", mirror)
-    assert len(idx.encode("utf-8")) <= dossier.INDEX_MAX == 1024
-    for needle in (
-        "inspect",
-        "elf/sdk/history_diff/stage_breakdown",
-        'level="probe"',
-        "gap.md",
-        "findings.md",
-        "dead-ends.md",
-        "hardware.md",
-        "prior-art.md",
-        "cards.md",
-        f"`{mirror['docs_dir']}` (12 files)",
-    ):
-        assert needle in idx
-
-
 def test_intelligence_first_brief_layout_board_headroom_and_budget(ws: Path) -> None:
     (ws / "results").mkdir(parents=True, exist_ok=True)
     (ws / "results" / "score-snapshot.json").write_text(
@@ -302,6 +282,7 @@ def test_intelligence_first_brief_layout_board_headroom_and_budget(ws: Path) -> 
         role="worker",
     )
     body, card = text.split("\n\nSTATE ", 1)
+    body = body[body.index("# DemoOp · worker"):]
     assert len(body.encode("utf-8")) <= brief.MAX_BRIEF_BYTES == 1500
     assert "(truncated)" not in body
 
@@ -337,6 +318,7 @@ def test_intelligence_first_brief_layout_board_headroom_and_budget(ws: Path) -> 
         branch="sprint-solo",
         include_state_card=False,
     )
+    stress = stress[stress.index("# DemoOp · worker"):]
     assert len(stress.encode("utf-8")) <= brief.MAX_BRIEF_BYTES
     assert mandate in stress
     assert brief.DATA_CHANNEL in stress

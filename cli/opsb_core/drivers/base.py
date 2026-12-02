@@ -54,14 +54,7 @@ def load_parhelion_config() -> dict[str, Any]:
     ph = resolve_parhelion_home()
     if ph == _cfg.PARHELION_HOME:
         return _cfg.ConfigRepository.load()
-    cfg = json.loads(json.dumps(_cfg.DEFAULT_CONFIG))
-    raw = _cfg.read_json(ph / "config.json")
-    if isinstance(raw, dict):
-        for k, v in raw.items():
-            if k in ("scheduler", "collective_memory") and isinstance(v, dict):
-                cfg[k].update(v)
-            else:
-                cfg[k] = v
+    cfg = _cfg._merge_config(_cfg.read_json(ph / "config.json"))
     ws_list = [str(w) for w in (cfg.get("workspaces") or []) if str(w).strip()]
     active = str(cfg.get("active_workspace") or "").strip()
     if active and active not in ws_list:

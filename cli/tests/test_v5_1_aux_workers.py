@@ -36,7 +36,7 @@ from opsb_core.agents.sprint import start_sprint  # noqa: E402
 from opsb_core.commands.driver_mcp_cmd import register_driver_and_mcp_subcommands  # noqa: E402
 from opsb_core.drivers import availability, registry  # noqa: E402
 from opsb_core.guidance import calibrator as guid_calibrator  # noqa: E402
-from opsb_core.guidance import dossier, scout as guid_scout  # noqa: E402
+from opsb_core.guidance import scout as guid_scout  # noqa: E402
 from opsb_core.ledger import retest  # noqa: E402
 from opsb_core.mcp.tools import (  # noqa: E402
     SUBROLE_DENIED,
@@ -525,8 +525,6 @@ def test_wp3_kb_anti_poisoning_quarantine_and_promotion_block(isolated_env: Path
     assert entry["status"] == "unverified"
     assert entry.get("author_role") == "kb_harvester"
     assert entry.get("author_model") == "gemini-4-hydrogen"
-    # Never citable in guide cards while unverified
-    assert dossier.citable(entry) is False
 
     # 4. Knowledge worker is BLOCKED from promoting unverified -> verified via kb_feedback
     with pytest.raises(PermissionError, match="cannot promote"):

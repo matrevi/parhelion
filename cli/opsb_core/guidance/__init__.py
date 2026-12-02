@@ -1,8 +1,7 @@
-"""4.4 stuck guidance (docs/v4.4/stuck-guidance.md): detect a stuck seat, keep a dossier, push one card.
+"""4.4 stuck guidance (docs/v4.4/stuck-guidance.md): detect a stuck seat, refresh WAR ROOM, push one card.
 
 ``stuck``    P30 classification of one seat from its ledger, test registry and the gap triage (pure);
 ``gap``      the per-case gap triage: ratio to tbest, judge points, weighted headroom and tiers (pure);
-``dossier``  P31 files under ``<worktree>/.parhelion/dossier/``, written by code only;
 ``cards``    P32 guide cards: one active card per seat, the card store and the outcome log;
 ``monitor``  the daemon tick that ties them together, the hot-state fields and the seed line.
 

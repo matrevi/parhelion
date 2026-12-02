@@ -218,14 +218,8 @@ def on_test_settled(ws: Path, record: dict[str, Any], *, hash_fn: Callable[[Path
         return []
     sha = str(record.get("sha") or "")
     repo = gitref.problem_repo(ws, problem)
-    written = apply_test(led, record, diff_hash=hash_fn(repo, sha) if repo else "",
-                         subject=subject_fn(repo, sha) if repo else "")
-    for row in written:
-        if row.get("type") == "experiment" and not row.get("duplicate"):
-            from ..memory import async_distiller
-            guard(async_distiller.submit_hook, async_distiller.enqueue_ledger_row, ws, problem, row,
-                  agent_id=str(record.get("agent_id") or ""), ledger=led)
-    return written
+    return apply_test(led, record, diff_hash=hash_fn(repo, sha) if repo else "",
+                      subject=subject_fn(repo, sha) if repo else "")
 
 
 def on_gate_request(ws: Path, problem: str, sha: str, agent_id: Any, *, note: str = "",
@@ -275,6 +269,4 @@ def on_receipt(ws: Path, problem: str, row: dict[str, Any], agent_id: Any = None
     if canon.get("official_score") is None:
         return None
     res = apply_receipt(_ledger(ws, problem, agent_id), canon, gain=gain, prior=prior)
-    from ..memory import async_distiller
-    guard(async_distiller.submit_hook, async_distiller.enqueue_receipt, ws, problem, canon, agent_id, gain)
     return res

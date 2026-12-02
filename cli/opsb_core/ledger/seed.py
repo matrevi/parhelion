@@ -256,7 +256,7 @@ def _digest(rows: list[dict[str, Any]], agent_id: str, max_chars: int) -> str:
 
 
 def guide_line(workspace: Path | str, agent_id: str) -> str:
-    """4.4 P32: the seat's guide card as one line (id and status); the dossier itself never enters a seed."""
+    """4.4 P32: the seat's guide card as one line with its id, status and WAR ROOM pointer."""
     try:
         from ..guidance.monitor import seed_line
         return seed_line(workspace, agent_id) if agent_id else ""

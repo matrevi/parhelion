@@ -340,6 +340,15 @@ DATA_CHANNEL = ("Platform data (board, tbest, receipts, env) via report views on
                 "(no ~/.parhelion files, opsb_core internals, or ssh/flock).")
 
 
+def _memory_prefix(workspace: Path, problem: str = "") -> str:
+    from ..memory_v6 import redlines, war_room
+
+    cards = [redlines.read_redlines(workspace)]
+    if problem:
+        cards.append(war_room.read_war_room(workspace, problem))
+    return "".join(card + ("\n" if card.endswith("\n") else "\n\n") for card in cards if card)
+
+
 def compose_session_brief(
     workspace: Path,
     problem: str,
@@ -355,7 +364,7 @@ def compose_session_brief(
     startup_pack_tokens: int | None = None,
     handover: str = "",
 ) -> str:
-    """Intelligence-first worker brief (<= MAX_BRIEF_BYTES) followed by the platform state card.
+    """Pinned memory followed by the worker contract (<= MAX_BRIEF_BYTES) and state card.
 
     The state card is appended after the budgeted part and does not count toward it.
     ``include_startup_pack`` appends the 4.2 G start-up pack (``startup_pack.build``) instead: its
@@ -417,6 +426,7 @@ def compose_session_brief(
         # P03's meter records the pack size so `opsb replay metrics` counts it (never raises).
         startup_pack.record_size(ws, pack, agent_id=agent_id, role=role)
         return pack["text"]
+    body = _memory_prefix(ws, title) + body
     if not include_state_card:
         return body
     from ..services import state_card
@@ -478,7 +488,7 @@ def compose_seat_contract(workspace: Path, role: str, *, problem: str = "", work
                       else "the official documentation on the web (the local mirror is still empty)")
             mirror += "; " + SAVE_HINT.format(dir=mirror_doc["docs_dir"])
             commands = (f"read {mirror}; report views per_case/history/board and kb_query for "
-                        "context; the dossier .parhelion/dossier/ in your worktree states the gap. You cannot run "
+                        "context. The WAR ROOM above states the gap. You cannot run "
                         "tests or enqueue a submission, and you do not edit the kernel.")
             deliverable = ("at most three findings, each one note type=insight: claim (what the docs "
                            "say that applies here), why (document and section or URL), actionable_next (one "
@@ -511,7 +521,7 @@ def compose_seat_contract(workspace: Path, role: str, *, problem: str = "", work
     lines = [f"# {title} · {role}", f"Goal: {' '.join(goal.split()) or 'Raise the measured official score.'}", where]
     lines.extend(["Commands: " + commands, "Deliverable: " + deliverable, "Recipient: " + recipient,
                   "Stop when: " + stop, DATA_CHANNEL])
-    return _truncate_utf8("\n".join(lines), MAX_BRIEF_BYTES)
+    return _memory_prefix(ws, title if problem else "") + _truncate_utf8("\n".join(lines), MAX_BRIEF_BYTES)
 
 
 def _clean_sprint_brief(ws: Path, probs: list[dict[str, Any]], goal: str) -> str:
@@ -561,7 +571,7 @@ def compose_bench_author_brief(workspace: Path, problem: str) -> str:
     title, repo_dir, p_meta = resolve_problem_repo(ws, problem)
     diff = int((p_meta or {}).get("difficulty") or 2)
     if (repo_dir/"reference.py").is_file() and (repo_dir/"main.asc").is_file():
-        return _truncate_utf8("\n".join([
+        return _memory_prefix(ws, title) + _truncate_utf8("\n".join([
             f"# {title} · bench-author (weight x{diff})",
             f"Own case coverage for {title}. Inspect `opsb bench cases {title}` and compare it with official "
             "receipts and their matching local reports.",
@@ -582,7 +592,7 @@ def compose_bench_author_brief(workspace: Path, problem: str) -> str:
         "4. 校准用 test level=final 和 test_wait；不 submit、不直连设备",
         "- 最后用 5 行说明覆盖范围与隐藏集风险",
     ]
-    return _truncate_utf8("\n".join(lines), MAX_BRIEF_BYTES)
+    return _memory_prefix(ws, title) + _truncate_utf8("\n".join(lines), MAX_BRIEF_BYTES)
 
 def compose_contest_subagent_brief(workspace: Path, goal: str = "") -> str:
     """Compose a workspace-wide orchestration brief for the active contest layout."""
