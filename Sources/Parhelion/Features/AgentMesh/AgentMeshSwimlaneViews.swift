@@ -16,14 +16,30 @@ struct AgentProblemSquadLaneView: View {
         let modeColor: Color = squad.escapeLocked
             ? .red
             : (isPipeline ? .purple : (squad.collabMode == "orthogonal" ? .cyan : .secondary))
+        let activeWorkers = workers
+            .filter(\.isActive)
+            .sorted { a, b in
+                let rank: (AgentWorkerHot) -> Int = { w in
+                    if w.status == "working" || w.status == "spawning" { return 0 }
+                    if w.isQueued { return 1 }
+                    if w.isSleeping { return 2 }
+                    return 3
+                }
+                let ra = rank(a), rb = rank(b)
+                return ra != rb ? ra < rb : a.agentId < b.agentId
+            }
+        let stoppedWorkers = workers.filter { !$0.isActive }
+        let runningCount = activeWorkers.filter { !$0.isSleeping }.count
+        let sleepingCount = activeWorkers.filter(\.isSleeping).count
 
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 9) {
             HStack(spacing: 7) {
                 Button { onSelect(.squad(squad.problem)) } label: {
                     HStack(spacing: 6) {
                         DifficultyBadge(difficulty: squad.difficulty)
                         Text(squad.problem)
-                            .font(.system(size: 12.5, weight: .bold))
+                            .font(.system(size: 13, weight: .bold))
+                            .lineLimit(1)
                         if squad.currentScore > 0 {
                             Text(String(format: "%.2f", squad.currentScore))
                                 .font(.system(size: 11, weight: .bold, design: .monospaced))
@@ -34,20 +50,43 @@ struct AgentProblemSquadLaneView: View {
                             .foregroundStyle(modeColor)
                             .padding(.horizontal, 6)
                             .padding(.vertical, 2)
-                            .background(Capsule().fill(modeColor.opacity(0.14)))
+                            .background(Capsule().fill(modeColor.opacity(0.13)))
+                            .lineLimit(1)
+                            .fixedSize()
                         if squad.escapeLocked {
-                            Text("ESCAPE_LOCK")
+                            Label("ESCAPE_LOCK", systemImage: "lock.fill")
                                 .font(.system(size: 8.5, weight: .heavy, design: .monospaced))
                                 .foregroundStyle(.white)
                                 .padding(.horizontal, 6)
                                 .padding(.vertical, 2)
                                 .background(Capsule().fill(Color.red))
+                                .lineLimit(1)
+                                .fixedSize()
                         }
                     }
                 }
                 .buttonStyle(.plain)
 
-                Spacer()
+                Spacer(minLength: 6)
+
+                if runningCount > 0 || sleepingCount > 0 {
+                    HStack(spacing: 5) {
+                        if runningCount > 0 {
+                            Text(lang.tr("\(runningCount) 运行", "\(runningCount) live"))
+                                .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
+                                .foregroundStyle(.green)
+                        }
+                        if runningCount > 0 && sleepingCount > 0 {
+                            Text("·").foregroundStyle(.tertiary)
+                        }
+                        if sleepingCount > 0 {
+                            Text(lang.tr("\(sleepingCount) 休眠", "\(sleepingCount) sleep"))
+                                .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
+                                .foregroundStyle(.indigo)
+                        }
+                    }
+                    .fixedSize()
+                }
 
                 Button { onQuickSpawn("", squad.problem) } label: {
                     Image(systemName: "plus")
@@ -76,33 +115,59 @@ struct AgentProblemSquadLaneView: View {
                                 onJump: { onJumpWorker(w) },
                                 onHoverChange: { onHoverWorker(w.agentId, $0) }
                             )
-                            .frame(width: 220)
+                            .frame(width: 248)
                         }
                     }
                     .padding(.vertical, 1)
                 }
             } else {
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 205), spacing: 8)], spacing: 8) {
-                    ForEach(workers) { w in
-                        AgentExternalWorkerCard(
-                            worker: w,
-                            lang: lang,
-                            isSelected: selection == .worker(w.agentId),
-                            onTap: { onSelect(.worker(w.agentId)) },
-                            onJump: { onJumpWorker(w) },
-                            onHoverChange: { onHoverWorker(w.agentId, $0) }
-                        )
+                if !activeWorkers.isEmpty {
+                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 255), spacing: 8)], spacing: 8) {
+                        ForEach(activeWorkers) { w in
+                            AgentExternalWorkerCard(
+                                worker: w,
+                                lang: lang,
+                                isSelected: selection == .worker(w.agentId),
+                                onTap: { onSelect(.worker(w.agentId)) },
+                                onJump: { onJumpWorker(w) },
+                                onHoverChange: { onHoverWorker(w.agentId, $0) }
+                            )
+                        }
+                    }
+                }
+                if !stoppedWorkers.isEmpty {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 6) {
+                            Text(lang.tr("历史", "Past"))
+                                .font(.system(size: 9, weight: .semibold, design: .monospaced))
+                                .foregroundStyle(.tertiary)
+                            ForEach(stoppedWorkers) { w in
+                                AgentStoppedWorkerChip(
+                                    worker: w,
+                                    isSelected: selection == .worker(w.agentId),
+                                    onTap: { onSelect(.worker(w.agentId)) },
+                                    onJump: { onJumpWorker(w) }
+                                )
+                            }
+                        }
                     }
                 }
             }
         }
         .padding(11)
-        .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(.regularMaterial))
+        .background(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .fill(.regularMaterial)
+                .overlay(
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .fill(squad.escapeLocked ? Color.red.opacity(0.025) : Color.clear)
+                )
+        )
         .overlay(
             RoundedRectangle(cornerRadius: 12, style: .continuous)
                 .strokeBorder(
-                    squad.escapeLocked ? Color.red.opacity(0.65) : (selected ? modeColor : Color.primary.opacity(0.09)),
-                    lineWidth: selected || squad.escapeLocked ? 1.5 : 1
+                    squad.escapeLocked ? Color.red.opacity(0.48) : (selected ? modeColor : Color.primary.opacity(0.09)),
+                    lineWidth: selected || squad.escapeLocked ? 1.4 : 1
                 )
         )
     }
@@ -147,17 +212,39 @@ struct AgentHarnessSwimlaneView: View {
                     .foregroundStyle(.tertiary)
                     .padding(.vertical, 4)
             } else {
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 205), spacing: 8)], spacing: 8) {
-                    ForEach(workers) { w in
-                        AgentExternalWorkerCard(
-                            worker: w,
-                            lang: lang,
-                            isSelected: selection == .worker(w.agentId),
-                            showProblemTitle: true,
-                            onTap: { onSelect(.worker(w.agentId)) },
-                            onJump: { onJumpWorker(w) },
-                            onHoverChange: { onHoverWorker(w.agentId, $0) }
-                        )
+                let activeWorkers = workers.filter(\.isActive)
+                let stoppedWorkers = workers.filter { !$0.isActive }
+                if !activeWorkers.isEmpty {
+                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 255), spacing: 8)], spacing: 8) {
+                        ForEach(activeWorkers) { w in
+                            AgentExternalWorkerCard(
+                                worker: w,
+                                lang: lang,
+                                isSelected: selection == .worker(w.agentId),
+                                showProblemTitle: true,
+                                onTap: { onSelect(.worker(w.agentId)) },
+                                onJump: { onJumpWorker(w) },
+                                onHoverChange: { onHoverWorker(w.agentId, $0) }
+                            )
+                        }
+                    }
+                }
+                if !stoppedWorkers.isEmpty {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 6) {
+                            Text(lang.tr("历史", "Past"))
+                                .font(.system(size: 9, weight: .semibold, design: .monospaced))
+                                .foregroundStyle(.tertiary)
+                            ForEach(stoppedWorkers) { w in
+                                AgentStoppedWorkerChip(
+                                    worker: w,
+                                    isSelected: selection == .worker(w.agentId),
+                                    showProblemTitle: true,
+                                    onTap: { onSelect(.worker(w.agentId)) },
+                                    onJump: { onJumpWorker(w) }
+                                )
+                            }
+                        }
                     }
                 }
             }

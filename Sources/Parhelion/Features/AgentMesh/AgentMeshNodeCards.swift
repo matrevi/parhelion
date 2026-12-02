@@ -156,157 +156,214 @@ struct AgentExternalWorkerCard: View {
 
     var body: some View {
         let style = AgentDriverStyle.forDriver(worker.driver)
-        let isArchitect = worker.roleLabel.lowercased() == "architect"
+        let roleLower = worker.roleLabel.lowercased()
+        let isArchitect = roleLower == "architect"
             || worker.axis.lowercased().hasPrefix("architect")
             || worker.collabMode.lowercased() == "explore"
-        let archColor = Color(red: 0.62, green: 0.34, blue: 0.94)
+        let archColor = Color(red: 0.56, green: 0.30, blue: 0.90)
         let isReviewer = ["bench_reviewer", "bench-reviewer", "bench_calibrator", "bench-author",
-                          "bench_author", "harness", "calibration"].contains(worker.roleLabel.lowercased())
-        let reviewerColor = Color(red: 0.06, green: 0.62, blue: 0.52)
+                          "bench_author", "harness", "calibration"].contains(roleLower)
+        let reviewerColor = Color(red: 0.06, green: 0.58, blue: 0.48)
         let badgeAccent = isReviewer ? reviewerColor : (isArchitect ? archColor : style.accent)
         let stateColor: Color = {
             switch worker.status {
-            case "working", "spawning": return badgeAccent
+            case "working", "spawning": return .green
             case "sleeping": return .indigo
-            case "queued": return .orange
-            case "waiting_input": return .orange
+            case "queued", "waiting_input": return .orange
             case "error": return .red
-            case "idle": return .green
+            case "idle": return badgeAccent
             default: return .secondary
             }
         }()
-        HStack(spacing: 8) {
-            RoundedRectangle(cornerRadius: 2)
-                .fill(badgeAccent.opacity(worker.isActive ? 0.95 : 0.35))
+        let primaryTitle: String = {
+            if showProblemTitle { return worker.problem }
+            if !worker.axis.isEmpty { return worker.axis }
+            if isReviewer { return "bench-review" }
+            return worker.roleLabel
+        }()
+        let showStuckBadge = worker.isActive && !isReviewer && !worker.isSleeping
+
+        HStack(spacing: 9) {
+            RoundedRectangle(cornerRadius: 2, style: .continuous)
+                .fill(badgeAccent.opacity(worker.isActive ? 0.9 : 0.32))
                 .frame(width: 3)
-                .padding(.vertical, 3)
+                .padding(.vertical, 2)
 
             HarnessLogoView(driver: worker.driver, appPath: worker.guiAppPath, size: 22)
 
-            VStack(alignment: .leading, spacing: 3) {
-                HStack(spacing: 5) {
-                    Text(showProblemTitle ? worker.problem : worker.roleLabel)
-                        .font(.system(size: 11.5, weight: .semibold))
-                        .lineLimit(1)
+            VStack(alignment: .leading, spacing: 5) {
+                // Row 1: Role pill + primary seat title + compact right controls
+                HStack(spacing: 6) {
                     if isReviewer {
                         Label("REVIEWER", systemImage: "shield.lefthalf.filled")
                             .font(.system(size: 8.5, weight: .heavy, design: .monospaced))
                             .foregroundStyle(reviewerColor)
-                            .padding(.horizontal, 5)
+                            .padding(.horizontal, 5.5)
                             .padding(.vertical, 2)
-                            .background(reviewerColor.opacity(0.14), in: Capsule())
+                            .background(reviewerColor.opacity(0.13), in: Capsule())
+                            .lineLimit(1)
                             .fixedSize()
                             .help(lang.tr("赛题评审与套件校准", "Problem review and suite calibration"))
                     } else if isArchitect {
                         Text("ARCH")
                             .font(.system(size: 8.5, weight: .heavy, design: .monospaced))
                             .foregroundStyle(.white)
-                            .padding(.horizontal, 4.5)
-                            .padding(.vertical, 1)
-                            .background(Capsule().fill(archColor))
+                            .padding(.horizontal, 5.5)
+                            .padding(.vertical, 2)
+                            .background(archColor, in: Capsule())
+                            .lineLimit(1)
+                            .fixedSize()
                             .help(lang.tr("第一性原理架构师 / 探索席位", "First-principles Architect / Explore seat"))
-                    }
-                    if !worker.axis.isEmpty && !(isArchitect && worker.axis.lowercased() == "architect") {
-                        Text(worker.axis)
-                            .font(.system(size: 9, weight: .semibold, design: .monospaced))
+                    } else if showProblemTitle {
+                        Text(worker.roleLabel.uppercased())
+                            .font(.system(size: 8, weight: .bold, design: .monospaced))
                             .foregroundStyle(badgeAccent)
                             .padding(.horizontal, 5)
-                            .padding(.vertical, 1)
-                            .background(Capsule().fill(badgeAccent.opacity(0.13)))
+                            .padding(.vertical, 1.5)
+                            .background(badgeAccent.opacity(0.12), in: Capsule())
                             .lineLimit(1)
+                            .fixedSize()
                     }
-                    Spacer(minLength: 2)
-                    if worker.lifecycleMode == "sleep_wake" {
-                        Image(systemName: "bolt.circle")
-                            .font(.system(size: 10, weight: .semibold))
-                            .foregroundStyle(.indigo)
-                            .help(lang.tr("事件驱动唤醒", "Event-driven wake"))
-                            .accessibilityLabel(lang.tr("事件驱动唤醒", "Event-driven wake"))
+
+                    Text(primaryTitle)
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                        .layoutPriority(1)
+
+                    Spacer(minLength: 4)
+
+                    HStack(spacing: 5) {
+                        if worker.isActive && worker.unreadCount > 0 {
+                            Text("\(worker.unreadCount)")
+                                .font(.system(size: 8.5, weight: .bold, design: .monospaced))
+                                .foregroundStyle(.white)
+                                .padding(.horizontal, 5)
+                                .padding(.vertical, 1.5)
+                                .background(style.accent, in: Capsule())
+                                .lineLimit(1)
+                                .fixedSize()
+                        }
+                        Circle()
+                            .fill(stateColor)
+                            .frame(width: 7, height: 7)
+                            .shadow(color: (worker.status == "working" ? stateColor.opacity(0.55) : .clear), radius: 3)
+                        AgentNodeJumpButton(
+                            accent: style.accent,
+                            tooltip: lang.tr(
+                                "跳转至 \(style.displayName) 对话上下文 (\(primaryTitle))",
+                                "Open \(style.displayName) conversation (\(primaryTitle))"
+                            ),
+                            action: onJump
+                        )
                     }
-                    if !worker.boundaryFlags.isEmpty {
-                        // 4.2 K: this worker reached platform internals or judge credentials.
-                        Text("K")
-                            .font(.system(size: 8.5, weight: .heavy, design: .monospaced))
-                            .foregroundStyle(.white)
-                            .padding(.horizontal, 4.5)
-                            .padding(.vertical, 1)
-                            .background(Capsule().fill(Color.red))
-                            .help(worker.boundaryFlags.joined(separator: " · "))
-                    }
-                    if let stuck = worker.stuck {
-                        // 4.4 P30: the platform's stuck class; the guide card id rides in the tooltip.
-                        Text(stuck.badge)
-                            .font(.system(size: 8.5, weight: .heavy, design: .monospaced))
-                            .foregroundStyle(.white)
-                            .padding(.horizontal, 4.5)
-                            .padding(.vertical, 1)
-                            .background(Capsule().fill(Color.purple))
-                            .help(stuck.signal + (worker.guide.map { " · \($0.cardId) \($0.status)" } ?? ""))
-                    }
-                    if worker.isStagnated {
-                        Text("\(worker.noGainStreak)/6")
-                            .font(.system(size: 8.5, weight: .heavy, design: .monospaced))
-                            .foregroundStyle(.white)
-                            .padding(.horizontal, 4.5)
-                            .padding(.vertical, 1)
-                            .background(Capsule().fill(Color.orange))
-                    } else if worker.unreadCount > 0 {
-                        Text("\(worker.unreadCount)")
-                            .font(.system(size: 8.5, weight: .bold, design: .monospaced))
-                            .foregroundStyle(.white)
-                            .padding(.horizontal, 4.5)
-                            .padding(.vertical, 1)
-                            .background(Capsule().fill(style.accent))
-                    }
-                    Circle().fill(stateColor).frame(width: 7, height: 7)
-                    AgentNodeJumpButton(
-                        accent: style.accent,
-                        tooltip: lang.tr(
-                            "跳转至 \(style.displayName) 对话上下文 (\(worker.roleLabel))",
-                            "Open \(style.displayName) conversation (\(worker.roleLabel))"
-                        ),
-                        action: onJump
-                    )
+                    .fixedSize()
                 }
 
+                // Row 2: Live state / inline status pill + alerts + telemetry
                 HStack(spacing: 6) {
-                    Text(showProblemTitle ? worker.roleLabel : (worker.lastCommitSha.isEmpty ? worker.worktreeMode : worker.lastCommitSha))
-                        .font(.system(size: 9.5, design: .monospaced))
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                    Spacer(minLength: 2)
-                    if let cache = worker.cache {
-                        AgentCacheHitBadge(cache: cache, lang: lang)
+                    if worker.isSleeping || worker.isQueued {
+                        AlwaysOnWorkerStatusPill(worker: worker, lang: lang, compact: true)
+                        if !worker.lastCommitSha.isEmpty {
+                            Text(String(worker.lastCommitSha.prefix(7)))
+                                .font(.system(size: 9.5, design: .monospaced))
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                                .fixedSize()
+                        }
+                    } else {
+                        let metaText = showProblemTitle
+                            ? (worker.axis.isEmpty ? worker.worktreeMode : worker.axis)
+                            : (worker.lastCommitSha.isEmpty ? worker.worktreeMode : String(worker.lastCommitSha.prefix(7)))
+                        Text(metaText)
+                            .font(.system(size: 9.5, design: .monospaced))
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
                     }
-                    Text(worker.lastTool.isEmpty ? "t\(worker.turnCount) · \(worker.elapsedSec)s" : cleanToolLabel(worker.lastTool))
-                        .font(.system(size: 9.5, design: .monospaced))
-                        .foregroundStyle(worker.lastTool.isEmpty ? Color.secondary.opacity(0.75) : style.accent)
+
+                    if worker.isActive && !worker.boundaryFlags.isEmpty {
+                        Text("K")
+                            .font(.system(size: 8, weight: .heavy, design: .monospaced))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 4.5)
+                            .padding(.vertical, 1.5)
+                            .background(Color.red, in: Capsule())
+                            .lineLimit(1)
+                            .fixedSize()
+                            .help(worker.boundaryFlags.joined(separator: " · "))
+                    }
+
+                    if worker.isActive && worker.isStagnated {
+                        Text("\(worker.noGainStreak)/6")
+                            .font(.system(size: 8, weight: .heavy, design: .monospaced))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 1.5)
+                            .background(Color.orange, in: Capsule())
+                            .lineLimit(1)
+                            .fixedSize()
+                    }
+
+                    if showStuckBadge, let stuck = worker.stuck {
+                        Text(stuck.badge)
+                            .font(.system(size: 8, weight: .bold, design: .monospaced))
+                            .foregroundStyle(Color.purple)
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 1.5)
+                            .background(Color.purple.opacity(0.13), in: Capsule())
+                            .lineLimit(1)
+                            .fixedSize()
+                            .help(stuck.signal + (worker.guide.map { " · \($0.cardId) \($0.status)" } ?? ""))
+                    }
+
+                    Spacer(minLength: 4)
+
+                    if worker.isActive, let cache = worker.cache {
+                        AgentCacheHitBadge(cache: cache, lang: lang)
+                            .fixedSize()
+                    }
+
+                    let trailingLabel: String = {
+                        if worker.isActive && !worker.isSleeping && !worker.isQueued && !worker.lastTool.isEmpty {
+                            return cleanToolLabel(worker.lastTool)
+                        }
+                        return "t\(worker.turnCount) · \(AgentExternalWorkerCard.formatDuration(worker.elapsedSec))"
+                    }()
+                    Text(trailingLabel)
+                        .font(.system(size: 9.5, weight: worker.lastTool.isEmpty || worker.isSleeping || worker.isQueued ? .regular : .medium, design: .monospaced))
+                        .foregroundStyle(worker.isActive && !worker.isSleeping && !worker.isQueued && !worker.lastTool.isEmpty ? style.accent : Color.secondary.opacity(0.8))
                         .lineLimit(1)
-                }
-                if worker.isSleeping || worker.isQueued {
-                    AlwaysOnWorkerStatusPill(worker: worker, lang: lang)
+                        .truncationMode(.tail)
                 }
             }
         }
-        .padding(.horizontal, 9)
-        .padding(.vertical, 8)
-        .frame(minWidth: 195, maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 9)
+        .frame(minWidth: 230, maxWidth: .infinity, minHeight: 58, alignment: .leading)
         .background(
             RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .fill(Color(nsColor: .controlBackgroundColor).opacity(0.85))
-                .shadow(color: style.accent.opacity(isSelected ? 0.28 : 0.04), radius: isSelected ? 8 : 2)
+                .fill(Color(nsColor: .controlBackgroundColor).opacity(0.92))
+                .shadow(color: isSelected ? badgeAccent.opacity(0.22) : Color.black.opacity(0.03), radius: isSelected ? 7 : 2, y: 1)
         )
         .overlay(
             RoundedRectangle(cornerRadius: 10, style: .continuous)
                 .strokeBorder(
-                    worker.isStagnated ? Color.orange.opacity(0.8) : (isSelected ? badgeAccent : (isArchitect ? archColor.opacity(0.38) : Color.primary.opacity(0.09))),
-                    lineWidth: isSelected || worker.isStagnated ? 1.6 : 1
+                    worker.isStagnated ? Color.orange.opacity(0.75) : (isSelected ? badgeAccent : (worker.isSleeping ? Color.indigo.opacity(0.22) : (isArchitect ? archColor.opacity(0.28) : Color.primary.opacity(0.09)))),
+                    lineWidth: isSelected || worker.isStagnated ? 1.5 : 0.9
                 )
         )
-        .opacity(worker.isActive ? 1.0 : 0.58)
+        .opacity(worker.isActive ? 1.0 : 0.62)
         .contentShape(Rectangle())
         .onTapGesture(perform: onTap)
         .onHover(perform: onHoverChange)
+    }
+
+    static func formatDuration(_ sec: Int) -> String {
+        if sec < 60 { return "\(max(0, sec))s" }
+        if sec < 3600 { return "\(sec / 60)m" }
+        let hours = Double(sec) / 3600.0
+        return hours >= 10 ? String(format: "%.0fh", hours) : String(format: "%.1fh", hours)
     }
 
     private func cleanToolLabel(_ raw: String) -> String {
@@ -318,22 +375,68 @@ struct AgentExternalWorkerCard: View {
     }
 }
 
+struct AgentStoppedWorkerChip: View {
+    let worker: AgentWorkerHot
+    let isSelected: Bool
+    var showProblemTitle: Bool = false
+    let onTap: () -> Void
+    let onJump: () -> Void
+
+    var body: some View {
+        let style = AgentDriverStyle.forDriver(worker.driver)
+        let title = showProblemTitle
+            ? worker.problem
+            : (worker.axis.isEmpty ? worker.roleLabel : worker.axis)
+        HStack(spacing: 5) {
+            HarnessLogoView(driver: worker.driver, appPath: worker.guiAppPath, size: 13)
+            Text(title)
+                .font(.system(size: 10, weight: .medium))
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+            Text("t\(worker.turnCount) · \(AgentExternalWorkerCard.formatDuration(worker.elapsedSec))")
+                .font(.system(size: 9, design: .monospaced))
+                .foregroundStyle(.tertiary)
+                .lineLimit(1)
+                .fixedSize()
+            Button(action: onJump) {
+                Image(systemName: "arrow.up.forward")
+                    .font(.system(size: 8.5, weight: .semibold))
+                    .foregroundStyle(style.accent.opacity(0.75))
+            }
+            .buttonStyle(.plain)
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 4)
+        .background(
+            Capsule().fill(Color(nsColor: .controlBackgroundColor).opacity(isSelected ? 0.95 : 0.55))
+        )
+        .overlay(
+            Capsule().strokeBorder(isSelected ? style.accent.opacity(0.7) : Color.primary.opacity(0.08), lineWidth: isSelected ? 1.2 : 0.7)
+        )
+        .opacity(isSelected ? 0.95 : 0.72)
+        .contentShape(Capsule())
+        .onTapGesture(perform: onTap)
+    }
+}
+
 struct AlwaysOnWorkerStatusPill: View {
     let worker: AgentWorkerHot
     let lang: AppLanguage
+    var compact: Bool = false
 
     var body: some View {
         let accent: Color = worker.isSleeping ? .indigo : .orange
-        Label(
-            worker.isSleeping ? "SLEEPING · 0 tok" : lang.tr("QUEUED · 排队", "QUEUED · Pool"),
-            systemImage: worker.isSleeping ? "moon.zzz.fill" : "hourglass"
-        )
-        .font(.system(size: 9, weight: .bold, design: .monospaced))
-        .foregroundStyle(accent)
-        .padding(.horizontal, 6)
-        .padding(.vertical, 3)
-        .background(accent.opacity(0.15), in: Capsule())
-        .fixedSize()
+        let label = worker.isSleeping
+            ? (compact ? "SLEEPING · 0 tok" : "SLEEPING · 0 tok")
+            : (compact ? lang.tr("QUEUED · 排队", "QUEUED") : lang.tr("QUEUED · 排队", "QUEUED · Pool"))
+        Label(label, systemImage: worker.isSleeping ? "moon.zzz.fill" : "hourglass")
+            .font(.system(size: compact ? 8.5 : 9, weight: .bold, design: .monospaced))
+            .foregroundStyle(accent)
+            .padding(.horizontal, compact ? 5.5 : 6)
+            .padding(.vertical, compact ? 2 : 3)
+            .background(accent.opacity(0.14), in: Capsule())
+            .lineLimit(1)
+            .fixedSize()
     }
 }
 
