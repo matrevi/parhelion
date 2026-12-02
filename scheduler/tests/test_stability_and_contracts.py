@@ -517,11 +517,13 @@ class StateMachineAndOrderingTest(unittest.TestCase):
                 }),
                 encoding="utf-8",
             )
-            # Duplicate pending rows for ConcatD + equal-priority row for LayerNormV3 in submit-queue.jsonl
+            # The status view prefers the forced claim, while drain counts all pending claims.
+            forced_at = "2026-11-23T01:55:00Z"
             (ws / "results" / "submit-queue.jsonl").write_text(
                 "\n".join([
                     json.dumps({"title": "ConcatD", "sha": c_sha, "queued_at": "2026-11-23T02:00:00Z"}),
                     json.dumps({"title": "ConcatD", "sha": c_sha, "queued_at": "2026-11-23T02:05:00Z"}),
+                    json.dumps({"title": "ConcatD", "sha": c_sha[:7], "queued_at": forced_at, "force": True}),
                 ]) + "\n",
                 encoding="utf-8",
             )
@@ -539,13 +541,18 @@ class StateMachineAndOrderingTest(unittest.TestCase):
                         "get_problem_ledger",
                         side_effect=lambda title, **kw: _stub_ledger(title, current=60.0),
                     ),
+                    mock.patch.object(eng, "refresh_models"),
                 ):
                     q = eng.build_submit_queue_view()
+                    plan = eng.drain(dry_run=True)
 
             # ConcatD must appear ONLY ONCE (as PENDING, never duplicated as HELD)
             concat_rows = [x for x in q if x["title"] == "ConcatD" and x["sha"] == c_sha]
             self.assertEqual(len(concat_rows), 1)
             self.assertEqual(concat_rows[0]["queue_state"], "PENDING")
+            self.assertEqual(concat_rows[0]["queued_at"], forced_at)
+            self.assertEqual(plan["pending_count"], 3)
+            self.assertEqual([row["sha"] for row in plan["approved_order"]], [c_sha])
             # LayerNormV3 remains HELD
             ln_rows = [x for x in q if x["title"] == "LayerNormV3" and x["sha"] == l_sha]
             self.assertEqual(len(ln_rows), 1)

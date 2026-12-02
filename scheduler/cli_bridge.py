@@ -403,6 +403,36 @@ class SchedulerEngine:
                         out[k] = ts
         return out
 
+    def _classify_queue_records(
+        self,
+        queue_rows: list[dict[str, Any]],
+        outcomes: list[dict[str, Any]],
+        skipped_short: dict[tuple[str, str], str],
+    ) -> tuple[set[tuple[str, str]], list[tuple[str, str, dict[str, Any]]]]:
+        """Return completed commit keys and pending claims in journal order."""
+        done_exact = {
+            (row["title"],
+             (row.get("canonical_sha") or resolve_sha(self.workspace, row["title"], row.get("sha"))).lower(),
+             row.get("queued_at"))
+            for row in outcomes
+        }
+        done_sha = {(title, sha) for title, sha, _ in done_exact}
+        pending = []
+        for row in queue_rows:
+            title = row.get("title", "")
+            sha = resolve_sha(self.workspace, title, row.get("sha")).lower()
+            queued_at = row.get("queued_at")
+            forced = bool(row.get("force"))
+            if (title, sha, queued_at) in done_exact:
+                continue
+            skip_ts = skipped_short.get((title, sha[:7])) if len(sha) >= 7 else None
+            if skip_ts is not None and (not forced or skip_ts >= str(queued_at or "")):
+                continue
+            if not forced and (title, sha) in done_sha:
+                continue
+            pending.append((title, sha, row))
+        return done_sha, pending
+
     def _candidate_archive(self, unsubmitted: list[dict[str, Any]], queue: list[dict[str, Any]]) -> dict[str, Any]:
         """Offer every gate verdict seen in this status pass to the top-K archive (R12)."""
         offered = list(unsubmitted)
@@ -575,42 +605,19 @@ class SchedulerEngine:
             return (shared_sig, estimate_evidence(title, sha), self.estimator.snapshot.get(title),
                     gate_cfg_sig, in_window.get(title), self.gate._find_override(title, sha), intent, budget)
 
-        # Track pending vs completed queue records
-        done_sha = {
-            (r["title"], (r.get("canonical_sha") or resolve_sha(self.workspace, r["title"], r.get("sha"))).lower())
-            for r in outcomes
-        }
-        done_exact = {
-            (
-                r["title"],
-                (r.get("canonical_sha") or resolve_sha(self.workspace, r["title"], r.get("sha"))).lower(),
-                r.get("queued_at"),
-            )
-            for r in outcomes
-        }
-
         items: list[dict[str, Any]] = []
 
         # 1. Pending items in results/submit-queue.jsonl (deduped by (title, canonical_sha))
+        done_sha, pending = self._classify_queue_records(q_rows, outcomes, skipped_short)
         pending_by_key: dict[tuple[str, str], dict[str, Any]] = {}
-        for rec in q_rows:
-            t = rec.get("title", "")
-            csha = resolve_sha(self.workspace, t, rec.get("sha")).lower()
-            q_at = rec.get("queued_at")
-            if (t, csha, q_at) in done_exact:
-                continue
-            skip_ts = skipped_short.get((t, csha[:7])) if len(csha) >= 7 else None
-            if skip_ts is not None and (not rec.get("force") or skip_ts >= str(q_at or "")):
-                continue
-            if not rec.get("force") and (t, csha) in done_sha:
-                continue
+        for t, csha, rec in pending:
             pk = (t, csha)
             prev_rec = pending_by_key.get(pk)
             if prev_rec is None:
                 pending_by_key[pk] = rec
             else:
                 prev_rank = (1 if prev_rec.get("force") else 0, str(prev_rec.get("queued_at") or ""))
-                cur_rank = (1 if rec.get("force") else 0, str(q_at or ""))
+                cur_rank = (1 if rec.get("force") else 0, str(rec.get("queued_at") or ""))
                 if cur_rank >= prev_rank:
                     pending_by_key[pk] = rec
 
@@ -1275,32 +1282,7 @@ class SchedulerEngine:
 
             outcomes = self.estimator.outcomes
             skipped_short = self._skipped_short_map()
-            done_sha = {
-                (r["title"], (r.get("canonical_sha") or resolve_sha(self.workspace, r["title"], r.get("sha"))).lower())
-                for r in outcomes
-            }
-            done_exact = {
-                (
-                    r["title"],
-                    (r.get("canonical_sha") or resolve_sha(self.workspace, r["title"], r.get("sha"))).lower(),
-                    r.get("queued_at"),
-                )
-                for r in outcomes
-            }
-
-            raw_pending: list[dict[str, Any]] = []
-            for rec in submit_intent.queue_rows(self.workspace):
-                t = rec.get("title", "")
-                csha = resolve_sha(self.workspace, t, rec.get("sha")).lower()
-                q_at = rec.get("queued_at")
-                if (t, csha, q_at) in done_exact:
-                    continue
-                skip_ts = skipped_short.get((t, csha[:7])) if len(csha) >= 7 else None
-                if skip_ts is not None and (not rec.get("force") or skip_ts >= str(q_at or "")):
-                    continue
-                if not rec.get("force") and (t, csha) in done_sha:
-                    continue
-                raw_pending.append({**rec, "canonical_sha": csha})
+            _, raw_pending = self._classify_queue_records(submit_intent.queue_rows(self.workspace), outcomes, skipped_short)
 
             # Per-operator inflight mutex: do not drain another commit for an operator already inflight
             inflight_titles: set[str] = set()
@@ -1331,18 +1313,18 @@ class SchedulerEngine:
 
             approved_plan: list[tuple[dict[str, Any], Any]] = []
             held_plan: list[dict[str, Any]] = []
-            for rec in raw_pending:
+            for _, csha, rec in raw_pending:
                 if rec["title"] in inflight_titles:
                     held_plan.append({
                         "title": rec["title"],
-                        "sha": rec["canonical_sha"],
+                        "sha": csha,
                         "status_tag": "INFLIGHT_MUTEX",
                         "gate_reason": f"{rec['title']} already has an active inflight submission; keeping queued",
                     })
                     continue
                 verdict = self.gate.evaluate(
                     title=rec["title"],
-                    sha=rec["canonical_sha"],
+                    sha=csha,
                     speedup=rec.get("speedup"),
                     note=rec.get("note", ""),
                     force=bool(rec.get("force", False)),
