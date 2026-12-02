@@ -1,5 +1,34 @@
 import Foundation
 
+/// A CLI response whose fields use snake_case on the wire.
+protocol SnakeCaseResponse: Decodable {}
+
+private struct SnakeCaseKey: CodingKey {
+    let stringValue: String
+    var intValue: Int? { nil }
+
+    init(stringValue: String) { self.stringValue = stringValue }
+    init?(intValue: Int) { return nil }
+
+    static func decode(_ path: [any CodingKey]) -> any CodingKey {
+        let key = path[path.count - 1]
+        let raw = key.stringValue
+        // Keep unknown camelCase fields from shadowing a canonical snake_case field.
+        if raw.utf8.contains(where: { (65...90).contains($0) || $0 >= 128 }) {
+            return SnakeCaseKey(stringValue: "\u{0}" + raw)
+        }
+
+        let words = raw.split(separator: "_", omittingEmptySubsequences: false)
+        guard words.count > 1, words.allSatisfy({ word in
+            word.utf8.first.map { (97...122).contains($0) } == true
+        }) else {
+            return key
+        }
+        let suffix = words.dropFirst().map { $0.prefix(1).uppercased() + $0.dropFirst() }.joined()
+        return SnakeCaseKey(stringValue: words[0] + suffix)
+    }
+}
+
 enum DaemonClientError: LocalizedError {
     case invalidStateFile
     case unauthorized
@@ -328,7 +357,11 @@ actor DaemonClient {
 
     nonisolated static func decodeOffMain<T: Decodable>(_ type: T.Type, from data: Data) async throws -> T {
         try await Task.detached(priority: .utility) {
-            try JSONDecoder().decode(T.self, from: data)
+            let decoder = JSONDecoder()
+            if type is any SnakeCaseResponse.Type {
+                decoder.keyDecodingStrategy = .custom { SnakeCaseKey.decode($0) }
+            }
+            return try decoder.decode(type, from: data)
         }.value
     }
 }

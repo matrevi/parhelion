@@ -101,21 +101,15 @@ struct SkillTargetState: Codable {
     }
 }
 
-struct SSHHostListResponse: Codable {
+struct SSHHostListResponse: SnakeCaseResponse {
     let activeHost: String
     let hosts: [SSHHostEntry]
     /// The device pool (`npu_ssh_hosts`), primary included; absent from older CLIs.
     let pool: [String]?
     let cpuPool: [String]?
-
-    enum CodingKeys: String, CodingKey {
-        case activeHost = "active_host"
-        case hosts, pool
-        case cpuPool = "cpu_pool"
-    }
 }
 
-struct SSHHostEntry: Codable, Identifiable, Hashable {
+struct SSHHostEntry: Decodable, Identifiable, Hashable {
     var id: String { alias }
     var alias: String
     var hostname: String
@@ -127,27 +121,13 @@ struct SSHHostEntry: Codable, Identifiable, Hashable {
     var inPool: Bool?
     var inCpuPool: Bool?
     var hostRole: String?
-
-    enum CodingKeys: String, CodingKey {
-        case alias, hostname, port, user, source
-        case identityFile = "identity_file"
-        case isActive = "is_active"
-        case inPool = "in_pool"
-        case inCpuPool = "in_cpu_pool"
-        case hostRole = "host_role"
-    }
 }
 
-struct SSHTestResult: Codable {
+struct SSHTestResult: SnakeCaseResponse {
     let ok: Bool
     let host: String
     let latencyMs: Double
     let info: String
-
-    enum CodingKeys: String, CodingKey {
-        case ok, host, info
-        case latencyMs = "latency_ms"
-    }
 }
 
 struct CollabInviteResponse: Codable {
@@ -166,17 +146,12 @@ struct CollabRepoResult: Codable, Identifiable {
     let detail: String
 }
 
-struct WorkspaceListResponse: Codable {
+struct WorkspaceListResponse: SnakeCaseResponse {
     let activeWorkspace: String?
     let workspaces: [WorkspaceEntry]
-
-    enum CodingKeys: String, CodingKey {
-        case activeWorkspace = "active_workspace"
-        case workspaces
-    }
 }
 
-struct WorkspaceEntry: Codable, Identifiable, Hashable {
+struct WorkspaceEntry: Decodable, Identifiable, Hashable {
     var id: String { workspace }
     let workspace: String
     let title: String
