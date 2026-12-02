@@ -154,6 +154,22 @@ def test_submit_join_wait_reuse_and_remeasure(env):
     assert _invocations(ctl)[-1]["role"] is None and _invocations(ctl)[-1]["agent_id"] is None
 
 
+def test_board_comparison_gets_a_new_run_after_completion(env):
+    ws, sha, ctl = env["ws"], env["sha"], env["ctl"]
+    first = test_runs.submit(ws, problem="Demo", sha=sha, compare="board")
+    joined = test_runs.submit(ws, problem="Demo", sha=sha, compare="board")
+    assert joined["request_id"] == first["request_id"] and joined["joined"]
+    (ctl / "release").touch()
+    assert test_runs.wait(ws, first["request_id"], 10)["status"] == "finished"
+
+    second = test_runs.submit(ws, problem="Demo", sha=sha, compare="board")
+    assert second["request_id"] != first["request_id"]
+    assert test_runs.wait(ws, second["request_id"], 10)["status"] == "finished"
+    for invocation in _invocations(ctl):
+        position = invocation["argv"].index("--compare")
+        assert invocation["argv"][position + 1] == "board"
+
+
 def test_failed_exit_and_build_only_level(env, monkeypatch):
     ws, sha, ctl = env["ws"], env["sha"], env["ctl"]
     (ctl / "release").touch()

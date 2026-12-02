@@ -8,6 +8,7 @@ from __future__ import annotations
 import contextlib
 import datetime
 import fcntl
+import hashlib
 import heapq
 import json
 import os
@@ -208,11 +209,108 @@ def _stall_sec() -> float:
     return minutes * 60.0 if minutes > 0 else float(STALL_SEC)
 
 
+# ---------------------------------------------------------------- completed evidence
+
+def suite_version(workspace: Path, problem: str) -> Any:
+    """The committed suite version of the problem (None when it cannot be read)."""
+    try:
+        _cfg.ensure_scheduler_path()
+        from scheduler.suite import load_suite
+
+        suite = load_suite(Path(workspace), problem)
+        return suite.get("suite_version") or suite.get("version")
+    except Exception:
+        return None
+
+
+def suite_cache_signature(workspace: Path, problem: str) -> dict[str, Any]:
+    """Identity shared by completed retests and in-flight registry requests."""
+    _cfg.ensure_scheduler_path()
+    from scheduler.suite import load_suite
+
+    suite = load_suite(workspace, problem)
+    calibration = _cfg.read_json(workspace / "results" / problem / "calibration.json", {})
+    escape_lock = bool(calibration.get("escape_lock"))
+    escape_sha = str(calibration.get("escape_full_sha") or calibration.get("escape_sha") or "") if escape_lock else ""
+    variants = suite["variants"]
+    payload = {field: suite[field] for field in ("variants", "timed", "timing_scope")}
+    payload["wa_repro_ids"] = sorted(set(calibration.get("wa_repro_ids") or []) | {
+        v["id"] for v in variants if v.get("origin") == "wa-repro" or v["id"].startswith("local/wa-")
+    })
+    payload["escape_sha"] = escape_sha
+    encoded = json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()
+    variants_hash = hashlib.sha256(encoded).hexdigest()[:16]
+    version = suite["suite_version"]
+    return {"suite_version": version, "variants_hash": variants_hash, "escape_lock": escape_lock,
+            "escape_sha": escape_sha, "wa_repro_ids": payload["wa_repro_ids"],
+            "legacy_reusable": not (version or variants or payload["wa_repro_ids"] or escape_lock),
+            "key": f"v{version}:{variants_hash}:esc{int(escape_lock)}"}
+
+
+def needs_fresh_repro(workspace: Path, problem: str, sha: str, level: str) -> bool:
+    if level != "final":
+        return False
+    _cfg.ensure_scheduler_path()
+    from scheduler.wa_repro import needs_repro_run
+
+    return needs_repro_run(workspace, problem, sha)
+
+
+def _paired(record: dict[str, Any]) -> bool:
+    digest = record.get("digest")
+    return bool(record.get("compare") or (isinstance(digest, dict) and digest.get("paired")))
+
+
+def formal_record(record: dict[str, Any]) -> bool:
+    """A finished, timed, all-pass formal run: the evidence a repeat request would only re-measure."""
+    if (str(record.get("level") or "").strip().lower() in ("sim", "probe")
+            or record.get("formal") is False or _paired(record)):
+        return False
+    digest = record.get("digest") if isinstance(record.get("digest"), dict) else {}
+    summary = digest.get("summary") if isinstance(digest.get("summary"), dict) else {}
+    counts = summary.get("counts") or {}
+    return (record.get("status") == "finished" and record.get("exit_code") == 0
+            and bool(digest) and digest.get("formal", True) is not False
+            and not any(k != "PASS" and v for k, v in counts.items()))
+
+
+def existing_run(workspace: Path, problem: str, sha: str, level: str, cases: list[str] | None = None,
+                 version: Any = None) -> dict[str, Any] | None:
+    """The newest formal run of ``(sha, level, cases)`` under the current suite."""
+    signature = suite_cache_signature(workspace, problem)
+    wanted = sorted(str(c) for c in (cases or []))
+    best: tuple[str, dict[str, Any]] = ("", {})
+    # Keep the filename order and support older records whose filenames were not UUIDs.
+    for path in sorted(registry_dir(workspace).glob("*.json")):
+        record = _read_record(path)
+        if not record or str(record.get("problem") or "") != problem:
+            continue
+        if str(record.get("sha") or "") != sha or str(record.get("level") or "") != level:
+            continue
+        if not formal_record(record):
+            continue
+        got = sorted(str(c) for c in record.get("cases") or [])
+        if got != wanted:
+            continue
+        digest = record.get("digest") if isinstance(record.get("digest"), dict) else {}
+        key = record.get("suite_cache_key") or digest.get("suite_cache_key")
+        if key != signature["key"] and (key or not signature["legacy_reusable"]):
+            continue
+        if not key and digest.get("suite_version") not in (None, 0, 2):
+            continue  # Legacy empty-suite records sometimes stored the v2 schema number.
+        if version is not None and digest.get("suite_version") != version:
+            continue
+        stamp = str(record.get("finished_at") or record.get("created_at") or "")
+        if stamp >= best[0]:
+            best = (stamp, record)
+    return best[1] or None
+
+
 # ---------------------------------------------------------------- submission
 
 def _dedup_key(rec: dict[str, Any]) -> tuple[Any, ...]:
     return (rec.get("problem"), rec.get("sha"), rec.get("level"), tuple(sorted(rec.get("cases") or [])),
-            bool(rec.get("build_only")), rec.get("compare") or None, rec.get("suite_cache_key"))
+            bool(rec.get("build_only")), rec.get("compare") or None, _paired(rec), rec.get("suite_cache_key"))
 
 
 def _base_command(ws: Path) -> list[str]:
@@ -266,16 +364,15 @@ def submit(ws: Path, *, problem: str, sha: str | None = None, level: str | None 
     rec_level = "build" if build_only else req_level
     gc(ws)
 
-    from ..ledger import retest
-
     compare = _compare_ref(ws, title, compare) if compare and not build_only else None
     with _flock(registry_dir(ws) / ".submit.lock"):
-        signature = retest.suite_cache_signature(ws, title)
+        signature = suite_cache_signature(ws, title)
         candidate = {"problem": title, "sha": full_sha, "level": rec_level, "cases": case_ids,
                      "build_only": bool(build_only), "compare": compare, "suite_cache_key": signature["key"]}
         key = _dedup_key(candidate)
-        can_reuse = (rec_level not in ("sim", "probe") and not remeasure
-                     and not retest.needs_fresh_repro(ws, title, full_sha, rec_level))
+        # The board comparison is resolved by the live run and may have a new baseline.
+        can_reuse = (rec_level not in ("sim", "probe") and not remeasure and compare != "board"
+                     and not needs_fresh_repro(ws, title, full_sha, rec_level))
         for rec in reversed(_all_records(ws)):
             if _dedup_key(rec) != key:
                 continue

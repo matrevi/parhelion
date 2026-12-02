@@ -413,6 +413,24 @@ def test_retest_of_a_formal_run_returns_it_without_queueing(contest):
     assert retest.intercept(ws, "Op00", contest["near"], "standard") is None  # same suite version only
 
 
+def test_paired_mcp_request_ignores_unpaired_formal_cache(contest):
+    ws, sha, baseline = contest["ws"], contest["tile"], contest["base"]
+    _formal(ws, sha)
+    with mock.patch.object(test_runs, "submit", return_value={"status": "running", "request_id": "a" * 32}) as submit:
+        out = call_tool("test", {"problem": "Op00", "sha": sha, "level": "standard", "compare": baseline}, ws,
+                        role="worker", agent_id=WORKER)
+    assert out.get("intercepted") is not True
+    assert submit.call_args.kwargs["compare"] == baseline
+
+
+def test_unpaired_retest_ignores_a_paired_legacy_digest(contest):
+    ws, sha = contest["ws"], contest["tile"]
+    record = _formal(ws, sha)
+    record["digest"]["paired"] = {"base": contest["base"][:7]}
+    test_runs._write(ws, record)
+    assert retest.intercept(ws, "Op00", sha, "standard") is None
+
+
 def test_near_duplicate_diff_is_reported_with_its_ledger_id(contest):
     ws, repo = contest["ws"], contest["repo"]
     led = store.Ledger(ws, "Op00", WORKER)

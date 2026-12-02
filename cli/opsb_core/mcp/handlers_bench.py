@@ -307,7 +307,8 @@ def _retest_reply(workspace: Path, title: str, sha: str, level: str, args: dict[
                   agent_id: str | None) -> dict[str, Any] | None:
     """The reply of an exact formal-cache retest, or None to spend the device time (v5 WP2)."""
     from ..ledger import retest
-    if args.get("build_only") or str(level or "").strip().lower() in ("sim", "probe"):
+    if (args.get("build_only") or str(args.get("compare") or "").strip()
+            or str(level or "").strip().lower() in ("sim", "probe")):
         return None
     reason = str(args.get("reason") or "").strip()
     force = bool(args.get("force_rerun") or args.get("remeasure"))
