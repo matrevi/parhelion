@@ -4,12 +4,17 @@ from pathlib import Path
 
 import pytest
 
-from scripts.architecture_audit import directory_naming_issues, import_edges, reachable
+from scripts.architecture_audit import cycles, directory_naming_issues, import_edges, reachable
 
 
 @pytest.fixture(scope="module")
 def import_graph():
     return import_edges()
+
+
+def test_import_cycles_are_limited_to_the_scoring_constructors(import_graph):
+    approved = frozenset({"scheduler.calibration", "scheduler.estimator"})
+    assert [group for group in cycles(import_graph) if frozenset(group) != approved] == []
 
 
 def test_owned_directory_names_are_lowercase():
