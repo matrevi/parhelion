@@ -1,6 +1,6 @@
 # 架构治理进度
 
-分支 `codex/architecture` 从 `63fc687`（v5.6.10）建立，主工作树独立。一次完整交付以代码、约束、验证和 AOCI 收尾为准。
+分支 `codex/architecture` 从 `63fc687`（v5.6.10）建立，主工作树独立。各批代码独立验证和提交；多个同阶段批次共享一次 AOCI 收尾。
 
 | 批次 | 状态 | 证据与变更 |
 | --- | --- | --- |
@@ -19,3 +19,12 @@
 开发和验证从库根运行。用 `python -m pip install -r requirements-test.txt` 安装测试依赖。定向检查支持直接传测试文件，批次全量运行 `python -m pytest -n 4 --dist loadfile -q` 与 `swift test`。判题和设备关键流程目前使用隔离 fixture 和进程模拟。
 
 按 Git 跟踪的 Python、Swift、shell、JavaScript 模块、C/C++ 头文件和 `cli/opsb` 的物理行数计，基线 145,803 行，当前 145,416 行，其中实现和工具 107,989 行、测试 37,427 行。样板、注释和空行计入，文档、索引、数据模板配置和构建产物在口径外。
+
+| 代码区域 | 行数 |
+| --- | ---: |
+| CLI、MCP、daemon、Harness 与其它控制端服务 | 60,267 |
+| 调度器、门禁和估分 | 22,198 |
+| macOS 界面 | 17,772 |
+| 远端判题和设备运行器 | 6,929 |
+| Python、Swift 与 JavaScript 测试 | 37,427 |
+| 构建、工具与代码模板 | 823 |

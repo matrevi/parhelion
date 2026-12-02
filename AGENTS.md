@@ -17,6 +17,12 @@
 
 收到整场启动指令后，主控调用 `parhelion_sprint_start`，默认每题开一个 solo 席位；`mode=dual` 加开算法与数据通路双轨，`mode=full` 再加 bench-author 校准席位，`mode=race` 开 N 个并行方向，`mode=pipeline` 开侦察、K 个实现、集成与 harness 席位。一题可以单独指定 mode 与 seats；冲刺中用 `adjust` 增席、`stop` 停席、`replace` 换席。核对实际开出的席位与模式一致。官方回执与提交前同 SHA 的逐例报告直接进入本题校准者收件箱；没有校准席位时进入提交该 SHA 的 worker 收件箱。队友通过 parhelion_squad 定向或全员分享复现、实验配置与对照结果，并标明证据等级（local、paired、online_receipt），非线上回执的结论按待验证处理。日常校准留在题组时间线，仅显式求助和战略事件通知主控。每个（题，席位）有独立的工作树、分支、worker 身份和回执收件箱，重试启动会复用仍在运行的分工。工作树按明确 SHA 交付候选。自动提交沿用管理员设定的开关及账号资源策略。收官前用 `opsb close-sweep` 对账：需要回滚、需要并入 main 与需要刷新 `best/*` 的题各列一张清单，回滚仍经门禁定价。
 
+## 长期重构的 AOCI 维护节奏
+
+同一个治理阶段内，可累积多笔已验证的业务提交。按业务边界收口、准备交付或合并时，集中调用 `aoci_maintain` 一次。对测试和调用契约的验证仍随每批完成。普通编辑和小提交以源码及测试为依据，已知过时的条目待阶段收口统一对齐。
+
+`cognition_refresh_threshold` 设为 60 个去重后的语义变更对象，用于判断是否值得完整重读。保留工具合同规定的强制刷新、恢复及交付前对齐。
+
 <!-- aoci:begin -->
 ## AOCI Repository Cognition
 
