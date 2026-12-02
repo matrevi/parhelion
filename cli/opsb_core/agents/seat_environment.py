@@ -22,6 +22,7 @@ from ..services.workspace_meta import resolve_problem_repo
 from .seat_checkout import Snapshot, snapshot, snapshot_refs
 
 VERSION = "0.173.0-alpha.4.1"
+EXEC_SHA256 = b"83d8080d5e9ee7653cd0f7c582d758353da1ad4f0d9424920019e8abb17c8f63"
 IMAGE = f"parhelion-local/codex-seat:{VERSION}"
 INGRESS = "haproxy@sha256:7816a9801a6846b912bc37e48529808e2fa87c3c47992441940f68e393ebcfeb"
 OWNER = "io.parhelion.codex-seat"
@@ -301,7 +302,7 @@ class SeatEnvironment:
                     not mounts_match or not bind_mounts_ro):
                 raise RuntimeError("Isolated execution boundary did not match the requested configuration")
             digest = self._exec("sha256sum", "/usr/local/bin/codex-exec-server").split()[0]
-            if digest != b"0936cecfd672fba979fa045d4b1b96a2fa21f45fe87eb2821e99493a08998c7d":
+            if digest != EXEC_SHA256:
                 raise RuntimeError("Seat executable does not match the verified official release")
             private = self._owned("network", self.private)
             if not private["Internal"] or private["EnableIPv6"] or private["Options"].get(
