@@ -301,7 +301,7 @@ gate_config.py[FC8S]: F:集中提交模式、门禁默认值、可调整开关�
 build_dmg.sh[OV6T]: F:生成签名 App 发布 DMG 及 SHA-256 校验文件，验证复用包版本 | R:code:scripts/bundle_app.sh,code:cli/opsb_core/__init__.py,code:README.md | A:- | S:从 bundle --print-version 取期望值。版本不合重建并复查，显式版本只控制文件和卷名
 bundle_app.sh[OV7S]: F:从仓库外装配并签名 macOS App，按需安装或查询发布版本 | R:code:cli/opsb_core/__init__.py,code:scripts/build_dmg.sh,code:Package.swift,code:README.md | A:- | S:语义版本源于 Python 包并在签名前写入，build 76 独立。--print-version 早于构建及安装，运行包不含比赛数据
 generate_icon.swift[OV5T]: F:用CoreGraphics矢量绘制AppIcon图标集 | R:code:scripts/bundle_app.sh | A:- | S:图标完全代码绘制、不依赖外部素材；引入外部图会破坏可复现构建
-architecture_audit.py[XQ7S]: F:扫描生产 Python 导入与循环，导出 DOT 并检查 Git 跟踪目录拼写 | R:code:docs/architecture/README.md,code:.github/workflows/verify.yml,code:scheduler/__init__.py,code:cli/opsb | A:import_edges,reachable,cycles,directory_naming_issues,main | S:扫描含延迟导入并拒绝旧包名。仓库自有目录小写，代码目录再校验 snake_case，夹具内例外仍检查大小写碰撞
+architecture_audit.py[XQ7S]: F:扫描生产 Python 导入与循环，导出 DOT 并校验 Git 跟踪目录拼写 | R:code:docs/architecture/README.md,code:.github/workflows/verify.yml,code:scheduler/__init__.py,code:cli/opsb | A:import_edges,reachable,cycles,directory_naming_issues,main | S:静态扫描含函数内导入并拒绝 cli.opsb_core 旧包名。根据 Git 索引判断目录大小写与折叠冲突。代码目录用 snake_case，夹具子目录允许小写连字符
 
 ===/Users/winbeau/Developer/personal/parhelion/skills/kernelc-deep-reference/===
 SKILL.md[SA7T]: F:KernelC硬件陷阱与高分策略的可选回退参考技能 | R:code:cli/opsb_core/services/skills_service.py | A:- | S:技能名必须与skills_service的SKILL_NAMES一致，否则安装后状态显示未安装
@@ -550,10 +550,10 @@ WP5-swiftui-always-on.md[SU6T]: F:v6.0 WP5规格：Parhelion.app并发池HUD、S
 verify.yml[OV7T]: F:在 macOS 检查目录命名并运行 Python 和 Swift 测试，覆盖主分支推送与拉取请求 | R:code:scripts/architecture_audit.py,code:requirements-test.txt,code:pytest.ini,code:Package.swift | A:- | S:目录检查早于依赖安装。checkout 关闭凭据持久化，Python 测试分两进程并按文件分配
 
 ===/Users/winbeau/Developer/personal/parhelion/docs/architecture/===
-README.md[SG8S]: F:记录当前产品链路、模块和状态所有权、命名规范与验证入口 | R:code:AGENTS.md,code:docs/architecture/decisions.md,code:docs/architecture/backlog.md,code:docs/architecture/progress.md,code:scripts/architecture_audit.py | A:- | S:判分配置与远端规则刷新各有所有者，快照共用原子发布。静态依赖含函数内导入，进程和部署边界另用行为验证
-backlog.md[SG7T]: F:维护后续治理、上线验证和待产品确认的任务 | R:code:docs/architecture/README.md,code:docs/architecture/decisions.md,code:docs/architecture/progress.md | A:- | S:判题对账环已经消除，较大的剩余循环是调度与估分、席位和驱动。按真实存储协议收敛，正式判题须现场验证
-decisions.md[SG7S]: F:记录架构边界、发布基线、兼容条件与唯一实现选择 | R:code:docs/architecture/README.md,code:docs/architecture/backlog.md,code:scheduler/cli_bridge.py,code:scheduler/gate_config.py,code:cli/opsb_core/config.py | A:- | S:提交模式由桥接校验并持久化，CLI 只更新本次快照。判分开关归配置，快照发布保留旧编码并沿用领域锁
-progress.md[SG7T]: F:跟踪隔离分支的架构批次、主线同步、验证、性能和代码行数 | R:code:docs/architecture/README.md,code:docs/architecture/decisions.md,code:docs/architecture/backlog.md,code:cli/opsb_core/commands/queue_cmd.py | A:- | S:按同版主线比较减量。主线同 Harness 同步单独验证有效回显、拒绝后的不落盘和旧 Swift 解码，托管结果与本地结果分开
+README.md[SG8S]: F:记录当前产品链路、模块和状态所有权、仓库命名规范与验证入口 | R:code:AGENTS.md,code:docs/architecture/decisions.md,code:docs/architecture/backlog.md,code:docs/architecture/progress.md,code:scripts/architecture_audit.py | A:- | S:所有 Git 跟踪目录小写。代码目录另用 snake_case，SwiftPM 产品和模块保留 Parhelion，测试在临时目录重现真实题名和采集器输出。静态依赖含函数内导入，部署边界用行为验证
+backlog.md[SG7T]: F:维护后续架构治理、上线验证和待产品确认的任务 | R:code:docs/architecture/README.md,code:docs/architecture/decisions.md,code:docs/architecture/progress.md | A:- | S:较大循环仍在调度估分和席位驱动。索引旧路径治理按 Git 精确拼写核对，区分历史文档引用与当前源码关系。正式判题须现场验证
+decisions.md[SG7S]: F:记录架构边界、发布基线、兼容条件与标准实现选择 | R:code:docs/architecture/README.md,code:docs/architecture/backlog.md,code:scripts/architecture_audit.py,code:scheduler/gate_config.py,code:cli/opsb_core/config.py | A:- | S:仅大小写变化的跟踪目录用中间名完成 Git 迁移。原始大小写在临时测试树重现。桥接先校验再持久化提交模式。判题快照保留旧编码并沿用领域锁
+progress.md[SG7T]: F:跟踪隔离分支的架构改造、主线同步、验证结果、性能与代码行数 | R:code:docs/architecture/README.md,code:docs/architecture/decisions.md,code:docs/architecture/backlog.md,code:scripts/architecture_audit.py | A:- | S:行数按同版主线比较。目录统一对照 Git 和磁盘的精确拼写，夹具在临时工作区验证真实路径。托管验证与本机测试分开记录
 
 ===/Users/winbeau/Developer/personal/parhelion/sources/parhelion/app/===
 AppRouterControls.swift[EU6S]: F:提供侧栏状态徽标、刷新按钮及设备汇总页脚 | R:code:sources/parhelion/app/AppRouterView.swift,code:sources/parhelion/features/contest/HotTelemetryStore.swift | A:ToolbarRefreshButton,NpuRouteBadgeView,AgentMeshRouteBadgeView,SidebarNpuFooterView | S:多主机按全池任务读数，单机读本机任务，页脚按设备分别汇总
