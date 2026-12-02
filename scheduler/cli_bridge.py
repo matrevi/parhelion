@@ -33,7 +33,7 @@ from .calibration import BenchmarkCalibrator
 from .estimator import ScoreEstimate, ScoreEstimator, resolve_sha
 from .gate import QuotaStatus, SubmissionGate
 from .gate_config import SUBMIT_MODES, GateConfig, parse_problem_budgets
-from . import candidate_archive, case_map, close_sweep, judge_align_cmd, judge_cases, receipts, submit_intent
+from . import candidate_archive, case_map, close_sweep, judge_align_cmd, judge_cases, judge_noise, receipts, submit_intent
 from .npu_scheduler import NpuTaskScheduler
 from .parhelion_paths import (
     atomic_write_json,
@@ -1832,27 +1832,26 @@ class SchedulerEngine:
                 "spearman_rho": round(sp_rho, 3) if sp_rho is not None else None,
                 "direction_hit_rate": dir_all,
                 "direction_hit_rate_sig2": dir_sig,
-                "platform_intrinsic_jitter_sigma_pts": 2.70,
+                "platform_intrinsic_jitter_sigma_pts": judge_noise.DEFAULT_JITTER_SIGMA,
             },
             "records": rows_report,
         }
 
 
 def _build_parser() -> argparse.ArgumentParser:
-    common = argparse.ArgumentParser(add_help=False)
+    # The subcommand must leave global options alone when they only appear before it.
+    common = argparse.ArgumentParser(add_help=False, argument_default=argparse.SUPPRESS)
     common.add_argument(
         "--workspace",
         type=pathlib.Path,
-        default=DEFAULT_WORKSPACE,
         help="Contest workspace root (auto-detected from OPSB_WORKSPACE or cwd)",
     )
     common.add_argument(
         "--state-dir",
         type=pathlib.Path,
-        default=None,
         help="Optional scheduler state directory override",
     )
-    common.add_argument("--npu-host", default="npu", help="SSH host alias for Accel NPU server")
+    common.add_argument("--npu-host", help="SSH host alias for Accel NPU server")
 
     parser = argparse.ArgumentParser(
         prog="python3 -m scheduler.cli_bridge",
@@ -2019,7 +2018,9 @@ def _suite_command(args) -> int:
 
 def main(argv: list[str] | None = None) -> int:
     parser = _build_parser()
-    args = parser.parse_args(argv)
+    args = parser.parse_args(argv, namespace=argparse.Namespace(
+        workspace=DEFAULT_WORKSPACE, state_dir=None, npu_host="npu",
+    ))
     violation = _worker_suite_violation(args)
     if violation:
         print(violation, file=sys.stderr)

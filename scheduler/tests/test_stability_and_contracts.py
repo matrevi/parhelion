@@ -332,6 +332,19 @@ class AtomicIOAndCorruptGuardTest(unittest.TestCase):
 
 
 class StateMachineAndOrderingTest(unittest.TestCase):
+    def test_bridge_options_work_on_either_side_of_the_subcommand(self) -> None:
+        options = ["--workspace", "/contest", "--state-dir", "/state", "--npu-host", "other-npu"]
+        command = ["status", "--offline"]
+        for argv in (options + command, command + options, options + command + ["--state-dir", "/second"]):
+            with self.subTest(argv=argv), mock.patch.object(cli_bridge, "SchedulerEngine") as engine:
+                engine.return_value.status.return_value = {}
+                with mock.patch("builtins.print"):
+                    self.assertEqual(cli_bridge.main(argv), 0)
+                directory = "/second" if argv[-1] == "/second" else "/state"
+                engine.assert_called_once_with(
+                    workspace=pathlib.Path("/contest"), state_dir=pathlib.Path(directory), npu_host="other-npu",
+                )
+
     def test_pending_queue_view_skips_non_object_journal_lines(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             ws = pathlib.Path(td)
