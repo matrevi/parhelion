@@ -183,32 +183,3 @@ def mark_answered(ws: Path | str, key: str, refs: list[str], card_id: str) -> No
         with (base / "scouts.jsonl").open("a", encoding="utf-8") as fh:
             fh.write(json.dumps({"event": "answered", "key": key, "refs": refs, "card_id": card_id,
                                  "ts": _cfg.utc_now().isoformat(timespec="seconds")}, ensure_ascii=False) + "\n")
-
-
-def step(manager: Any, ws: Path, s: dict[str, Any], now: datetime.datetime, rec: dict[str, Any],
-         found: dict[str, Any] | None, triage: dict[str, Any], exps: list[dict[str, Any]],
-         rows: list[dict[str, Any]], scouts: set[str], *, lead_ref: str = "",
-         live: set[str] | None = None) -> dict[str, Any] | None:
-    """Raise a request for a seat that stays stuck; when a scout has answered, issue its card (returned)."""
-    agent_id, problem = str(rec["agent_id"]), str(rec.get("problem") or "")
-    card = (cards.read_seats(ws).get(agent_id) or {}).get("card")
-    sha = str(exps[-1].get("sha") or "") if exps else ""
-    key = key_of(problem, (found or {}).get("class", ""), triage, sha)
-    reason = due(ws, problem, found, card, key, now, s)
-    if reason:
-        request(manager, ws, problem, agent_id, reason,
-                question(problem, found or {}, triage, reason=reason, lead_ref=lead_ref), key, s, now=now)
-    pending = open_request(ws, problem, agent_id, live)
-    if not pending or not s.get("cards", True):
-        return None
-    found_rows = answers(rows, scouts, str(pending.get("ts") or ""))
-    if not found_rows:
-        return None
-    from ..ledger import view
-    refs = [view.ref(r) for r in found_rows[:3]]
-    doc = {"signal": "doc scout answer", "evidence": {"refs": refs, "reason": pending.get("reason")}}
-    text, meta = cards.build("scout", problem, doc, triage, limit=int(s.get("card_max_bytes") or 800))
-    made = cards.issue(ws, agent_id, problem, "scout", text, meta, repeat_sec=0)
-    if made:
-        mark_answered(ws, str(pending.get("key")), refs, made["card_id"])
-    return made
