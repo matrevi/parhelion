@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import http.client
 import json
+import os
 import sys
 import tempfile
 import threading
@@ -15,6 +16,7 @@ CLI_DIR = Path(__file__).resolve().parents[1]
 if str(CLI_DIR) not in sys.path:
     sys.path.insert(0, str(CLI_DIR))
 
+from opsb_core.daemon import state_cache  # noqa: E402
 from opsb_core.daemon.npu_stream import NpuStreamManager  # noqa: E402
 from opsb_core.daemon.server import OpsbDaemonRuntime, _ThreadingHTTPServer, _make_handler  # noqa: E402
 from opsb_core.daemon.state_cache import WorkspaceStateCache  # noqa: E402
@@ -81,6 +83,95 @@ class TestDaemonStateAndHttp(unittest.TestCase):
                 self.assertEqual(code2, 200)
                 self.assertNotEqual(etag2, etag1)
                 self.assertEqual(json.loads(raw2.decode("utf-8"))["problems"][0]["current_score"], 88.0)
+
+    def test_hot_and_cold_share_receipt_scan_until_expiry_or_invalidation(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            ws = _make_fake_workspace(Path(tmp))
+            problem = ws.resolve() / "results" / "DemoOp"
+            commit = problem / "abcdef0123456789"
+            commit.mkdir(parents=True)
+            receipt = commit / "submission-receipt.json"
+            cache = WorkspaceStateCache(ws)
+            ent = cache._entry(ws)
+
+            def hot_frame():
+                return cache.build_hot_frame(workspace=ws, npu_payload={}, stream_stats={}, uptime_sec=0)
+
+            def write_receipt(sid):
+                receipt.write_text(json.dumps({"submission_id": sid, "submitted_at": state_cache.utc_now().isoformat()}))
+
+            def submission_ids(frame):
+                return [row["remote_submission_id"] for row in frame["pipeline"]["active_submissions"]]
+
+            with (
+                mock.patch.object(state_cache, "time", wraps=time) as clock,
+                mock.patch.object(state_cache, "_resolve_parhelion_home", return_value=Path(tmp)),
+                mock.patch.object(state_cache, "compute_workspace_snapshot", side_effect=lambda *_: {"contest": {}, "scheduler": {}}),
+                mock.patch.object(state_cache, "invoke_bridge", return_value=None),
+                mock.patch.object(state_cache, "probe_backfill_compact", return_value=None),
+                mock.patch.object(state_cache, "refresh_if_stale_async", return_value={}),
+                mock.patch.object(state_cache, "get_auth_status", return_value={}),
+                mock.patch.object(state_cache, "get_skills_status", return_value={}),
+                mock.patch.object(state_cache, "reconcile_sync_errors_async"),
+                mock.patch.object(ent, "_get_remote_info_nonblocking", return_value=None),
+                mock.patch.object(os, "scandir", wraps=os.scandir) as scandir,
+            ):
+                def scan_count():
+                    return scandir.call_args_list.count(mock.call(str(problem)))
+
+                clock.monotonic.return_value = 100.0
+                first = hot_frame()
+                self.assertTrue(first["cold_etag"])
+                self.assertEqual(scan_count(), 1)
+
+                write_receipt("invalidated")
+                for now in (100.5, 102.0, 104.0):
+                    clock.monotonic.return_value = now
+                    self.assertEqual(submission_ids(hot_frame()), [])
+                    self.assertEqual(scan_count(), 1)
+
+                cache.invalidate(ws)
+                self.assertEqual(submission_ids(hot_frame()), ["invalidated"])
+                self.assertEqual(scan_count(), 2)
+
+                clock.monotonic.return_value = 109.1
+                self.assertEqual(submission_ids(hot_frame()), ["invalidated"])
+                self.assertEqual(scan_count(), 3)
+
+                triggers = [ws / "results" / name for name in ("submit-queue.jsonl", "submit-queue-outcome.jsonl")]
+                triggers.append(Path(tmp) / "inflight-secondary.json")
+                for scans, path in enumerate(triggers, start=4):
+                    with self.subTest(trigger=path.name):
+                        write_receipt(path.stem)
+                        path.write_text("\n")
+                        ent.ensure_cold_fresh(synchronous=True)
+                        self.assertEqual(submission_ids(hot_frame()), [path.stem])
+                        self.assertEqual(scan_count(), scans)
+
+    def test_queue_consumer_reuses_snapshot_without_decoding_or_mutating_it(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            ws = _make_fake_workspace(Path(tmp))
+            runtime = OpsbDaemonRuntime(workspace=ws, ssh_host="npu", port=0, token="t")
+            ent = runtime.state_cache._entry(ws)
+            payload = {"submission_queue": [{"title": "DemoOp", "sha": "abcdef0", "kind": "pending", "gates": {"all_pass": True}}]}
+            ent.cold_payload = json.loads(json.dumps(payload))
+            stop = mock.Mock()
+            stop.wait.side_effect = [False, False, True]
+            stop.is_set.return_value = False
+            with (
+                mock.patch.dict(os.environ, {"OPSB_DAEMON_HOT_RELOAD": "0"}),
+                mock.patch("opsb_core.daemon.server.ConfigRepository.load", return_value={"scheduler": {"auto_consumer_enabled": True}}),
+                mock.patch.object(runtime, "sync_device_streams"),
+                mock.patch.object(runtime, "agent_mesh"),
+                mock.patch.object(ent, "ensure_cold_fresh"),
+                mock.patch("opsb_core.daemon.server.json") as server_json,
+                mock.patch("opsb_core.daemon.dispatch.judge_preflight", return_value={"action": "upload"}),
+                mock.patch("opsb_core.daemon.server.spawn_jump_submit", return_value={"ok": False}) as launch,
+            ):
+                runtime.consume_queue(stop)
+                self.assertEqual(launch.call_count, 2)
+                server_json.loads.assert_not_called()
+                self.assertEqual(ent.cold_payload, payload)
 
     def test_http_endpoints_auth_hot_304_and_sse(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -201,6 +292,10 @@ class TestDaemonStateAndHttp(unittest.TestCase):
                 runtime.sync_device_streams({"npu_ssh_host": "npu", "npu_ssh_hosts": ["npu", "npu2"]})
                 runtime.sync_device_streams({"npu_ssh_host": "npu", "npu_ssh_hosts": ["npu", "npu2"]})
                 self.assertEqual(started, ["npu2"])
+                seq = runtime.current_seq()
+                self.assertIsNone(runtime.extra_streams["npu2"]._on_frame)
+                runtime.stream_mgr._on_frame()
+                self.assertEqual(runtime.current_seq(), seq + 1)
                 frames = runtime.device_host_frames(full_history=True)
                 self.assertEqual([(f["host"], f["primary"]) for f in frames], [("npu", True), ("npu2", False)])
                 self.assertNotIn("npu", frames[0])

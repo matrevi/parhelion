@@ -110,6 +110,24 @@ def test_seat_identity_reads_the_new_column_and_keeps_the_legacy_layout(tmp_path
     assert set(sprint_seats(workers)) == {("Demo", "race-2"), ("Demo", "dataflow")}
 
 
+def test_hot_mesh_keeps_live_workers_and_latest_stopped_seat_representatives(env):
+    ws, mgr = env
+    store = mgr._store(ws)
+    for minute, (agent_id, seat, status) in enumerate([
+        ("active-seat", "solo", "idle"),
+        ("superseded-by-active", "solo", "stopped"),
+        ("active-unseated", "", "working"),
+        ("stopped-unseated", "", "stopped"),
+        ("older-stopped-seat", "dataflow", "stopped"),
+        ("latest-stopped-seat", "dataflow", "stopped"),
+    ]):
+        store.create_agent({"agent_id": agent_id, "driver": "deepseek", "problem": "Demo", "seat": seat,
+                            "status": status, "created_at": f"2026-01-01T00:{minute:02d}:00+00:00"})
+
+    workers = mgr.build_hot_mesh(ws)["workers"]
+    assert {w["agent_id"] for w in workers} == {"active-seat", "active-unseated", "latest-stopped-seat"}
+
+
 # 2. modes -----------------------------------------------------------------------------------
 
 def test_modes_expand_to_the_documented_seats():

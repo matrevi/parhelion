@@ -2,6 +2,17 @@
 
 > 设计：[00-OVERVIEW.md](00-OVERVIEW.md) · 详细设计：[10-DETAILED-INDEX.md](10-DETAILED-INDEX.md) · v5.0 Glass Lab：[../v5/00-MASTER-PLAN.md](../v5/00-MASTER-PLAN.md)
 
+## 5.6.7 — 守护进程与 App 热流 CPU 降载：共享回执扫描、多机 SSE 防倍频与热 Mesh 瘦身
+
+- **消除每帧两次全量扫描数千回执目录与每秒 1 MB JSON 反序列化**：
+  - `cli/opsb_core/daemon/state_cache.py`：合并 `compute_cold_fingerprint()` 与 `_get_receipts_cached()` 为共享 5 秒 TTL 扫描（`invalidate()` 或 `submit-queue`/`outcome`/`inflight` 变动立即刷新），并将稳态冷指纹节流从 `0.25s` 提升至 `1.5s`，新增 `get_snapshot_dict()` 直接复用内存冷快照。
+  - `cli/opsb_core/daemon/server.py`：`consume_queue` 改调 `get_snapshot_dict()`，消除 1 Hz 对 1 MB 冷快照的重复 `json.loads()`。
+- **多主机遥测流不再将 `/v1/stream/hot` 推至 2–3 FPS**：
+  - `cli/opsb_core/daemon/server.py`：仅主主机流触发 `notify_subscribers()`，辅助 NPU/CPU 主机流数据仍随主帧合并下发而不重复唤醒 SSE 订阅者。
+- **修复 `build_hot_mesh()` 泄漏全部历史已停 worker 导致热帧膨胀至 92 KB**：
+  - `cli/opsb_core/agents/manager.py`：修复 `seats.get((problem, seat), w)` 缺省回退自身导致 76 个历史已停 worker（82 KB）每帧全量推送给 `Parhelion.app` 的 Bug，改为仅保留非停止席位及命名席位当前代表。
+- App 版本为 `5.6.7` build `69`（需重启守护进程激活 `state_cache.py`/`server.py`/`manager.py`）。
+
 ## 5.6.6 — 终结对账重复回填风暴、打破 Profiler 冷跑死循环与消除子进程管道 FD 泄漏
 
 - **终结 `sync_reconciler.py` 对已超越 `Pass(score=None)` 提交的无限重复回填**：

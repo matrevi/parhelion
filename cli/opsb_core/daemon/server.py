@@ -194,7 +194,7 @@ class OpsbDaemonRuntime:
             default_workspace=self.workspace,
             on_cold_updated=self.notify_subscribers,
         )
-        self.stream_mgr = self._new_stream(self.ssh_host)
+        self.stream_mgr = self._new_stream(self.ssh_host, primary=True)
         # One telemetry stream per further device host in the pool (``npu_ssh_hosts``), reconciled
         # with the config on every tick, so adding or removing a host needs no restart.
         self.extra_streams: dict[str, NpuStreamManager] = {}
@@ -205,11 +205,11 @@ class OpsbDaemonRuntime:
         self.reloader = daemon_reloader()
         self._tick_lock = threading.Lock()
 
-    def _new_stream(self, host: str) -> NpuStreamManager:
+    def _new_stream(self, host: str, *, primary: bool) -> NpuStreamManager:
         return NpuStreamManager(
             host=host,
             interval=1.0,
-            on_frame=self.notify_subscribers,
+            on_frame=self.notify_subscribers if primary else None,
             problems_provider=lambda: self.state_cache.get_problems_by_title(self.workspace),
         )
 
@@ -222,7 +222,7 @@ class OpsbDaemonRuntime:
             gone = [h for h in self.extra_streams if h not in wanted]
             for host in wanted:
                 if host not in self.extra_streams:
-                    mgr = self._new_stream(host)
+                    mgr = self._new_stream(host, primary=False)
                     self.extra_streams[host] = mgr
                     mgr.start()
             stopped = [self.extra_streams.pop(h) for h in gone]
@@ -306,10 +306,10 @@ class OpsbDaemonRuntime:
                         print(f"stuck guidance failed: {exc}", file=sys.stderr, flush=True)
                     if not cfg.get("scheduler", {}).get("auto_consumer_enabled"):
                         continue
-                    _, _, data = self.state_cache.get_snapshot(ws)
+                    snapshot = self.state_cache.get_snapshot_dict(ws)
                     backoff = {key: until for key, until in backoff.items() if until > time.monotonic()}
                     if not stop.is_set():
-                        self.dispatch_next(ws, json.loads(data), backoff)
+                        self.dispatch_next(ws, snapshot, backoff)
                 except Exception as exc:
                     print(f"queue dispatch failed: {exc}", file=sys.stderr, flush=True)
                     stop.wait(4)

@@ -12,7 +12,7 @@ import os
 import threading
 import time
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Iterator
 
 from ..config import CONFIG_DIR, DEFAULT_CONFIG, SESSIONS_DIR, ConfigRepository, _resolve_parhelion_home, parse_iso, read_json, read_jsonl, utc_now
 from ..device_env import device_text
@@ -38,12 +38,31 @@ from ..services.judge_quota import read_quota
 from ..services.sync_reconciler import collapse_reconciled_outcomes, reconcile_sync_errors_async
 
 
+_RECEIPT_SCAN_TTL_SEC = 5.0
+_COLD_FINGERPRINT_INTERVAL_SEC = 1.5
+_ReceiptTrigger = tuple[tuple[str, tuple[int, int]], ...]
+
+
 def _stat_sig(path: Path) -> tuple[int, int]:
     try:
         st = os.stat(path)
         return (int(st.st_mtime_ns), int(st.st_size))
     except OSError:
         return (0, 0)
+
+
+def _iter_receipt_paths(results_dir: Path) -> Iterator[Path]:
+    with os.scandir(results_dir) as problems:
+        for problem in problems:
+            if not problem.is_dir():
+                continue
+            try:
+                with os.scandir(problem.path) as commits:
+                    for commit in commits:
+                        if commit.is_dir():
+                            yield Path(commit.path) / "submission-receipt.json"
+            except OSError:
+                continue
 
 
 def _strip_volatile_for_digest(payload: dict[str, Any]) -> dict[str, Any]:
@@ -127,9 +146,10 @@ class _WorkspaceStateEntry:
         self._outcome_rows: list[dict[str, Any]] = []
         self._outcome_sids: set[str] = set()
 
-        self._receipt_dir_sigs: dict[str, int] = {}
         self._receipt_cache: dict[str, tuple[tuple[int, int], dict[str, Any]]] = {}
-        self._cached_receipts: list[dict[str, Any]] = []
+        self._receipt_scan: tuple[bytes, list[dict[str, Any]]] = (b"", [])
+        self._receipt_scan_key: tuple[int, _ReceiptTrigger] | None = None
+        self._receipt_scan_at: float = 0.0
 
         self._remote_info_cache: dict[str, tuple[float, dict[str, Any]]] = {}
         self._remote_fetching: set[str] = set()
@@ -139,6 +159,7 @@ class _WorkspaceStateEntry:
         self._cached_hot_base_ts: float = 0.0
         self._cached_hot_sig: str = ""
         self._last_fp_check: float = 0.0
+        self._last_fp_receipt_trigger: _ReceiptTrigger | None = None
 
     def _discover_problem_paths(self) -> list[str]:
         if self._problem_paths is not None:
@@ -147,7 +168,20 @@ class _WorkspaceStateEntry:
         self._problem_paths = [str(p.get("path") or f"{device_text('work_prefix')}/{p['title']}") for p in meta.get("problems", [])]
         return self._problem_paths
 
-    def compute_cold_fingerprint(self) -> str:
+    def _receipt_trigger_sig(self) -> _ReceiptTrigger:
+        results = self.workspace / "results"
+        sigs = [
+            ("sq", _stat_sig(results / "submit-queue.jsonl")),
+            ("out", _stat_sig(results / "submit-queue-outcome.jsonl")),
+        ]
+        try:
+            for path in sorted(_resolve_parhelion_home().glob("inflight*.json")):
+                sigs.append((f"inf:{path.name}", _stat_sig(path)))
+        except OSError:
+            pass
+        return tuple(sigs)
+
+    def compute_cold_fingerprint(self, *, receipt_trigger: _ReceiptTrigger | None = None) -> str:
         from ..config import breakthrough_dir, workspace_state_dir
 
         ws = self.workspace
@@ -160,8 +194,11 @@ class _WorkspaceStateEntry:
             h.update(f"{tag}:{m}:{sz};".encode("utf-8"))
 
         _feed("snap", ws / "results" / "score-snapshot.json")
-        _feed("sq", ws / "results" / "submit-queue.jsonl")
-        _feed("out", ws / "results" / "submit-queue-outcome.jsonl")
+        force_scan = receipt_trigger is None
+        if receipt_trigger is None:
+            receipt_trigger = self._receipt_trigger_sig()
+        for tag, (mtime, size) in receipt_trigger:
+            h.update(f"{tag}:{mtime}:{size};".encode("utf-8"))
         _feed("tbest", ws / "results" / "scoring-evidence" / "live-board-tbest.json")
         _feed("rank", ws / "results" / "scoring-evidence" / "team-ranking.json")
         _feed("captain", ws / "results" / "scoring-evidence" / "ranking-captain.json")
@@ -182,38 +219,8 @@ class _WorkspaceStateEntry:
         _feed("cj", Path.home() / ".judge" / "session.json")
         _feed("cjs", Path.home() / ".judge" / "sessions")
 
-        # Include live per-account inflight trackers so clicking submit immediately refreshes cold snapshot.
-        ph = _resolve_parhelion_home()
-        try:
-            for inf_p in sorted(ph.glob("inflight*.json")):
-                _feed(f"inf:{inf_p.name}", inf_p)
-        except OSError:
-            pass
-
-        # Include submission-receipt.json stats directly (writing a receipt into an existing <sha> dir
-        # does NOT bump `results/<title>` mtime, so scanning <sha> dirs prevents stale snapshots).
-        results_dir = ws / "results"
-        if results_dir.is_dir():
-            rec_sigs: list[str] = []
-            try:
-                for p_entry in os.scandir(results_dir):
-                    if not p_entry.is_dir():
-                        continue
-                    try:
-                        for sha_entry in os.scandir(p_entry.path):
-                            if not sha_entry.is_dir():
-                                continue
-                            rec_p = Path(sha_entry.path) / "submission-receipt.json"
-                            rm, rsz = _stat_sig(rec_p)
-                            if rm or rsz:
-                                rec_sigs.append(f"{p_entry.name}/{sha_entry.name}:{rm}:{rsz}")
-                    except OSError:
-                        continue
-            except OSError:
-                pass
-            if rec_sigs:
-                rec_sigs.sort()
-                h.update(("recs:" + ";".join(rec_sigs) + ";").encode("utf-8"))
+        receipt_sig, _ = self._scan_receipts_cached(receipt_trigger, force=force_scan)
+        h.update(receipt_sig)
 
         for rel_p in self._discover_problem_paths():
             title = Path(rel_p).name
@@ -241,19 +248,32 @@ class _WorkspaceStateEntry:
             self._last_fp_check = 0.0
         self._problem_paths = None
 
-    def ensure_cold_fresh(self, *, synchronous: bool = False, max_age_sec: float = 30.0) -> None:
+    def ensure_cold_fresh(
+        self,
+        *,
+        synchronous: bool = False,
+        max_age_sec: float = 30.0,
+        receipt_trigger: _ReceiptTrigger | None = None,
+    ) -> None:
         now_m = time.monotonic()
+        if receipt_trigger is None:
+            receipt_trigger = self._receipt_trigger_sig()
         with self._lock:
+            start_gen = self.invalidated_gen
             if (
                 not synchronous
                 and self.cold_payload is not None
                 and self.cold_fingerprint
-                and (now_m - self._last_fp_check) < 0.25
+                and receipt_trigger == self._last_fp_receipt_trigger
+                and (now_m - self._last_fp_check) < _COLD_FINGERPRINT_INTERVAL_SEC
             ):
                 return
-        fp = self.compute_cold_fingerprint()
+        fp = self.compute_cold_fingerprint(receipt_trigger=receipt_trigger)
         with self._lock:
+            if start_gen != self.invalidated_gen:
+                return
             self._last_fp_check = now_m
+            self._last_fp_receipt_trigger = receipt_trigger
             age = now_m - self.cold_computed_at
             needs = (
                 self.cold_payload is None
@@ -265,7 +285,6 @@ class _WorkspaceStateEntry:
             if synchronous:
                 self._recompute_seq += 1
                 my_seq = self._recompute_seq
-                start_gen = self.invalidated_gen
                 self._recomputing_count += 1
                 self._recomputing = True
             elif self._recomputing:
@@ -273,7 +292,6 @@ class _WorkspaceStateEntry:
             else:
                 self._recompute_seq += 1
                 my_seq = self._recompute_seq
-                start_gen = self.invalidated_gen
                 self._recomputing_count += 1
                 self._recomputing = True
 
@@ -409,58 +427,71 @@ class _WorkspaceStateEntry:
                 self._outcome_sig = sig
             return list(self._outcome_rows), set(self._outcome_sids)
 
-    def _get_receipts_cached(self) -> list[dict[str, Any]]:
-        results_dir = self.workspace / "results"
-        if not results_dir.is_dir():
-            return []
-
+    def _scan_receipts_cached(
+        self, trigger: _ReceiptTrigger | None, *, force: bool = False
+    ) -> tuple[bytes, list[dict[str, Any]]]:
+        # Direct reads can request a fresh scan. Daemon ticks share a trigger and the scan result.
+        if trigger is None:
+            force = True
+            trigger = self._receipt_trigger_sig()
         with self._hot_cache_lock:
+            with self._lock:
+                key = (self.invalidated_gen, trigger)
+            if (
+                not force
+                and key == self._receipt_scan_key
+                and time.monotonic() - self._receipt_scan_at < _RECEIPT_SCAN_TTL_SEC
+            ):
+                return self._receipt_scan
+
+            rec_sigs: list[str] = []
             receipts: list[dict[str, Any]] = []
             new_cache: dict[str, tuple[tuple[int, int], dict[str, Any]]] = {}
             try:
-                for p_entry in os.scandir(results_dir):
-                    if not p_entry.is_dir():
+                for rec_path in _iter_receipt_paths(self.workspace / "results"):
+                    sig = _stat_sig(rec_path)
+                    if sig == (0, 0):
                         continue
-                    prob_name = p_entry.name
-                    try:
-                        for sha_entry in os.scandir(p_entry.path):
-                            if not sha_entry.is_dir():
-                                continue
-                            rec_path = Path(sha_entry.path) / "submission-receipt.json"
-                            sig = _stat_sig(rec_path)
-                            if sig == (0, 0):
-                                continue
-                            key = str(rec_path)
-                            cached = self._receipt_cache.get(key)
-                            if cached is not None and cached[0] == sig:
-                                parsed_rec = cached[1]
-                            else:
-                                data = read_json(rec_path)
-                                if not isinstance(data, dict) or not data.get("submission_id") or not data.get("submitted_at"):
-                                    continue
-                                dt = parse_iso(data["submitted_at"])
-                                if not dt:
-                                    continue
-                                parsed_rec = {
-                                    "title": prob_name,
-                                    "sha": data.get("validated_commit") or sha_entry.name,
-                                    "submission_id": str(data["submission_id"]),
-                                    "account_id": str(data.get("account_id") or "primary"),
-                                    "user_id": str(data.get("user_id") or ""),
-                                    "submitted_dt": dt,
-                                    "submitted_epoch": dt.timestamp(),
-                                }
-                            new_cache[key] = (sig, parsed_rec)
-                            receipts.append(parsed_rec)
-                    except OSError:
-                        continue
+                    title, sha = rec_path.parts[-3:-1]
+                    rec_sigs.append(f"{title}/{sha}:{sig[0]}:{sig[1]}")
+                    path_key = str(rec_path)
+                    cached = self._receipt_cache.get(path_key)
+                    if cached is not None and cached[0] == sig:
+                        parsed = cached[1]
+                    else:
+                        data = read_json(rec_path)
+                        if not isinstance(data, dict) or not data.get("submission_id"):
+                            continue
+                        dt = parse_iso(data.get("submitted_at"))
+                        if not dt:
+                            continue
+                        parsed = {
+                            "title": title,
+                            "sha": data.get("validated_commit") or sha,
+                            "submission_id": str(data["submission_id"]),
+                            "account_id": str(data.get("account_id") or "primary"),
+                            "user_id": str(data.get("user_id") or ""),
+                            "submitted_dt": dt,
+                            "submitted_epoch": dt.timestamp(),
+                        }
+                    new_cache[path_key] = (sig, parsed)
+                    receipts.append(parsed)
+            except (FileNotFoundError, NotADirectoryError):
+                pass
             except OSError:
-                return list(self._cached_receipts)
+                return self._receipt_scan
 
+            receipt_sig = ("recs:" + ";".join(sorted(rec_sigs)) + ";").encode("utf-8") if rec_sigs else b""
             receipts.sort(key=lambda x: (x["submitted_epoch"], x["title"], x["submission_id"]), reverse=True)
             self._receipt_cache = new_cache
-            self._cached_receipts = receipts
-            return list(receipts)
+            self._receipt_scan = (receipt_sig, receipts)
+            self._receipt_scan_key = key
+            self._receipt_scan_at = time.monotonic()
+            return self._receipt_scan
+
+    def _get_receipts_cached(self, trigger: _ReceiptTrigger | None = None) -> list[dict[str, Any]]:
+        _, receipts = self._scan_receipts_cached(trigger)
+        return list(receipts)
 
     def _get_remote_info_nonblocking(self, submission_id: str, session_file: str) -> dict[str, Any] | None:
         now = time.monotonic()
@@ -485,7 +516,9 @@ class _WorkspaceStateEntry:
         threading.Thread(target=_fetch, daemon=True, name=f"opsb-remote-judge-{submission_id[:8]}").start()
         return cached[1] if cached is not None else None
 
-    def build_hot_pipeline_and_scheduler(self) -> tuple[dict[str, Any], dict[str, Any]]:
+    def build_hot_pipeline_and_scheduler(
+        self, *, receipt_trigger: _ReceiptTrigger | None = None
+    ) -> tuple[dict[str, Any], dict[str, Any]]:
         """Build `pipeline` + `scheduler_hot` in < 1.5 ms without blocking on network/subprocesses."""
         import datetime as _dt
 
@@ -501,7 +534,9 @@ class _WorkspaceStateEntry:
         now = utc_now()
         now_epoch = now.timestamp()
         outcome_rows, outcome_sids = self._get_outcomes_cached()
-        receipts = self._get_receipts_cached()
+        if receipt_trigger is None:
+            receipt_trigger = self._receipt_trigger_sig()
+        receipts = self._get_receipts_cached(receipt_trigger)
         accounts = list_judge_accounts()
         uid_to_aid = {str(a.get("user_id")): str(a["id"]) for a in accounts if a.get("user_id")}
 
@@ -1009,6 +1044,13 @@ class WorkspaceStateCache:
     ) -> tuple[int, str, bytes]:
         return self._entry(workspace).get_snapshot_response(if_none_match=if_none_match, live_npu=live_npu)
 
+    def get_snapshot_dict(self, workspace: Path | None = None) -> dict[str, Any]:
+        """Return a shallow snapshot for dispatch, which treats nested values as read-only."""
+        ent = self._entry(workspace)
+        ent.ensure_cold_fresh(synchronous=(ent.cold_payload is None))
+        with ent._lock:
+            return dict(ent.cold_payload or {})
+
     def build_hot_frame(
         self,
         *,
@@ -1019,8 +1061,9 @@ class WorkspaceStateCache:
     ) -> dict[str, Any]:
         t0 = time.monotonic()
         ent = self._entry(workspace)
-        ent.ensure_cold_fresh(synchronous=(ent.cold_payload is None))
-        pipeline, scheduler_hot = ent.build_hot_pipeline_and_scheduler()
+        receipt_trigger = ent._receipt_trigger_sig()
+        ent.ensure_cold_fresh(synchronous=(ent.cold_payload is None), receipt_trigger=receipt_trigger)
+        pipeline, scheduler_hot = ent.build_hot_pipeline_and_scheduler(receipt_trigger=receipt_trigger)
         with ent._lock:
             cold_etag = ent.cold_etag
             cold_ms = ent.cold_recompute_ms

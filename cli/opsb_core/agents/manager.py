@@ -1756,11 +1756,10 @@ class AgentMeshManager:
         doc = self._cached_doctor()
         active = str(doc.get("active_driver") or get_active_driver_kind()).lower()
         store = self._store(ws)
-        from .seat_plan import seat_of, sprint_seats
+        from .seat_plan import sprint_seats
         all_workers = store.list_agents(limit=-1)
-        seats = sprint_seats(all_workers)
-        workers = [w for w in all_workers if w["status"] != "stopped" or
-                   seats.get((w["problem"], seat_of(w)), w)["agent_id"] == w["agent_id"]]
+        seat_agent_ids = {w["agent_id"] for w in sprint_seats(all_workers).values()}
+        workers = [w for w in all_workers if w["status"] != "stopped" or w["agent_id"] in seat_agent_ids]
         now = time.time()
         diag_by_kind = {str(d.get("kind") or "").lower(): d for d in (doc.get("diagnostics") or [])}
         orch_diag = diag_by_kind.get(active, {})
