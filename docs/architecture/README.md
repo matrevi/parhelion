@@ -77,7 +77,7 @@ python3 scripts/architecture_audit.py
 python3 scripts/architecture_audit.py --dot > /tmp/parhelion-imports.dot
 ```
 
-脚本遍历生产 Python 源码的静态 import，包括函数内导入，并拒绝通过旧的 `cli.opsb_core` 路径加载同一包。动态载入、进程边界与 Swift 依赖以本文的模块表和行为测试为准。当前静态图有 271 个模块、1,090 条边、5 个循环组件。三个转发模块已删除，直接导入显露出原本动态经过的快速反馈依赖，最大静态组件从 97 个到 99 个模块。
+脚本遍历生产 Python 源码的静态 import，包括函数内导入，并拒绝通过旧的 `cli.opsb_core` 路径加载同一包。动态载入、进程边界与 Swift 依赖以本文的模块表和行为测试为准。当前静态图有 271 个模块、1,085 条边、5 个循环组件，最大一组 100 个模块。调度器包级导出按需加载；daemon 查询编译预检策略新增一条到调度器的直接依赖。
 
 目标路径为 **入口 → 应用用例 → 领域规则**。外部调用、设备、持久化与显示均由当前入口组合。跨领域读写经领域所有者的有限接口。历史格式的兼容放在该格式的读取边界。状态投影应能从权威数据或实时源重建。拆分文件仅在它能封装完整职责和减少调用方需要知道的细节时进行。参考 [John Ousterhout 的设计讨论](https://web.stanford.edu/~ouster/cgi-bin/book.php)。
 
