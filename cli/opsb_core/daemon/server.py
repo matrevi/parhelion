@@ -47,6 +47,9 @@ from ..services import test_runs
 DAEMON_CONFIG_DIR = PARHELION_HOME
 DEFAULT_PORT = 18910
 DAEMON_INSTANCE_LOCK_PATH = DAEMON_CONFIG_DIR / "daemon.instance.lock"
+_TEST_REGISTRY_TTL_SEC = 0.8
+_TEST_REGISTRY_LOCK = threading.Lock()
+_TEST_REGISTRY_CACHE: dict[Path, tuple[float, list[dict[str, Any]]]] = {}
 
 
 def _is_expected_disconnect(exc: BaseException | None) -> bool:
@@ -134,11 +137,21 @@ def request_daemon_reload(state: dict[str, Any] | None = None, timeout: float = 
 
 
 def _test_registry(ws: Path) -> list[dict[str, Any]]:
-    """The hot frame's test registry rows; an unreadable registry never breaks the frame."""
-    try:
-        return test_runs.registry_view(ws)
-    except Exception:
-        return []
+    """Share hot-frame registry rows across subscribers to the same workspace."""
+    with _TEST_REGISTRY_LOCK:
+        now = time.monotonic()
+        cached = _TEST_REGISTRY_CACHE.get(ws)
+        if cached and cached[0] > now:
+            return cached[1]
+        for path, (expires, _) in list(_TEST_REGISTRY_CACHE.items()):
+            if expires <= now:
+                del _TEST_REGISTRY_CACHE[path]
+        try:
+            rows = test_runs.registry_view(ws)
+        except Exception:
+            rows = []
+        _TEST_REGISTRY_CACHE[ws] = (time.monotonic() + _TEST_REGISTRY_TTL_SEC, rows)
+        return rows
 
 
 def _write_daemon_state(state: dict[str, Any]) -> None:

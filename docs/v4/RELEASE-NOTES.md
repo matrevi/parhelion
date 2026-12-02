@@ -2,6 +2,19 @@
 
 > 设计：[00-OVERVIEW.md](00-OVERVIEW.md) · 详细设计：[10-DETAILED-INDEX.md](10-DETAILED-INDEX.md) · v5.0 Glass Lab：[../v5/00-MASTER-PLAN.md](../v5/00-MASTER-PLAN.md)
 
+## 5.6.4 — 消除守护进程热帧 CPU 飙高、SSH 255 断线报错、负均值门禁降级与校准回执防泛洪
+
+- **消除守护进程每秒全量扫描数千测试记录引发的 129% CPU 与 `/v1/stream/hot` 卡顿**：
+  - `cli/opsb_core/services/test_runs.py`：`registry_view()` 改用 `os.scandir` 按 `mtime` 取 Top `max(limit*4, 64)` 窗口叠加活跃运行集，并配 512 项文件指纹 `lru_cache`，稳态重复热帧零 JSON 解析。
+  - `cli/opsb_core/daemon/server.py`：`_test_registry(ws)` 增加 0.8s 跨 SSE 订阅者共享 TTL 缓存，避免多连接重复扫描。
+- **修复 NPU 隧道中途掉线（`SSH exit 255` / 零用例执行）误报 `finished 0/N`**：
+  - `scheduler/case_bench.py`：即使 CPU 预编译成功（`built=True`），若远端返回 `255` 或非零退出且所有阻塞用例均为 `NOT_RUN`，则产出 `exit_code=1` 并写入明确 `report["error"]`，不再误导 worker 排查正常内核。
+- **防止 `keep-best` 榜型下负均值宽 σ 候选被标为满优先级 `READY`**：
+  - `scheduler/gate.py`：`EXPECTED_IMPROVEMENT` 命中但 `delta_expected <= 0` 时降级为 `EXPLORE` 档与 `0.0` 优先级，保留探索可提交性同时防止压过正向增益候选。
+- **限制新派发 `bench-author`/`harness` 席位的历史回执泛洪**：
+  - `cli/opsb_core/agents/manager.py`：`deliver_judgements()` 仅投递席位创建前 5 分钟至今的全部回执，以及更早历史中最近 3 条终态回执（`MAX_BACKFILL_CALIBRATION = 3`），避免新席位开局被数十条多日前旧回执灌满上下文。
+- App 版本为 `5.6.4` build `66`（`scheduler/case_bench.py` 与 `scheduler/gate.py` 在独立子进程即时生效；`test_runs.py`/`server.py`/`manager.py` 待下次安全重启守护进程生效）。
+
 ## 5.6.3 — 变体 Oracle `run()` 校验、队列视图细粒度缓存与空窗 Profiler 快速退出
 
 - **拦截损坏的 `local/*` 校准变体进入套件**：

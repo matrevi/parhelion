@@ -12,6 +12,7 @@ import subprocess
 import threading
 import time
 import uuid
+from datetime import timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable
 
@@ -57,6 +58,7 @@ STAGNATION_STREAK_THRESHOLD = 6
 STRATEGIC_KINDS = frozenset({"breakthrough", "stagnation", "escape_zero", "directive", "question", "error"})
 AUX_ROLES = frozenset({"scout", "bench_calibrator", "bench-author", "knowledge"})
 BENCH_CALIBRATOR_ROLES = frozenset({"bench_calibrator", "bench-author"})
+MAX_BACKFILL_CALIBRATION = 3
 AUTH_BILLING_FAULT = re.compile(
     r"insufficient balance|billing|payment required|\b402\b|\b401\b"
     r"|unauthori[sz]ed|invalid api key", re.I)
@@ -717,7 +719,8 @@ class AgentMeshManager:
         if not ledger.is_file():
             return
         store = self._store(ws)
-        authors = {a["problem"]: a["agent_id"] for a in reversed(store.list_agents(include_stopped=False, limit=-1))
+        authors = {a["problem"]: (a["agent_id"], a.get("created_at"))
+                   for a in reversed(store.list_agents(include_stopped=False, limit=-1))
                    if a["role_label"] in BENCH_CALIBRATOR_ROLES}
         version = ledger.stat().st_mtime_ns, ledger.stat().st_size, tuple(sorted(authors.items()))
         if self._feedback_versions.get(ws) == version:
@@ -735,9 +738,17 @@ class AgentMeshManager:
             if not results:
                 continue
             latest_stamp = receipt_stamp(results[-1][0])  # canonical terminal receipts, oldest first
+            author, created_at = authors.get(title, (None, None))
+            calibration_start = 0
+            if created := _cfg.parse_iso(created_at):
+                cutoff = (created if created.tzinfo else created.replace(tzinfo=timezone.utc)) - timedelta(seconds=300)
+                if not latest_stamp.tzinfo:
+                    cutoff = cutoff.astimezone(timezone.utc).replace(tzinfo=None)
+                first_recent = next((i for i, (row, _) in enumerate(results) if receipt_stamp(row) >= cutoff), len(results))
+                calibration_start = max(0, first_recent - MAX_BACKFILL_CALIBRATION)
             gains = ledger_auto.guard(epoch_gains, rows, gamma) or {}
             calibration_seqs = []
-            for row, events in results:
+            for i, (row, events) in enumerate(results):
                 if events and (latest_stamp - receipt_stamp(row)).total_seconds() > 86400:
                     events = [(kind, message) for kind, message in events if kind != "stagnation"]
                 sha, sid = row.get("sha") or "", row["submission_id"]
@@ -748,8 +759,7 @@ class AgentMeshManager:
                         self._ledger_receipts.add((title, sid))
                 body = f"{title} {sha[:7]} · {row['status']} · score {row.get('score')} · submission {sid}"
                 revision = ":unscored" if row["status"] == "Pass" and row.get("score") is None else ""
-                author = authors.get(title)
-                if author:
+                if author and i >= calibration_start:
                     key = f"calibration:{sid}:{sha}:{author}{revision}"
                     if not store.has_message(key):
                         evidence, artifacts = calibration_evidence(ws, row)
@@ -779,11 +789,11 @@ class AgentMeshManager:
                         self._notify()
                         if kind == "stagnation":
                             self.auto_replace_on_stagnation(ws, title)
-            if calibration_seqs:
+            if author and calibration_seqs:
                 note = (f"{len(calibration_seqs)} official calibration receipt(s) for {title}. Read your inbox "
                         f"starting at since_seq={calibration_seqs[0] - 1} through seq {calibration_seqs[-1]}. "
                         "Use the linked reports to assess coverage, then send actionable findings to your teammates.")
-                author_rec = store.get_agent(authors[title])
+                author_rec = store.get_agent(author)
                 if author_rec:
                     self._enqueue_to_worker(ws, author_rec, note, squad=True)
                 self._notify()

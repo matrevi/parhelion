@@ -1789,6 +1789,7 @@ class SubmissionGate:
             and estimate.prob_positive >= self.config.min_prob_positive
         ):
             is_ei_pass = True
+            is_explore_pass = estimate.delta_expected <= 0.0
             s2 = StageResult(
                 stage="NOISE_FLOOR",
                 passed=True,
@@ -1798,7 +1799,8 @@ class SubmissionGate:
                     f"+{floor:.2f} pts (gain {estimate.delta_expected:+.2f}, "
                     f"sigma={estimate.confidence_sigma:.2f}, P(gain>0)={estimate.prob_positive:.2f}, "
                     f"confidence={estimate.calibration_trust:.2f} from {estimate.calibration_samples:g} receipt(s)); "
-                    f"the board keeps the best score"
+                    "the board keeps the best score"
+                    + ("; nonpositive expected gain, approved for exploration at zero priority" if is_explore_pass else "")
                 ),
                 metrics=self._s2_metrics(estimate, floor, noise, keeps_best),
             )
@@ -1960,11 +1962,11 @@ class SubmissionGate:
             # 4.3 P23: probe = weight * E[max(0, gain)] * 0.5, below a READY exploit of the same
             # problem; a restore priced above the floor uses weight * gain.
             priority_score = round(float(intent_decision.priority), 2)
+        elif approved and is_ei_pass:
+            priority_score = 0.0 if is_explore_pass else round(estimate.difficulty * estimate.expected_improvement, 2)
         elif approved and is_explore_pass:
             # Ordered below high-confidence READY gains while still actionable
             priority_score = round(estimate.difficulty * max(0.5, 0.5 * estimate.ucb_delta), 2)
-        elif approved and is_ei_pass:
-            priority_score = round(estimate.difficulty * estimate.expected_improvement, 2)
         elif approved and is_low_gain_pass:
             priority_score = round(estimate.difficulty * max(0.0, estimate.delta_expected) * 0.5, 2)
         else:

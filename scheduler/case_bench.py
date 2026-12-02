@@ -697,6 +697,18 @@ def _execute_run(repo, cfg, report, engine, modules, runner, dest, stream):
         results = list(rows.values())
         # Advisory hidden variants are reported apart and never decide verification.
         summary = summarize(hidden_final.blocking(rows, report["selected"]))
+        counts = summary["counts"]
+        transport_failed = rc == 255 or (
+            rc != 0 and counts.get("NOT_RUN", 0) > 0
+            and not any(counts.get(status) for status in ("PASS", "WA", "RE", "ERROR", "TLE"))
+        )
+        if transport_failed and not report.get("error"):
+            error = ("SSH transport dropped (exit 255)" if rc == 255 else
+                     f"remote execution failed before running cases (exit {rc})")
+            report["error"] = error
+            print(error, file=log)
+            if stream:
+                print(error, flush=True)
         ok = rc == 0 and built and summary["verified"]
         report.update(
             cases=results,
@@ -704,7 +716,7 @@ def _execute_run(repo, cfg, report, engine, modules, runner, dest, stream):
             built=built,
             remote_exit=rc,
             finished_at=now(),
-            exit_code=0 if ok else 2 if built else 1,
+            exit_code=0 if ok else 2 if built and not transport_failed else 1,
             verified=formal and ok,
             official=summarize([r for r in results if r["source"] == "official"]),
         )

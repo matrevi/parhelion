@@ -453,6 +453,43 @@ def test_judgement_delivery_does_not_wake_error_workers(env):
     assert len(_adapter(mgr, worker).turns) == turns
 
 
+@pytest.mark.parametrize("seat", ["calibration", "harness"])
+def test_calibration_replays_only_the_latest_three_old_receipts(env, monkeypatch, seat):
+    from opsb_core.agents.seat_plan import seat_role
+
+    ws, mgr = env
+    store = mgr._store(ws)
+    author = store.create_agent(dict(agent_id="author", driver="deepseek", problem="Demo", status="idle",
+                                     role_label=seat_role(seat), seat=seat, created_at="2026-11-29T12:00:00Z"))
+    wake = mock.Mock()
+    monkeypatch.setattr(mgr, "_enqueue_to_worker", wake)
+    results = ws / "results"
+    results.mkdir()
+    ledger = results / "submit-queue-outcome.jsonl"
+    stamps = [f"2026-11-25T00:{i:02d}:00Z" for i in range(10)] + ["2026-11-29T12:01:00Z"]
+    rows = [dict(title="Demo", sha="b" * 40, submission_id=f"s{i}", status="Pass", score=50, submitted_at=stamp)
+            for i, stamp in enumerate(stamps)]
+    ledger.write_text("".join(json.dumps(row) + "\n" for row in reversed(rows)))
+
+    def delivered():
+        return [json.loads(m["body"])["submission_id"] for m in store.list_messages(agent_id=author["agent_id"])
+                if m["kind"] == "calibration"]
+
+    mgr.deliver_judgements(ws, 5.0)
+    assert delivered() == ["s7", "s8", "s9", "s10"]
+    wake.assert_called_once()
+
+    mgr._feedback_versions.clear()  # replay after restarting the daemon
+    mgr.deliver_judgements(ws, 5.0)
+    assert delivered() == ["s7", "s8", "s9", "s10"]
+    wake.assert_called_once()
+
+    with ledger.open("a") as fh:
+        fh.write(json.dumps({**rows[-1], "submission_id": "grace", "submitted_at": "2026-11-29T11:55:00Z"}) + "\n")
+    mgr.deliver_judgements(ws, 5.0)
+    assert delivered() == ["s7", "s8", "s9", "s10", "grace"]
+
+
 # 8. lean briefs ------------------------------------------------------------------------------
 
 def test_session_and_bench_author_briefs_fit_budget(env):

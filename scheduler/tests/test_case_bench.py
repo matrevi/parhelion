@@ -316,6 +316,8 @@ def emit(event, **fields):
     print("OPSB_CASE " + json.dumps(dict(event=event, **fields)), flush=True)
 emit("environment", host="fake", sdk="1.0")
 emit("built")
+if "FAKE_NO_CASES_EXIT" in os.environ:
+    sys.exit(int(os.environ["FAKE_NO_CASES_EXIT"]))
 emit("device_batch", wait_sec=0.1, hold_sec=0.2, acquisitions=1, broker=True, segments=1)
 code = 0
 for item in cfg["selected"]:
@@ -395,6 +397,26 @@ def test_zero_warmup_is_not_score_eligible(device):
     res = bench.run(ws, "Op", repo, sha, "npu", stream=False)
     assert res["timing_score_eligible"] is False and "warmup" in res["digest"]["hint"]
     assert next(c for c in res["cases"] if c["id"] == "02")["cold_us"] is None
+
+
+@pytest.mark.parametrize(("remote_exit", "exit_code", "error"), [
+    (255, 1, "SSH transport dropped (exit 255)"),
+    (17, 1, "remote execution failed before running cases (exit 17)"),
+    (0, 2, None),
+])
+def test_offloaded_build_with_no_cases_run(device, monkeypatch, capsys, remote_exit, exit_code, error):
+    from scheduler import offload_plan
+
+    ws, repo, sha = device
+    monkeypatch.setattr(offload_plan, "prepare", lambda *_: {"host": "cpu", "payload": {"prebuilt_sample": "fake"}})
+    monkeypatch.setenv("FAKE_NO_CASES_EXIT", str(remote_exit))
+    report = bench.run(ws, "Op", repo, sha, "npu")
+    assert report["built"] and report["compile_host"] == "cpu"
+    assert report["summary"]["counts"] == {"NOT_RUN": 2}
+    assert report["remote_exit"] == remote_exit and report["exit_code"] == exit_code
+    assert bench.result_line(report).get("error") == error
+    if error:
+        assert error in capsys.readouterr().out
 
 
 def test_smoke_and_final_protocols(device):

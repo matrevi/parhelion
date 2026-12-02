@@ -73,8 +73,22 @@ class GateStageTwoTest(unittest.TestCase):
         self.assertTrue(verdict.approved, verdict.gate_reason)
         s2 = verdict.stages[1]
         self.assertEqual(s2.code, "EXPECTED_IMPROVEMENT")
+        self.assertEqual(verdict.status_tag, "READY")
         self.assertAlmostEqual(verdict.priority_score, 4 * 2.84, places=1)
         self.assertNotIn("quota", s2.reason)
+
+    def test_nonpositive_gain_passes_on_expected_improvement_at_explore_priority(self) -> None:
+        ready = self._verdict(_estimate(1.07, 5.68))
+        for delta in (-3.74, 0.0):
+            with self.subTest(delta=delta):
+                estimate = _estimate(delta, 25.0)
+                self.assertGreater(estimate.expected_improvement, ready.estimate.expected_improvement)
+                verdict = self._verdict(estimate)
+                self.assertTrue(verdict.approved, verdict.gate_reason)
+                self.assertEqual(verdict.stages[1].code, "EXPECTED_IMPROVEMENT")
+                self.assertEqual(verdict.status_tag, "EXPLORE")
+                self.assertLess(verdict.priority_score, ready.priority_score)
+                self.assertIn("nonpositive expected gain", verdict.gate_reason)
 
     def test_confident_small_gain_is_approved_at_low_priority(self) -> None:
         # 4.2.1: below the floor but very likely up (P = 0.91): approve, ordered below READY gains.

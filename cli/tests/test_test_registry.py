@@ -3,18 +3,23 @@ from __future__ import annotations
 
 import http.client
 import json
+import os
 import sys
 import tempfile
 import threading
 import types
 import unittest
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from unittest import mock
 
 CLI_DIR = Path(__file__).resolve().parents[1]
 if str(CLI_DIR) not in sys.path:
     sys.path.insert(0, str(CLI_DIR))
 
 from opsb_core.agents.manager import SUSPENDED_ERROR, AgentMeshManager  # noqa: E402
+from opsb_core.daemon import server  # noqa: E402
 from opsb_core.daemon.server import _ThreadingHTTPServer, _make_handler  # noqa: E402
 from opsb_core.services import test_runs  # noqa: E402
 
@@ -55,6 +60,56 @@ class RegistryTest(unittest.TestCase):
         self.assertTrue(done["has_digest"] and not running["has_digest"])
         self.assertNotIn("digest", done)  # digests are fetched on demand
         self.assertEqual(len(test_runs.registry_view(self.ws, limit=1)), 1)
+
+    def test_many_records_read_only_the_recent_window_and_keep_known_active_runs(self) -> None:
+        start = datetime(2026, 11, 26, tzinfo=timezone.utc)
+        ids = [f"{i:032x}" for i in range(200)]
+        # The newest 64 files tie by mtime and their created_at order is reversed.
+        order = range(136, 200)[::-1]
+        for i in [*range(136), *order]:
+            status = {199: "running", 198: "queued"}.get(i, "finished")
+            _record(self.ws, ids[i], status=status, created_at=(start + timedelta(minutes=i)).isoformat())
+            mtime = 10**18 + min(i, 136) * 10**9
+            os.utime(test_runs._record_path(self.ws, ids[i]), ns=(mtime, mtime))
+        expected = ids[-12:][::-1]
+        with mock.patch.object(test_runs, "_read_record", wraps=test_runs._read_record) as read:
+            self.assertEqual([r["request_id"] for r in test_runs.registry_view(self.ws)], expected)
+            self.assertEqual(read.call_count, 64)
+            self.assertEqual([r["request_id"] for r in test_runs.registry_view(self.ws)], expected)
+            self.assertEqual(read.call_count, 64)
+
+            for request_id in ids[-2:]:
+                os.utime(test_runs._record_path(self.ws, request_id), ns=(1, 1))
+            rows = test_runs.registry_view(self.ws)
+            self.assertEqual([r["request_id"] for r in rows], expected)
+            self.assertEqual([r["status"] for r in rows[:2]], ["running", "queued"])
+            self.assertEqual(read.call_count, 68)  # two changed files and two entering the window
+
+    def test_registry_cache_refreshes_on_atomic_same_mtime_and_size_replacement(self) -> None:
+        request_id = "a" * 32
+        record = _record(self.ws, request_id, status="queued")
+        path = test_runs._record_path(self.ws, request_id)
+        original = path.stat()
+        self.assertEqual(test_runs.registry_view(self.ws)[0]["status"], "queued")
+        test_runs._write(self.ws, {**record, "status": "failed"})
+        os.utime(path, ns=(original.st_atime_ns, original.st_mtime_ns))
+        self.assertEqual(path.stat().st_size, original.st_size)
+        self.assertEqual(test_runs.registry_view(self.ws)[0]["status"], "failed")
+
+    def test_hot_registry_shares_rows_per_workspace_until_ttl_expires(self) -> None:
+        clock = mock.Mock(return_value=10.0)
+        rows = [{"request_id": "test"}]
+        with mock.patch.object(server, "time", types.SimpleNamespace(monotonic=clock)), \
+                mock.patch.object(server, "_TEST_REGISTRY_CACHE", {}), \
+                mock.patch.object(test_runs, "registry_view", return_value=rows) as view, \
+                ThreadPoolExecutor(2) as pool:
+            self.assertEqual(list(pool.map(server._test_registry, [self.ws, self.ws])), [rows, rows])
+            view.assert_called_once_with(self.ws)
+            server._test_registry(self.ws / "other")
+            self.assertEqual(view.call_count, 2)
+            clock.return_value += 1.0
+            self.assertEqual(server._test_registry(self.ws), rows)
+            self.assertEqual(view.call_count, 3)
 
 
 class SuspensionRowsTest(unittest.TestCase):

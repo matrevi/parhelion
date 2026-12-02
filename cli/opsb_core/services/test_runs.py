@@ -8,14 +8,18 @@ from __future__ import annotations
 import contextlib
 import datetime
 import fcntl
+import heapq
 import json
 import os
 import re
 import signal
+import stat
 import subprocess
 import threading
 import time
 import uuid
+from functools import lru_cache
+from operator import itemgetter
 from pathlib import Path
 from typing import Any, Callable, Iterator
 
@@ -107,7 +111,14 @@ def _flock(path: Path) -> Iterator[None]:
 
 def _read(ws: Path | str, request_id: str) -> dict[str, Any] | None:
     try:
-        data = json.loads(_record_path(ws, request_id).read_text(encoding="utf-8"))
+        return _read_record(_record_path(ws, request_id))
+    except ValueError:
+        return None
+
+
+def _read_record(path: Path) -> dict[str, Any] | None:
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return None
     return data if isinstance(data, dict) else None
@@ -521,6 +532,51 @@ def refresh(ws: Path | str, request_id: str) -> dict[str, Any]:
 # ---------------------------------------------------------------- views
 
 REGISTRY_ROWS = 12
+_REGISTRY_FILENAME = re.compile(r"[0-9a-f]{32}\.json")
+_REGISTRY_LOCK = threading.Lock()
+_REGISTRY_ACTIVE: dict[Path, set[str]] = {}
+
+
+@lru_cache(maxsize=512)
+def _cached_registry_record(path: Path, fingerprint: tuple[int, int, int, int]) -> dict[str, Any] | None:
+    return _read_record(path)
+
+
+def _registry_records(root: Path, limit: int) -> list[dict[str, Any]]:
+    with _REGISTRY_LOCK:
+        active = _REGISTRY_ACTIVE.get(root, set())
+        files = []
+        try:
+            with os.scandir(root) as entries:
+                for entry in entries:
+                    if not _REGISTRY_FILENAME.fullmatch(entry.name):
+                        continue
+                    try:
+                        info = entry.stat()
+                    except OSError:
+                        continue
+                    if stat.S_ISREG(info.st_mode):
+                        files.append((entry.name, info.st_mtime_ns, info.st_size, info.st_ctime_ns, info.st_ino))
+        except (FileNotFoundError, NotADirectoryError):
+            _REGISTRY_ACTIVE.pop(root, None)
+            return []
+
+        window = len(files) if limit < 0 else max(limit * 4, 64)
+        newest = {file[0] for file in heapq.nlargest(window, files, key=itemgetter(1))}
+        records, still_active = [], set()
+        # Read in directory order to preserve the original tie order for identical created_at values.
+        for name, mtime, size, ctime, inode in files:
+            if name in newest or name in active:
+                record = _cached_registry_record(root / name, (mtime, size, ctime, inode))
+                if record is not None:
+                    records.append(record)
+                    if record.get("status") in ACTIVE:
+                        still_active.add(name)
+        if still_active:
+            _REGISTRY_ACTIVE[root] = still_active
+        else:
+            _REGISTRY_ACTIVE.pop(root, None)
+        return records
 
 
 def registry_view(ws: Path | str, limit: int = REGISTRY_ROWS) -> list[dict[str, Any]]:
@@ -530,7 +586,8 @@ def registry_view(ws: Path | str, limit: int = REGISTRY_ROWS) -> list[dict[str, 
     come from the run's device batch and its timestamps, so each problem keeps its own account.
     """
     rows = []
-    for rec in sorted(_all_records(ws), key=lambda r: str(r.get("created_at") or ""), reverse=True)[:limit]:
+    records = _registry_records(registry_dir(ws), limit)
+    for rec in sorted(records, key=lambda r: str(r.get("created_at") or ""), reverse=True)[:limit]:
         progress = rec.get("progress") or {}
         if rec.get("status") == "running":
             try:
