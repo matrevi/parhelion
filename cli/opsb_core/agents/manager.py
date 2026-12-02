@@ -65,9 +65,14 @@ STAGNATION_STREAK_THRESHOLD = 6
 STRATEGIC_KINDS = frozenset({"breakthrough", "stagnation", "escape_zero", "directive", "question", "error"})
 BENCH_CALIBRATOR_ROLES = blackboard.REVIEWER_ROLES
 AUX_ROLES = BENCH_CALIBRATOR_ROLES | {"scout", "knowledge"}
-REVIEWER_BRIEF = ("Read the problem blackboard for SUBMIT_REQ and RECEIPT cards. Inspect sibling seats and "
-                  "compare the committed SHA's formal test evidence. Use reviewer_gate to approve "
-                  "or request revisions, and suite_update to publish validated suite changes.")
+REVIEWER_BRIEF = (
+    "Review SUBMIT_REQ, RECEIPT, and ESCAPE events for this problem. Use reviewer_gate to approve "
+    "or request revisions, and suite_update to publish validated suite changes (auto-posts BENCH_UPDATE). "
+    "Quiet-run rule: if there is no pending SUBMIT_REQ, no suite_update performed, and no new actionable "
+    "finding that changes what architects should do, finish silently without calling board_post. Never "
+    "post 'No suite edit / No SUBMIT_REQ' filler or raw SSH/infra errors to the blackboard; keep any "
+    "posted card concise (<=4 lines, 7-char SHAs, actionable takeaway only)."
+)
 MAX_BACKFILL_CALIBRATION = 3
 MAX_STOPPED_SEATS_PER_PROBLEM = 2
 AUTH_BILLING_FAULT = re.compile(
@@ -679,12 +684,35 @@ class AgentMeshManager:
             events.append(f"[{row['event_type']}{ref}] {str(body)[:2500]}")
         messages = store.list_messages(agent_id=agent_id, direction="orch_to_worker", limit=1)
         instructions = messages[0]["body"] if messages and messages[0]["kind"] == "task" else ""
-        # Rebuild the memory prefix for each wake. The event batch always comes last.
-        prompt = "\n\n".join((redlines.read_redlines(ws), war_room.read_war_room(ws, problem),
-                              f"{problem} · {rec['role_label']}\n{REVIEWER_BRIEF}\n"
-                              "Read linked calibration evidence in your inbox and handle this event batch.",
-                              instructions,
-                              "\n\n".join(events)))
+        prior_cards = [
+            m for m in store.list_board_messages(scope=problem, include_global=False, limit=30, tail=True)
+            if m.get("author_id") == agent_id
+        ][-3:]
+        reported_block = ""
+        if prior_cards:
+            lines = [
+                f"- #{c['seq']} [{c['tag']}] {' '.join(str(c.get('body') or '').split())[:180]}"
+                for c in prior_cards
+            ]
+            reported_block = (
+                "[RECENTLY REPORTED BY YOU — DO NOT REPEAT]\n"
+                + "\n".join(lines)
+                + "\nDo not repeat findings already listed above; if this batch adds no new decision "
+                "or suite change, end the run silently."
+            )
+        # Rebuild the memory prefix for each wake. Dynamic context (reported + event batch) always comes last.
+        parts = [
+            redlines.read_redlines(ws),
+            war_room.read_war_room(ws, problem),
+            f"{problem} · {rec['role_label']}\n{REVIEWER_BRIEF}\n"
+            "Read linked calibration evidence in your inbox and handle this event batch.",
+        ]
+        if instructions:
+            parts.append(instructions)
+        if reported_block:
+            parts.append(reported_block)
+        parts.append("\n\n".join(events))
+        prompt = "\n\n".join(parts)
 
         def set_status(status):
             if not _update_live_agent(store, agent_id, status=status, turn_count=turn_count, error=""):
@@ -724,12 +752,17 @@ class AgentMeshManager:
         key = f"dreamer:inbox:{batch[0]['id']}:{batch[-1]['id']}"
         drift = next((row for row in reversed(batch) if row["event_type"] == "DRIFT_ALERT"), None)
         trigger = {**drift["payload"], "drift_alert": True} if drift else batch[-1]["payload"]
+        prev = dreamer.last_dream_meta(ws, problem) or {}
+        prev_winners = set(prev.get("pareto_winners") or [])
         result = self.run_dream(ws, problem, reason=reasons[0], cancel_event=cancel,
                                 trigger_meta={**trigger, "events": reasons, "dedup_key": key})
-        if result["changed"] or result["split_opportunity"] or result["refuted_count"] > 0:
+        pareto_changed = bool(result["pareto_winners"]) and set(result["pareto_winners"]) != prev_winners
+        # Quiet-run rule: only post an INSIGHT when reconciliation actually changed state with actionable signal.
+        if result["changed"] and (result["refuted_count"] > 0 or result["kb_drafts_created"] > 0 or pareto_changed):
             summary = result["summary"]
-            if result["split_opportunity"]:
-                summary += " Compare the distinct per-case winners in WAR_ROOM.md for a split."
+            if pareto_changed and result["split_opportunity"]:
+                leaders = ", ".join(sha[:7] for sha in result["pareto_winners"][:3])
+                summary += f" New Pareto split leaders ({leaders}) in WAR_ROOM.md."
             self.board_post(ws, scope=problem, author_id="dreamer", author_role="dreamer", tag="INSIGHT",
                             body=summary, mentions=[f"@{problem}:architects"], event_key=key)
 
@@ -2042,7 +2075,11 @@ class AgentMeshManager:
             store.ack_messages(agent_id, max(int(m["seq"]) for m in msgs), reader="orch")
             self._notify()
         agent = store.get_agent(agent_id) if agent_id else None
-        diff_stat = _git_diff_stat(Path(agent["worktree"])) if (agent and agent.get("worktree")) else ""
+        diff_stat = (
+            _git_diff_stat(Path(agent["worktree"]))
+            if (agent and agent.get("worktree") and agent.get("worktree_mode") != "readonly")
+            else ""
+        )
         return {
             "ok": True,
             "agent": agent,

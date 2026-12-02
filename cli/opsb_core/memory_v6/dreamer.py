@@ -295,7 +295,15 @@ def run_dream(workspace: Path | str, problem: str, *, reason: str = "manual",
         hot = war_room.refresh_war_room(ws, title, verified_facts=verified, refuted=dead_ends)
         drafts = _draft(ws, title, wins, refutations)
         pareto = hot["pareto"]
-        summary = f"{title}: {count} refuted SHA(s), {len(pareto['unique_winners'])} Pareto winner(s), {drafts} KB draft(s)."
+        parts: list[str] = []
+        if count > 0:
+            parts.append(f"{count} refuted SHA(s)")
+        if pareto["unique_winners"]:
+            short_winners = ", ".join(sha[:7] for sha in pareto["unique_winners"][:3])
+            parts.append(f"{len(pareto['unique_winners'])} Pareto winner(s) ({short_winners})")
+        if drafts > 0:
+            parts.append(f"{drafts} KB draft(s)")
+        summary = f"{title}: " + (", ".join(parts) if parts else "WAR_ROOM reconciled (no new changes)") + "."
         result = {"ok": True, "problem": title, "reason": reason, "refuted_count": count,
                   "pareto_winners": pareto["unique_winners"], "split_opportunity": pareto["split_opportunity"],
                   "war_room_lines": hot["line_count"], "kb_drafts_created": drafts,

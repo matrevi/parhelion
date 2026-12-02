@@ -203,3 +203,75 @@ def test_cannlab_multi_key_symlinks_and_ssh_keygen_sync(tmp_path, monkeypatch):
 
 def test_codex_seat_version_is_pinned_to_0_173():
     assert seat_environment.VERSION == "0.173.0-alpha.4.1"
+
+
+def test_dream_inbox_stays_quiet_when_unchanged_even_with_split_opportunity(tmp_path, monkeypatch):
+    monkeypatch.setenv("PARHELION_HOME", str(tmp_path / "home"))
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    a, b = "a" * 40, "b" * 40
+    journal = ws / "results" / "submit-queue-outcome.jsonl"
+    journal.parent.mkdir(parents=True)
+    rows = [
+        {"title": "Op", "sha": a, "submission_id": "s1", "status": "Pass", "score": 50,
+         "time_by_case": {"j1": 10.0, "j2": 30.0}, "tbest_by_case": {"j1": 5.0, "j2": 5.0}},
+        {"title": "Op", "sha": b, "submission_id": "s2", "status": "Pass", "score": 50,
+         "time_by_case": {"j1": 30.0, "j2": 10.0}, "tbest_by_case": {"j1": 5.0, "j2": 5.0}},
+    ]
+    journal.write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8")
+    # Seed initial dream so WAR_ROOM and pareto_winners are already recorded
+    seed = dreamer.run_dream(ws, "Op", reason="seed")
+    assert seed["split_opportunity"] is True
+    manager = mgr_mod.AgentMeshManager()
+    import threading
+    manager._dream_inbox(ws, "Op", [{"id": 1, "event_type": "NO_GAIN", "payload": {}}], threading.Event())
+    assert manager._store(ws).list_board_messages(scope="Op", tags=["INSIGHT"], include_global=False) == []
+
+
+def test_reviewer_wake_includes_recently_reported_block_and_readonly_hides_diff_stat(tmp_path, monkeypatch):
+    monkeypatch.setenv("PARHELION_HOME", str(tmp_path / "home"))
+    ws = tmp_path / "ws"
+    (ws / "Op").mkdir(parents=True)
+    (ws / "opsb.workspace.json").write_text(json.dumps({"problems": [{"title": "Op", "path": "Op"}]}), encoding="utf-8")
+    cfg_path = tmp_path / "home" / "config.json"
+    cfg_path.parent.mkdir(parents=True, exist_ok=True)
+    cfg_path.write_text(json.dumps({
+        "agents": {
+            "available_drivers": ["codex"],
+            "role_models": {"bench_reviewer": {"driver": "codex", "model": "gpt-6.2-astra"}},
+        },
+        "always_on": {"reviewer_sleep_wake": True},
+    }), encoding="utf-8")
+
+    captured = {}
+
+    class DummyAdapter:
+        def __init__(self, *args, **kwargs):
+            self.model = kwargs.get("model") or ""
+            self.on_spawn = None
+
+        def send_turn(self, prompt):
+            captured["prompt"] = prompt
+            return ""
+
+        def stop(self):
+            pass
+
+    manager = mgr_mod.AgentMeshManager(adapter_factory=DummyAdapter)
+    res = manager.spawn_agent(
+        ws, driver="codex", model="gpt-6.2-astra", role_label="bench_reviewer",
+        problem="Op", worktree_mode="readonly", task="Review.",
+    )
+    aid = res["agent"]["agent_id"]
+    store = manager._store(ws)
+    manager.board_post(ws, dispatch_inboxes=False, scope="Op", author_id=aid, author_role="bench_reviewer",
+                       tag="BENCH_UPDATE", body="Suite v4 updated with case 09 weight 2.0.")
+    rec = store.get_agent(aid)
+    wake = mgr_mod._InboxWake(aid)
+    manager._review_inbox(store, rec, wake, [{"id": 9, "event_type": "JUDGE_RECEIPT", "payload": {"body": "Receipt s9"}}])
+    assert "[RECENTLY REPORTED BY YOU — DO NOT REPEAT]" in captured["prompt"]
+    assert "Suite v4 updated" in captured["prompt"]
+    assert "Quiet-run rule" in captured["prompt"]
+    # Readonly seats must not display host repo uncommitted diff_stat
+    msg_view = manager.read_messages(ws, agent_id=aid, ack=False)
+    assert msg_view["diff_stat"] == ""
