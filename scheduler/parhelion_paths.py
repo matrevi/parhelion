@@ -33,7 +33,7 @@ import uuid
 from typing import Any
 
 
-def _dev(key: str, default: str = "") -> str:
+def device_setting(key: str, default: str = "") -> str:
     """Deployment setting from `~/.parhelion/config.json` ("device").
 
     `scheduler` may be imported without the CLI package on `sys.path`, so the
@@ -44,6 +44,22 @@ def _dev(key: str, default: str = "") -> str:
         return device_text(key) or default
     except Exception:
         return default
+
+
+def detect_default_workspace() -> pathlib.Path:
+    """Locate a scheduler workspace from the environment, current directory or legacy checkout."""
+    env_ws = os.environ.get("OPSB_WORKSPACE")
+    if env_ws:
+        return pathlib.Path(env_ws).expanduser().resolve()
+    cwd = pathlib.Path.cwd().resolve()
+    legacy_manifest = pathlib.Path(device_setting("work_prefix")) / "problems.json"
+    for anc in [cwd, *cwd.parents]:
+        if (anc / "opsb.workspace.json").is_file() or (anc / legacy_manifest).is_file():
+            return anc
+    candidate = pathlib.Path(__file__).resolve().parents[2]
+    if (candidate / legacy_manifest).is_file():
+        return candidate
+    return cwd
 
 
 def sanitize_json_value(obj: Any) -> Any:
@@ -318,7 +334,7 @@ def load_problem_manifest(workspace: pathlib.Path | str) -> list[dict[str, Any]]
         if out:
             return out
 
-    prefix = _dev("work_prefix")
+    prefix = device_setting("work_prefix")
     legacy, legacy_ok = read_json_safe(ws / prefix / "problems.json")
     if legacy_ok and isinstance(legacy, list):
         out = []

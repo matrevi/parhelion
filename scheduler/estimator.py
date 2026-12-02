@@ -36,19 +36,6 @@ import subprocess
 from typing import Any
 
 
-def _dev(key: str, default: str = "") -> str:
-    """Deployment setting from `~/.parhelion/config.json` ("device").
-
-    `scheduler` may be imported without the CLI package on `sys.path`, so the
-    accessor is imported lazily and a missing CLI falls back to the neutral default.
-    """
-    try:
-        from cli.opsb_core.device_env import device_text
-        return device_text(key) or default
-    except Exception:
-        return default
-
-
 # Measured platform constants (from results/scoring-rules.md & 8-day snapshot telemetry)
 SIGMA_HIDDEN_JITTER: float = 2.70           # pts per re-run on identical source
 RESIDUAL_PRE_ACTIVE_DRIFT_HR: float = 0.015  # pts/hr residual tbest tightening over (t_active - t_cand)
@@ -235,7 +222,7 @@ def resolve_sha(workspace: pathlib.Path, title: str, sha_prefix: str | None) -> 
         return cand
 
     repo = workspace / next((r["path"] for r in load_problem_manifest(workspace) if r["title"]==title),
-                            f"{_dev('work_prefix')}/{title}")
+                            f"{device_setting('work_prefix')}/{title}")
     if not sha_prefix:
         if (repo / ".git").exists():
             res = subprocess.run(
@@ -294,7 +281,7 @@ _RUNTIME_SOC_RE = re.compile(r"^RUNTIME_SOC=(\S+)")
 
 
 from . import paired_timing, pairing, plausibility, predict_interval, ranking, receipt_predict, receipts, timing
-from .parhelion_paths import atomic_write_json, get_parhelion_home, load_problem_manifest, read_json_safe
+from .parhelion_paths import atomic_write_json, device_setting, get_parhelion_home, load_problem_manifest, read_json_safe
 
 _FP_CACHE: dict[str, str | None] = {}
 _FP_CACHE_LOADED: bool = False
@@ -792,7 +779,7 @@ class ScoreEstimator:
                 pass
         if not out:
             for title, diff in PROBLEM_DIFFICULTY.items():
-                out[title] = {"title": title, "difficulty": diff, "path": f"{_dev('work_prefix')}/{title}"}
+                out[title] = {"title": title, "difficulty": diff, "path": f"{device_setting('work_prefix')}/{title}"}
         # The snapshot wins over both fallbacks; a workspace with no manifest still carries one.
         for title, mode in snapshot_modes.items():
             out.setdefault(title, {"title": title, "difficulty": PROBLEM_DIFFICULTY.get(title, 2)})
@@ -1571,7 +1558,7 @@ class ScoreEstimator:
             return default_base_sha, base_perf
 
         same_soc_runs.sort(key=lambda x: (x[0], str(x[1])))
-        repo = self.workspace / _dev("work_prefix") / title
+        repo = self.workspace / device_setting("work_prefix") / title
         target_fp = _code_fingerprint(repo, default_base_sha)
         if target_fp:
             for _fts, sha_d, p_info in reversed(same_soc_runs):
@@ -1660,7 +1647,7 @@ class ScoreEstimator:
             # they name no case, so there is no A/B pairing.  Do not silently substitute the
             # host-enqueue (`exec=`) or `aclrtRecordEvent` (`dev_us`) floors for them.
             pair_kind = "prof_summary_aggregate"
-        elif same_soc and cand_perf.get("runtime_soc") == _dev("soc") and cand_perf.get("same_soc_exec_cases") and base_perf.get("same_soc_exec_cases"):
+        elif same_soc and cand_perf.get("runtime_soc") == device_setting("soc") and cand_perf.get("same_soc_exec_cases") and base_perf.get("same_soc_exec_cases"):
             # Same-SoC exec= pairing on the configured SoC (> 11.5 us above 11.1 us enqueue floor)
             floor_thresh = 11.5
             exec_floor_us = 11.1
@@ -1672,7 +1659,7 @@ class ScoreEstimator:
                     pair_cand_cases[k_c] = max(exec_floor_us, tc)
             pair_kind = f"same_soc_exec({cand_perf['runtime_soc']})"
         elif same_soc and cand_perf.get("dev_event_cases") and base_perf.get("dev_event_cases"):
-            floor_thresh = 13.0 if cand_perf.get("runtime_soc") == _dev("soc") else 7.8
+            floor_thresh = 13.0 if cand_perf.get("runtime_soc") == device_setting("soc") else 7.8
             for k_c in set(cand_perf["dev_event_cases"]).intersection(base_perf["dev_event_cases"]):
                 tb = base_perf["dev_event_cases"][k_c]
                 tc = cand_perf["dev_event_cases"][k_c]
@@ -1736,9 +1723,9 @@ class ScoreEstimator:
             and (
                 canonical_sha == ledger.active_board_sha
                 or (
-                    _code_fingerprint(self.workspace / _dev("work_prefix") / title, canonical_sha) is not None
-                    and _code_fingerprint(self.workspace / _dev("work_prefix") / title, canonical_sha)
-                    == _code_fingerprint(self.workspace / _dev("work_prefix") / title, ledger.active_board_sha)
+                    _code_fingerprint(self.workspace / device_setting("work_prefix") / title, canonical_sha) is not None
+                    and _code_fingerprint(self.workspace / device_setting("work_prefix") / title, canonical_sha)
+                    == _code_fingerprint(self.workspace / device_setting("work_prefix") / title, ledger.active_board_sha)
                 )
             )
         ):
@@ -1957,7 +1944,7 @@ class ScoreEstimator:
         ranking_info: dict[str, Any] = {"jitter": jitter_info}
         if ranking_v2 and canonical_sha:
             repo = self.workspace / str(self.problems_meta.get(title, {}).get("path")
-                                        or f"{_dev('work_prefix')}/{title}")
+                                        or f"{device_setting('work_prefix')}/{title}")
             tiered = ranking.adjust(
                 self.workspace, title, repo, canonical_sha, base_sha or raw_base_sha, anchor_score,
                 effective_speedup, estimated_score - anchor_score, as_of=as_of)

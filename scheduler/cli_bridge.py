@@ -36,6 +36,7 @@ from . import candidate_archive, case_map, close_sweep, judge_align_cmd, judge_c
 from .npu_scheduler import NpuTaskScheduler
 from .parhelion_paths import (
     atomic_write_json,
+    detect_default_workspace,
     ensure_workspace_data_dirs,
     get_parhelion_home,
     read_json_safe,
@@ -47,35 +48,7 @@ from .parhelion_paths import (
 )
 
 
-def _dev(key: str, default: str = "") -> str:
-    """Deployment setting from `~/.parhelion/config.json` ("device").
-
-    `scheduler` may be imported without the CLI package on `sys.path`, so the
-    accessor is imported lazily and a missing CLI falls back to the neutral default.
-    """
-    try:
-        from cli.opsb_core.device_env import device_text
-        return device_text(key) or default
-    except Exception:
-        return default
-
-
-def _detect_default_workspace() -> pathlib.Path:
-    env_ws = os.environ.get("OPSB_WORKSPACE")
-    if env_ws:
-        return pathlib.Path(env_ws).expanduser().resolve()
-    cwd = pathlib.Path.cwd().resolve()
-    legacy_manifest = pathlib.Path(_dev("work_prefix")) / "problems.json"
-    for anc in [cwd, *cwd.parents]:
-        if (anc / "opsb.workspace.json").is_file() or (anc / legacy_manifest).is_file():
-            return anc
-    candidate = pathlib.Path(__file__).resolve().parents[2]
-    if (candidate / legacy_manifest).is_file():
-        return candidate
-    return cwd
-
-
-DEFAULT_WORKSPACE = _detect_default_workspace()
+DEFAULT_WORKSPACE = detect_default_workspace()
 PACKAGE_DIR = pathlib.Path(__file__).resolve().parent
 DEFAULT_STATE_DIR = workspace_state_dir(DEFAULT_WORKSPACE)
 

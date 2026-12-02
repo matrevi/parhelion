@@ -72,20 +72,7 @@ import time
 from typing import Any, Callable
 
 from .estimator import _parse_iso, parse_validation_perf
-from .parhelion_paths import atomic_write_json, read_json_safe, sanitize_json_value
-
-
-def _dev(key: str, default: str = "") -> str:
-    """Deployment setting from `~/.parhelion/config.json` ("device").
-
-    `scheduler` may be imported without the CLI package on `sys.path`, so the
-    accessor is imported lazily and a missing CLI falls back to the neutral default.
-    """
-    try:
-        from cli.opsb_core.device_env import device_text
-        return device_text(key) or default
-    except Exception:
-        return default
+from .parhelion_paths import atomic_write_json, device_setting, read_json_safe, sanitize_json_value
 
 
 # --------------------------------------------------------------------------------------
@@ -1000,13 +987,13 @@ def _render_remote_backfill() -> str:
     """
     return (
         REMOTE_BACKFILL
-        .replace("@@WORK_ROOT@@", _dev("work_root"))
-        .replace("@@WORK_PREFIX@@", _dev("work_prefix"))
-        .replace("@@TOOLCHAIN_DIR@@", _dev("toolchain_dir"))
-        .replace("@@LIB_RUNTIME@@", _dev("lib_runtime"))
-        .replace("@@BUILD_TARGET_LEGACY@@", _dev("build_target_legacy"))
-        .replace("@@BUILD_TARGET@@", _dev("build_target"))
-        .replace("@@VISIBLE_ENV@@", _dev("visible_devices_env"))
+        .replace("@@WORK_ROOT@@", device_setting("work_root"))
+        .replace("@@WORK_PREFIX@@", device_setting("work_prefix"))
+        .replace("@@TOOLCHAIN_DIR@@", device_setting("toolchain_dir"))
+        .replace("@@LIB_RUNTIME@@", device_setting("lib_runtime"))
+        .replace("@@BUILD_TARGET_LEGACY@@", device_setting("build_target_legacy"))
+        .replace("@@BUILD_TARGET@@", device_setting("build_target"))
+        .replace("@@VISIBLE_ENV@@", device_setting("visible_devices_env"))
     )
 
 
@@ -1190,7 +1177,7 @@ class BackfillScheduler:
         if title in self._harness_cache:
             return self._harness_cache[title]
         text = ""
-        vdir = self.workspace / _dev("work_prefix") / title / "validation"
+        vdir = self.workspace / device_setting("work_prefix") / title / "validation"
         if vdir.is_dir():
             chunks: list[str] = []
             for path in sorted(vdir.glob("*.py")):
@@ -1610,11 +1597,11 @@ class BackfillScheduler:
                 # host-enqueue / `dev_us` floors for hardware evidence (§6.5.1).
                 modality = "profiler"
             elif parsed.get("same_soc_exec_cases"):
-                ovh = 7.2 if soc == _dev("soc") else 3.2
+                ovh = 7.2 if soc == device_setting("soc") else 3.2
                 pool = {k: max(3.6, v - ovh) for k, v in parsed["same_soc_exec_cases"].items()}
                 modality = "exec_normalized"
             elif parsed.get("dev_event_cases"):
-                ovh = 5.2 if soc == _dev("soc") else 1.8
+                ovh = 5.2 if soc == device_setting("soc") else 1.8
                 pool = {k: max(3.6, v - ovh) for k, v in parsed["dev_event_cases"].items()}
                 modality = "dev_normalized"
             measured = {b: pool[b] for b in job["buckets"] if b in pool and pool[b] > 0}
@@ -1860,7 +1847,7 @@ class BackfillScheduler:
     # -- remote transport --------------------------------------------------------
     def _build_runner_cfg(self, job: dict[str, Any], adm: dict[str, Any]) -> dict[str, Any]:
         cfg = self.config()
-        repo_dir = self.workspace / _dev("work_prefix") / str(job["title"])
+        repo_dir = self.workspace / device_setting("work_prefix") / str(job["title"])
         plan = build_measurement_plan(
             repo_dir,
             [str(b) for b in job["buckets"]],

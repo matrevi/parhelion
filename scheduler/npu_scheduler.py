@@ -35,19 +35,7 @@ from typing import Any
 
 from .estimator import PROBLEM_DIFFICULTY, ScoreEstimator, resolve_sha
 from .gate import GateConfig, SubmissionGate
-
-
-def _dev(key: str, default: str = "") -> str:
-    """Deployment setting from `~/.parhelion/config.json` ("device").
-
-    `scheduler` may be imported without the CLI package on `sys.path`, so the
-    accessor is imported lazily and a missing CLI falls back to the neutral default.
-    """
-    try:
-        from cli.opsb_core.device_env import device_text
-        return device_text(key) or default
-    except Exception:
-        return default
+from .parhelion_paths import device_setting
 
 
 NPU_TASK_TAGS: tuple[str, ...] = (
@@ -557,10 +545,10 @@ def _render_remote_probe() -> str:
     """
     return (
         _REMOTE_READONLY_PROBE
-        .replace("@@DRIVER_ROOT@@", _dev("driver_root"))
-        .replace("@@TOOLCHAIN_DIR@@", _dev("toolchain_dir"))
-        .replace("@@WORK_ROOT@@", _dev("work_root"))
-        .replace("@@WORK_PREFIX@@", _dev("work_prefix"))
+        .replace("@@DRIVER_ROOT@@", device_setting("driver_root"))
+        .replace("@@TOOLCHAIN_DIR@@", device_setting("toolchain_dir"))
+        .replace("@@WORK_ROOT@@", device_setting("work_root"))
+        .replace("@@WORK_PREFIX@@", device_setting("work_prefix"))
     )
 
 
@@ -1040,7 +1028,7 @@ class NpuTaskScheduler:
             raise ValueError(f"Unknown problem title: {title}")
 
         pmeta = self.estimator.problems_meta[title]
-        repo = self.workspace / pmeta.get("path", f"{_dev('work_prefix')}/{title}")
+        repo = self.workspace / pmeta.get("path", f"{device_setting('work_prefix')}/{title}")
         from . import case_bench
         reference_suite = case_bench.has_reference(repo,sha or 'HEAD')
         if reference_suite and pmu:
@@ -1142,7 +1130,7 @@ class NpuTaskScheduler:
             {
                 "phase": "A_CPU_BUILD_AND_PREFILTER",
                 "holds_npu_die_lock": False,
-                "repo_lock": _dev("work_root") + "/" + _dev("work_prefix") + f"-repo-{title}.lock",
+                "repo_lock": device_setting("work_root") + "/" + device_setting("work_prefix") + f"-repo-{title}.lock",
                 "heartbeat": f"~/.opsb/cpu_builds/{title}.json",
                 "steps": (
                     ["git fetch & detached checkout", "python3 validation/walk_model.py"]
@@ -1162,8 +1150,8 @@ class NpuTaskScheduler:
                         "phase": "B_NPU_ARENA_DIE_EXEC",
                         "holds_npu_die_lock": True,
                         "lock_files": [
-                            _dev("work_root") + "/" + _dev("work_prefix") + "-device0.lock",
-                            _dev("work_root") + "/" + _dev("work_prefix") + "-device1.lock",
+                            device_setting("work_root") + "/" + device_setting("work_prefix") + "-device0.lock",
+                            device_setting("work_root") + "/" + device_setting("work_prefix") + "-device1.lock",
                         ],
                         "ticket_dir": "/tmp/opsb-npu-tickets",
                         "heartbeat": "~/.opsb/die_session.json",
