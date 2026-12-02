@@ -95,7 +95,10 @@ def contest(tmp_path, monkeypatch):
     _git(repo, "config", "user.email", "test@example.invalid")
     _git(repo, "config", "user.name", "Fixture")
     (repo / "CMakeLists.txt").write_text("cmake_minimum_required(VERSION 3.16)\n")
-    _git(repo, "add", "CMakeLists.txt")
+    (repo / "main.asc").write_text(
+        "int main() { aclrtGetDeviceInfo(0, ACL_DEV_ATTR_AICORE_CORE_NUM, nullptr); return 0; }\n"
+    )
+    _git(repo, "add", "CMakeLists.txt", "main.asc")
     sha = _commit(repo, "void run_kernel() { single<<<1, nullptr>>>(); }\n")
     mesh = AgentMeshManager()
     monkeypatch.setattr(handlers_agents, "_LOCAL_MANAGER", mesh)

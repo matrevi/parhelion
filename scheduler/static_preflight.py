@@ -1,7 +1,10 @@
 """Source-only checks for contest rules applied to committed C/C++ trees."""
 from __future__ import annotations
 
+from pathlib import PurePosixPath
 import re
+
+PROTECTED_FILES: frozenset[str] = frozenset({"main.asc", "judge.asc", "data_utils.h"})
 
 _MASK = re.compile(r'''//[^\n]*|/\*.*?\*/|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*' ''', re.S | re.X)
 _TOKEN = re.compile(r"<<<|>>>|\w+|[^\s]")
@@ -217,6 +220,8 @@ def builtin_checks(files_map):
 
     mixes = []
     for path, source in files_map.items():
+        if PurePosixPath(str(path).replace("\\", "/")).name in PROTECTED_FILES:
+            continue
         code = mask_source(source)
         static = list(_static_device_pointers(code))
         if static:

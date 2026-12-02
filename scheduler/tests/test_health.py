@@ -463,3 +463,77 @@ def test_preflight_rules_check_committed_tree_strip_comments_and_respect_max_mat
 
     from opsb_core.services import gate_view
     assert gate_view.safety_badge("KERNEL_PREFLIGHT_BLOCK") == "HOLD: PREFLIGHT"
+
+
+def test_preflight_excludes_readonly_harness_files_but_scans_editable_sources(tmp_path, monkeypatch):
+    import subprocess
+    from scheduler import health, static_preflight
+
+    ph = tmp_path / "ph"
+    ph.mkdir()
+    monkeypatch.setenv("PARHELION_HOME", str(ph))
+    (ph / "config.json").write_text(json.dumps({
+        "device": {
+            "kernel_preflight_rules": [
+                {
+                    "id": "custom-ban-device-info",
+                    "pattern": r"\baclrtGetDeviceInfo\b",
+                    "severity": "block",
+                    "max_matches": 0,
+                }
+            ]
+        }
+    }), encoding="utf-8")
+
+    ws = tmp_path / "ws"
+    repo = ws / "Op"
+    repo.mkdir(parents=True)
+    subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
+    subprocess.run(["git", "config", "user.email", "t@example.com"], cwd=repo, check=True)
+    subprocess.run(["git", "config", "user.name", "T"], cwd=repo, check=True)
+
+    harness_src = (
+        "static void* harness_ptr = nullptr;\n"
+        "int main() {\n"
+        "    aclrtGetDeviceInfo(0, 0, nullptr);\n"
+        "    SetHF32Mode(true);\n"
+        "    return 0;\n"
+        "}\n"
+    )
+    (repo / "main.asc").write_text(harness_src, encoding="utf-8")
+    (repo / "judge.asc").write_text(harness_src, encoding="utf-8")
+    (repo / "data_utils.h").write_text(harness_src, encoding="utf-8")
+    (repo / "kernel.asc").write_text("void run_kernel() { k<<<1, nullptr>>>(); }\n", encoding="utf-8")
+    (repo / "helper.h").write_text("inline int helper_ok() { return 1; }\n", encoding="utf-8")
+    subprocess.run(["git", "add", "main.asc", "judge.asc", "data_utils.h", "kernel.asc", "helper.h"], cwd=repo, check=True)
+    subprocess.run(["git", "commit", "-qm", "clean editable with readonly harness"], cwd=repo, check=True)
+    sha_clean = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, text=True).strip()
+
+    assert health.check_preflight(ws, "Op", sha_clean) == []
+    assert static_preflight.builtin_checks({"main.asc": harness_src, "code/main.asc": harness_src}) == []
+
+    # Same banned op in editable kernel.asc must still trigger KERNEL_PREFLIGHT_BLOCK.
+    (repo / "kernel.asc").write_text(
+        "void run_kernel() { aclrtGetDeviceInfo(0, 0, nullptr); k<<<1, nullptr>>>(); }\n",
+        encoding="utf-8",
+    )
+    subprocess.run(["git", "add", "kernel.asc"], cwd=repo, check=True)
+    subprocess.run(["git", "commit", "-qm", "banned op in kernel.asc"], cwd=repo, check=True)
+    sha_bad_kernel = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, text=True).strip()
+
+    bad_kernel = health.check_preflight(ws, "Op", sha_bad_kernel)
+    assert any(v["code"] == "KERNEL_PREFLIGHT_BLOCK" and v["rule_id"] == "CANN9_BANNED_OPS" and v["file"] == "kernel.asc"
+               for v in bad_kernel)
+    assert any(v["code"] == "KERNEL_PREFLIGHT_BLOCK" and v["rule_id"] == "custom-ban-device-info" and v["file"] == "kernel.asc"
+               for v in bad_kernel)
+
+    # Same banned op in an editable header must also trigger KERNEL_PREFLIGHT_BLOCK.
+    (repo / "kernel.asc").write_text("void run_kernel() { k<<<1, nullptr>>>(); }\n", encoding="utf-8")
+    (repo / "helper.h").write_text("inline void bad() { aclrtGetDeviceInfo(0, 0, nullptr); }\n", encoding="utf-8")
+    subprocess.run(["git", "add", "kernel.asc", "helper.h"], cwd=repo, check=True)
+    subprocess.run(["git", "commit", "-qm", "banned op in helper.h"], cwd=repo, check=True)
+    sha_bad_header = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, text=True).strip()
+
+    bad_header = health.check_preflight(ws, "Op", sha_bad_header)
+    assert any(v["code"] == "KERNEL_PREFLIGHT_BLOCK" and v["rule_id"] == "CANN9_BANNED_OPS" and v["file"] == "helper.h"
+               for v in bad_header)

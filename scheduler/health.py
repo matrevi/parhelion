@@ -43,9 +43,12 @@ import subprocess
 from pathlib import Path
 from typing import Any
 
-from . import case_map, pairing, timing
+from . import case_map, harness_check, pairing, timing
 
 DEFAULT_PREFLIGHT_GLOBS: tuple[str, ...] = ("*.asc", "*.cpp", "*.cc", "*.cxx", "*.h", "*.hpp", "*.cu")
+PREFLIGHT_EXCLUDED_FILES: frozenset[str] = frozenset(
+    {"main.asc", "judge.asc", "data_utils.h", *harness_check.PROTECTED}
+)
 _C_BLOCK_COMMENT_RE = re.compile(r"/\*.*?\*/", re.S)
 _C_LINE_COMMENT_RE = re.compile(r"//[^\n]*")
 
@@ -399,6 +402,13 @@ def _resolve_problem_repo(ws: Path, title: str) -> Path | None:
     return cand if cand.is_relative_to(ws) and (cand / ".git").exists() else None
 
 
+def _preflight_matches(rel: str, globs: tuple[str, ...]) -> bool:
+    name = Path(rel).name
+    if name in PREFLIGHT_EXCLUDED_FILES and rel not in globs and name not in globs:
+        return False
+    return any(fnmatch.fnmatch(rel, g) or fnmatch.fnmatch(name, g) for g in globs)
+
+
 def check_preflight(workspace: Path | str, title: str, sha: str) -> list[dict[str, Any]]:
     """Check the exact committed source tree against built-in and configured rules."""
     from .static_preflight import builtin_checks
@@ -458,7 +468,7 @@ def check_preflight(workspace: Path | str, title: str, sha: str) -> list[dict[st
 
     violations = builtin_checks({
         rel: _read_committed(rel, strip_comments=False)
-        for rel in all_files if any(fnmatch.fnmatch(rel, glob) for glob in DEFAULT_PREFLIGHT_GLOBS)
+        for rel in all_files if _preflight_matches(rel, DEFAULT_PREFLIGHT_GLOBS)
     })
     for rule in rules:
         try:
@@ -468,7 +478,7 @@ def check_preflight(workspace: Path | str, title: str, sha: str) -> list[dict[st
             continue
         raw_globs = rule.get("files")
         globs = tuple(str(g) for g in raw_globs if str(g).strip()) if isinstance(raw_globs, list) and raw_globs else DEFAULT_PREFLIGHT_GLOBS
-        matched_paths = [p for p in all_files if any(fnmatch.fnmatch(p, g) or fnmatch.fnmatch(Path(p).name, g) for g in globs)]
+        matched_paths = [p for p in all_files if _preflight_matches(p, globs)]
         if not matched_paths:
             continue
         severity = str(rule.get("severity") or "block").strip().lower()
