@@ -73,6 +73,7 @@ from typing import Any, Callable
 
 from .estimator import _parse_iso, parse_validation_perf
 from .parhelion_paths import atomic_write_json, device_setting, read_json_safe, sanitize_json_value
+from .timing import normalize_validation_cases
 
 
 # --------------------------------------------------------------------------------------
@@ -1584,26 +1585,8 @@ class BackfillScheduler:
             ended_epoch = self.clock()
             parsed = parse_validation_perf("\n".join(res.get("timing_lines") or []))
             soc = parsed.get("runtime_soc") or res.get("runtime_soc")
-            # Modality ladder mirrors `BenchmarkCalibrator._extract_bucket_timings`:
-            # hardware profiler wins; host-enqueue proxies are only usable after floor removal.
-            pool: dict[str, float] = {}
-            modality = "none"
-            if parsed.get("profiler_cases"):
-                pool = dict(parsed["profiler_cases"])
-                modality = "profiler"
-            elif parsed.get("has_hw_evidence"):
-                # `profiler` ran but only kernel-level aggregates came back (`PROF_SUMMARY`): they name
-                # no case, so nothing here can pair `job["buckets"]`.  Never substitute the
-                # host-enqueue / `dev_us` floors for hardware evidence (§6.5.1).
-                modality = "profiler"
-            elif parsed.get("same_soc_exec_cases"):
-                ovh = 7.2 if soc == device_setting("soc") else 3.2
-                pool = {k: max(3.6, v - ovh) for k, v in parsed["same_soc_exec_cases"].items()}
-                modality = "exec_normalized"
-            elif parsed.get("dev_event_cases"):
-                ovh = 5.2 if soc == device_setting("soc") else 1.8
-                pool = {k: max(3.6, v - ovh) for k, v in parsed["dev_event_cases"].items()}
-                modality = "dev_normalized"
+            pool, modality = normalize_validation_cases(parsed, soc, lambda: device_setting("soc"))
+            modality = {"exec": "exec_normalized", "dev_us": "dev_normalized"}.get(modality, modality)
             measured = {b: pool[b] for b in job["buckets"] if b in pool and pool[b] > 0}
 
             if measured:

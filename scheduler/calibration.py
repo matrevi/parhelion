@@ -55,6 +55,7 @@ from .estimator import (
     resolve_sha,
 )
 from .parhelion_paths import atomic_write_json, device_setting, read_json_safe, workspace_bench_specs_dir
+from .timing import normalize_validation_cases
 
 
 STRATA_ORDER: tuple[tuple[str, str, float], ...] = (
@@ -127,7 +128,6 @@ class BenchmarkCalibrator:
         self._perf_spec_cache: dict[str, dict[str, Any]] = {}
         self._timings_cache: dict[tuple[str, str, str | None], tuple[dict[str, float], dict[str, float], str | None, str]] = {}
         self._full_tel_cache: dict[tuple[str, str, str | None, bool], dict[str, Any]] = {}
-        self._regime_cache: dict[tuple[str, str, str | None], str] = {}
         self._cal_cache: dict[tuple[str, str], dict[str, Any]] = {}
         self._esc_cache: dict[tuple[str, str, bool], dict[str, Any]] = {}
         # 4.2.1: a TLE is a timing verdict no local correctness reproducer can clear, so it no longer
@@ -302,60 +302,7 @@ class BenchmarkCalibrator:
         t_key = (title, sha, target_soc if allow_future_siblings else None)
         if t_key in self._timings_cache:
             return self._timings_cache[t_key]
-        repo = self.workspace / device_setting("work_prefix") / title
-        res_dir = self.workspace / "results" / title
-        vlog = res_dir / sha / "validation.log"
-        rj_path = res_dir / sha / "result.json"
-        backfill = self._backfill_pairings(title, sha)
-
-        vlog_text = vlog.read_text(errors="replace") if vlog.is_file() else ""
-        best_perf = parse_validation_perf(vlog_text) if vlog_text else None
-        best_regime = self._detect_profiler_regime(rj_path, vlog_text) if best_perf is not None else "none"
-        # Scan C++-identical sibling commits in live mode whenever the direct log is missing,
-        # incomplete, on a different SoC, OR measured under the legacy multi-proc PMU regime!
-        needs_sibling_search = allow_future_siblings and (
-            best_perf is None
-            or best_regime != "fast_single_session_l0"
-            or (best_perf.get("runtime_soc") != target_soc and not best_perf["profiler_cases"])
-            or (title == "ConcatD" and len(best_perf["profiler_cases"]) < 12)
-        )
-        if needs_sibling_search and res_dir.is_dir():
-            fp = _code_fingerprint(repo, sha)
-            if fp:
-                best_score_key = (
-                    1 if (best_perf and best_perf["profiler_cases"] and best_regime == "fast_single_session_l0") else 0,
-                    1 if (best_perf and best_perf["profiler_cases"]) else 0,
-                    1 if (best_perf and best_perf.get("runtime_soc") == target_soc) else 0,
-                    len(best_perf["profiler_cases"]) if best_perf else 0,
-                )
-                # Only inspect passing logs measured on the configured SoC (check tiny result.json first!)
-                for cand_rj in sorted(res_dir.glob("*/result.json"), reverse=True):
-                    c_sha = cand_rj.parent.name.lower()
-                    cvlog = cand_rj.parent / "validation.log"
-                    if c_sha == sha or len(c_sha) != 40 or not cvlog.is_file():
-                        continue
-                    try:
-                        if json.loads(cand_rj.read_text()).get("exit_code") != 0:
-                            continue
-                    except Exception:
-                        continue
-                    if _code_fingerprint(repo, c_sha) != fp:
-                        continue
-                    ctxt = cvlog.read_text(errors="replace")
-                    if target_soc and f"RUNTIME_SOC={target_soc}" not in ctxt:
-                        continue
-                    cp = parse_validation_perf(ctxt)
-                    c_reg = self._detect_profiler_regime(cand_rj, ctxt)
-                    cand_key = (
-                        1 if (cp["profiler_cases"] and c_reg == "fast_single_session_l0") else 0,
-                        1 if cp["profiler_cases"] else 0,
-                        1 if cp.get("runtime_soc") == target_soc else 0,
-                        len(cp["profiler_cases"]),
-                    )
-                    if best_perf is None or cand_key > best_score_key:
-                        best_perf = cp
-                        best_regime = c_reg
-                        best_score_key = cand_key
+        best_perf, best_regime, _, backfill = self._timing_evidence(title, sha, target_soc, allow_future_siblings)
 
         # If a newer fast_single_session_l0 B0 backfill exists for this baseline SHA and our
         # validation log is still legacy, prefer the fresh backfill timings so comparisons match regime!
@@ -381,7 +328,6 @@ class BenchmarkCalibrator:
                     "profiler",
                 )
                 self._timings_cache[t_key] = bf_res
-                self._regime_cache[t_key] = bf_regime
                 return bf_res
 
         if best_perf is None:
@@ -394,37 +340,13 @@ class BenchmarkCalibrator:
                     "profiler",
                 )
                 self._timings_cache[t_key] = solo_res
-                self._regime_cache[t_key] = bf_regime
                 return solo_res
             empty_res: tuple[dict[str, float], dict[str, float], str | None, str] = ({}, {}, None, "none")
             self._timings_cache[t_key] = empty_res
-            self._regime_cache[t_key] = "none"
             return empty_res
 
-        self._regime_cache[t_key] = best_regime
-
         soc = best_perf.get("runtime_soc")
-        raw_pool: dict[str, float] = {}
-        modality = "none"
-        if best_perf["profiler_cases"]:
-            raw_pool.update(best_perf["profiler_cases"])
-            modality = "profiler"
-        elif best_perf.get("has_hw_evidence"):
-            # Hardware `profiler` ran but only reported kernel-level aggregates (`PROF_SUMMARY`),
-            # which name no case: keep the modality (and therefore the homogeneity rule below)
-            # on `profiler` and leave the pool empty.  Falling through to `exec=`/`dev_us` would
-            # silently swap the measurement floor instead of reporting "no case-level evidence".
-            modality = "profiler"
-        elif best_perf["same_soc_exec_cases"]:
-            host_ovh = 7.2 if soc == device_setting("soc") else 3.2
-            for k, v in best_perf["same_soc_exec_cases"].items():
-                raw_pool[k] = max(3.6, v - host_ovh)
-            modality = "exec"
-        elif best_perf["dev_event_cases"]:
-            dev_ovh = 5.2 if soc == device_setting("soc") else 1.8
-            for k, v in best_perf["dev_event_cases"].items():
-                raw_pool[k] = max(3.6, v - dev_ovh)
-            modality = "dev_us"
+        raw_pool, modality = normalize_validation_cases(best_perf, soc, lambda: device_setting("soc"))
 
         # B0 backfill pairings only *fill holes* — a primary `validation.log` timing always
         # wins.  Hardware `profiler` Task Duration is pure device kernel time, so it is
@@ -453,21 +375,16 @@ class BenchmarkCalibrator:
         self._timings_cache[t_key] = res_tup
         return res_tup
 
-    def _extract_full_telemetry(
+    def _timing_evidence(
         self,
         title: str,
         sha: str,
-        target_soc: str | None = device_setting("soc"),
-        allow_future_siblings: bool = True,
-    ) -> dict[str, Any]:
-        """Extract ALL logged `profiler` buckets (spec + extra), spike-immune `robust_cases`,
-        `min_cases`/`max_cases`, `block_dims`, compiled `.o` `kernel_binary_stats`,
-        `cold_start_stats`, `regime`, `soc`, and `modality`.
-        """
-        cache_key = (title, sha, target_soc if allow_future_siblings else None, allow_future_siblings)
-        if cache_key in self._full_tel_cache:
-            return self._full_tel_cache[cache_key]
-
+        target_soc: str | None,
+        allow_future_siblings: bool,
+        *,
+        read_result: bool = False,
+    ) -> tuple[dict[str, Any] | None, str, dict[str, Any], dict[str, Any] | None]:
+        """Select the validation log and its regime, alongside the pinned SHA's backfill."""
         repo = self.workspace / device_setting("work_prefix") / title
         res_dir = self.workspace / "results" / title
         vlog = res_dir / sha / "validation.log"
@@ -475,7 +392,7 @@ class BenchmarkCalibrator:
         backfill = self._backfill_pairings(title, sha)
 
         rj_data: dict[str, Any] = {}
-        if rj_path.is_file():
+        if read_result and rj_path.is_file():
             try:
                 rj_data = json.loads(rj_path.read_text())
             except Exception:
@@ -531,6 +448,26 @@ class BenchmarkCalibrator:
                         best_rj = c_rj_d
                         best_key = cand_key
 
+        return best_perf, best_regime, best_rj, backfill
+
+    def _extract_full_telemetry(
+        self,
+        title: str,
+        sha: str,
+        target_soc: str | None = device_setting("soc"),
+        allow_future_siblings: bool = True,
+    ) -> dict[str, Any]:
+        """Extract ALL logged `profiler` buckets (spec + extra), spike-immune `robust_cases`,
+        `min_cases`/`max_cases`, `block_dims`, compiled `.o` `kernel_binary_stats`,
+        `cold_start_stats`, `regime`, `soc`, and `modality`.
+        """
+        cache_key = (title, sha, target_soc if allow_future_siblings else None, allow_future_siblings)
+        if cache_key in self._full_tel_cache:
+            return self._full_tel_cache[cache_key]
+        best_perf, best_regime, best_rj, backfill = self._timing_evidence(
+            title, sha, target_soc, allow_future_siblings, read_result=True,
+        )
+
         bf_regime = self._backfill_regime(backfill)
         spec_ids = [b["id"] for b in (self.load_perf_spec(title).get("hidden_buckets") or []) if isinstance(b, dict) and b.get("id")]
 
@@ -581,23 +518,10 @@ class BenchmarkCalibrator:
             bin_stats = dict(best_perf.get("kernel_binary_stats") or {})
             cold_stats = dict(best_perf.get("cold_start_stats") or {})
             blk_pool = dict(best_perf.get("profiler_block_dims") or {})
+            raw_pool, modality = normalize_validation_cases(best_perf, soc, lambda: device_setting("soc"))
             if best_perf["profiler_cases"]:
-                raw_pool.update(best_perf["profiler_cases"])
                 min_pool.update(best_perf.get("profiler_min_cases") or {})
                 max_pool.update(best_perf.get("profiler_max_cases") or {})
-                modality = "profiler"
-            elif best_perf.get("has_hw_evidence"):
-                modality = "profiler"
-            elif best_perf["same_soc_exec_cases"]:
-                host_ovh = 7.2 if soc == device_setting("soc") else 3.2
-                for k, v in best_perf["same_soc_exec_cases"].items():
-                    raw_pool[k] = max(3.6, v - host_ovh)
-                modality = "exec"
-            elif best_perf["dev_event_cases"]:
-                dev_ovh = 5.2 if soc == device_setting("soc") else 1.8
-                for k, v in best_perf["dev_event_cases"].items():
-                    raw_pool[k] = max(3.6, v - dev_ovh)
-                modality = "dev_us"
 
         # Backfill fills holes only
         if backfill and backfill.get("cases"):

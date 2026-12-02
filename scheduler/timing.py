@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import math
 import statistics
-from typing import Any, Iterable
+from typing import Any, Callable, Iterable
 
 SOURCES = ("profiler", "event")
 #: Prefer hardware profiler over event timing whenever profiler covers at least this fraction
@@ -24,6 +24,23 @@ PROFILER_MIN_COVERAGE_DEN = 3
 BIMODAL_MIN_SAMPLES = 4
 BIMODAL_MIN_RATIO = 1.15
 BIMODAL_MIN_GAP_US = 0.25
+
+
+def normalize_validation_cases(
+    perf: dict[str, Any], measured_soc: str | None, configured_soc: Callable[[], str],
+) -> tuple[dict[str, float], str]:
+    """Choose a validation-log timer and remove the SoC floor from fallback timings."""
+    profiler = perf.get("profiler_cases")
+    if profiler or perf.get("has_hw_evidence"):
+        # Kernel-level aggregates still identify the profiler as the timer.
+        return dict(profiler or {}), "profiler"
+    if exec_cases := perf.get("same_soc_exec_cases"):
+        overhead = 7.2 if measured_soc == configured_soc() else 3.2
+        return {case: max(3.6, us - overhead) for case, us in exec_cases.items()}, "exec"
+    if events := perf.get("dev_event_cases"):
+        overhead = 5.2 if measured_soc == configured_soc() else 1.8
+        return {case: max(3.6, us - overhead) for case, us in events.items()}, "dev_us"
+    return {}, "none"
 
 
 def _positive(value: Any) -> bool:
