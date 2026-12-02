@@ -1,6 +1,22 @@
 # Parhelion 发布说明
 
-> 设计：[00-OVERVIEW.md](00-OVERVIEW.md) · 详细设计：[10-DETAILED-INDEX.md](10-DETAILED-INDEX.md) · v5.0 Glass Lab：[../v5/00-MASTER-PLAN.md](../v5/00-MASTER-PLAN.md)
+> 设计：[00-OVERVIEW.md](00-OVERVIEW.md) · 详细设计：[10-DETAILED-INDEX.md](10-DETAILED-INDEX.md) · v5.0 Glass Lab：[../v5/00-MASTER-PLAN.md](../v5/00-MASTER-PLAN.md) · v6.0 Always-On：[../v6/00-MASTER-PLAN.md](../v6/00-MASTER-PLAN.md)
+
+## 6.0.0 — Always-On 事件驱动运行时与四层冷热记忆架构
+
+- **Always-On 休眠唤醒与全局 LLM 并发池（429 AIMD 自愈）**：
+  - `bench_reviewer` 与 `dreamer` 升级为事件驱动的无状态休眠体（`status="sleeping"`、`pid=None`、零空转 token），通过每题独立 `event_inbox` 单活租约与事件合并批处理唤醒，执行完毕立即退出回休眠；
+  - Track-1 / Track-2 Architect 与常规实现席位在跑测试期间保持活跃会话（`lifecycle_mode="pooled_session"`），所有 LLM 回合受按 `(driver, model)` 分桶的 `LLMConcurrencyPool` 优先级队列（`P0 > P1_REVIEWER > P2_ARCHITECT > P3_DREAMER`）限流；单次 429 自动 AIMD 并发减半并退避重试，不再一刀切熔断整条驱动；
+  - 新增一等 `timers` 表与后台 5s 定时触发器，支持周期与 Agent 自设定时回访；动态黑板未读增量改为追加在 Prompt 尾部，锁定前缀缓存命中率。
+- **四层冷热记忆、离线 `Dreamer` 与激进做减法**：
+  - 彻底移除旧 CTMM（`cli/opsb_core/memory/`，12 文件）、8 文件 `guidance/dossier.py`、`commands/memory_cmd.py` 与 `/v1/memory/*` 路由（净减 5,500+ 行）；
+  - 落地 `cli/opsb_core/memory_v6/`：L1 原始证据仅存指针、L2 `.parhelion/notes/<seat>.md` 自由笔记（取消强模型 5 标题交接硬校验）、L3 `parhelion-kb` 按需检索、L4 缓存锁定前缀（全局 `REDLINES.md` ≤25 行 + 题级 `WAR_ROOM.md` ≤60 行）；
+  - 新增离线 `Dreamer`（`opsb dream` / `POST /v1/dream` / `war_room(action="dream")`）：向后对账 L1 官方回执纠错（标 `[REFUTED]`）、生成跨 SHA 逐例 Pareto 最优包络表暴露分段融合机会、硬修剪 `WAR_ROOM.md` ≤60 行并提炼 L3 KB 草稿。
+- **Quiet Outbox、Deferred Approvals 延迟审批与 SwiftUI 全面升级**：
+  - 内部协作统一走 `Blackboard`，对外通告通过 `outbox_events` 仅推送高信号事件（`GO_SUBMITTED` / `OFFICIAL_RECEIPT` / `ESCAPE_DETECTED` / `DEFERRED_APPROVAL` / `PROVIDER_DEGRADED` / `STAGNATION_HANDOFF`）；
+  - `reviewer_gate` 命中逃逸锁覆盖、高漂移告警或最后 1 发配额等高风险边界时非阻塞挂起为 `pending_approvals` 延迟审批票据，审批后自动回流 `event_inbox` 续跑；新增 `outbox`、`approval`、`war_room`、`timer` 四个精简 MCP 工具（共 44 工具，零 `parhelion_` 前缀）；
+  - Parhelion.app 新增并发池 HUD、`SLEEPING · 0 tok` / `QUEUED` 节点徽标、Outbox 与一键审批交互卡、作战室与 Dreamer 实时面板，同时纳入只读 `main.asc` 预检排除修复（`a4692e9`）。
+- App 版本为 `6.0.0` build `75`（需重装 `Parhelion.app` 并重启守护进程激活）。
 
 ## 5.8.0 — 精简 MCP 工具名
 

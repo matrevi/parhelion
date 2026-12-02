@@ -75,12 +75,12 @@ AUTH_BILLING_FAULT = re.compile(
     r"|unauthori[sz]ed|invalid api key", re.I)
 QUOTA_CAPACITY_FAULT = re.compile(
     r"insufficient[_ ]quota|quota (?:exceeded|exhausted)|exceeded your current quota|individual quota reached"
-    r"|\b1308\b|5\s*小时的使用上限", re.I)
+    r"|model capacity|\b1308\b|5\s*小时的使用上限", re.I)
 AUTH_OR_QUOTA_FAULT = re.compile(
     f"{AUTH_BILLING_FAULT.pattern}|{QUOTA_CAPACITY_FAULT.pattern}", re.I)
-# Detached driver sessions only suspend a provider for a terminal fault.
-PROVIDER_FAULT = AUTH_OR_QUOTA_FAULT
-RATE_LIMIT_FAULT = re.compile(r"rate[-_ ]limit|\b429\b|too many requests|model capacity", re.I)
+RATE_LIMIT_FAULT = re.compile(r"rate[-_ ]limit|\b429\b|too many requests", re.I)
+# Full provider-fault vocabulary retained for compatibility across adapters and callers.
+PROVIDER_FAULT = re.compile(f"{AUTH_OR_QUOTA_FAULT.pattern}|{RATE_LIMIT_FAULT.pattern}", re.I)
 TURN_RATE_LIMIT_RETRIES = 3
 INBOX_COALESCE_SEC = 0.15
 _LOG = logging.getLogger(__name__)
@@ -385,8 +385,9 @@ class _WorkerRunner:
                                         context_percent=self._context_percent)
 
     def _update_turn_state(self, **fields: Any) -> bool:
-        if self._on_state_change is not None:
-            return self._on_state_change(**fields)
+        cb = getattr(self, "_on_state_change", None)
+        if cb is not None:
+            return cb(**fields)
         self.store.update_agent(self.agent_id, **fields)
         return True
 
@@ -486,7 +487,7 @@ class _WorkerRunner:
                     err_s = str(exc)[:600]
                     if isinstance(exc, _ProviderDegraded) or AUTH_OR_QUOTA_FAULT.search(err_s):
                         fault = err_s
-                    if self._update_turn_state(status="error", error=SUSPENDED_ERROR if fault else err_s, last_tool=""):
+                    if self._update_turn_state(status="error", error=err_s, last_tool=""):
                         self.store.append_message(self.agent_id, "worker_to_orch", "error", err_s)
                 self._stop_flag.set()
                 if fault and callable(self._on_fault):

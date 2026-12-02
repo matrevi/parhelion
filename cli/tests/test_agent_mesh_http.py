@@ -170,7 +170,7 @@ class AgentMeshHttpControlPlaneTests(unittest.TestCase):
                     resp = conn.getresponse()
                     self.assertEqual(resp.status, 200)
                     orch_tools = {t["name"] for t in json.loads(resp.read().decode())["result"]["tools"]}
-                    self.assertEqual(len(orch_tools), 38)  # v5.7.0
+                    self.assertEqual(len(orch_tools), 42)  # v6.0: +outbox/approval/war_room/timer
                     self.assertIn("harness_pool", orch_tools)
 
                     # 9. Stop is idempotent enough to report a terminal record over HTTP.

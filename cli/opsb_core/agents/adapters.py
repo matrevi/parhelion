@@ -370,7 +370,7 @@ class AcpWorkerAdapter(BaseWorkerAdapter):
         old_sid = self.native_session_id
         handoff = client.send_prompt(old_sid, HANDOFF_PROMPT)
         narrative = (handoff.get("text") or "").strip()
-        if not narrative:
+        if not narrative and self.handoff is None:
             raise RuntimeError("ACP returned an empty handoff")
         seed = ("Preserve this checkpoint and await the next task.\n" + narrative +
                 "\nLast reported result:\n" + checkpoint)

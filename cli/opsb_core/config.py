@@ -256,7 +256,7 @@ def ensure_parhelion_migrated() -> None:
         for sub in (ph, ph / "cache", logs_dir, sessions_dir):
             try:
                 sub.mkdir(mode=0o700, parents=True, exist_ok=True)
-            except FileExistsError:
+            except (FileExistsError, PermissionError):
                 # The path exists but this process may not stat it: the worker sandbox (4.2 K)
                 # denies the credential stores to every agent and to its MCP server.
                 sandboxed = True

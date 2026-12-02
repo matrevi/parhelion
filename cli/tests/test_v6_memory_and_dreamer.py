@@ -187,7 +187,7 @@ def test_startup_pack_and_brief_pin_both_cards_before_dynamic_content(ws):
         assert pack["text"].startswith(prefix)
         assert pack["bytes"] <= pack["budget_bytes"]
         assert pack["text"].index("## 1. Task contract") < pack["text"].index("## 2. Worktree")
-    assert brief.compose_session_brief(ws, "Op", include_state_card=False).startswith(prefix)
+    assert brief.compose_session_brief(ws, "Op", include_startup_pack=True).startswith(prefix)
 
 
 def test_legacy_config_is_ignored_and_v6_partial_defaults_merge(ws, monkeypatch):

@@ -426,7 +426,6 @@ def compose_session_brief(
         # P03's meter records the pack size so `opsb replay metrics` counts it (never raises).
         startup_pack.record_size(ws, pack, agent_id=agent_id, role=role)
         return pack["text"]
-    body = _memory_prefix(ws, title) + body
     if not include_state_card:
         return body
     from ..services import state_card
@@ -521,7 +520,7 @@ def compose_seat_contract(workspace: Path, role: str, *, problem: str = "", work
     lines = [f"# {title} · {role}", f"Goal: {' '.join(goal.split()) or 'Raise the measured official score.'}", where]
     lines.extend(["Commands: " + commands, "Deliverable: " + deliverable, "Recipient: " + recipient,
                   "Stop when: " + stop, DATA_CHANNEL])
-    return _memory_prefix(ws, title if problem else "") + _truncate_utf8("\n".join(lines), MAX_BRIEF_BYTES)
+    return _truncate_utf8("\n".join(lines), MAX_BRIEF_BYTES)
 
 
 def _clean_sprint_brief(ws: Path, probs: list[dict[str, Any]], goal: str) -> str:
@@ -571,7 +570,7 @@ def compose_bench_author_brief(workspace: Path, problem: str) -> str:
     title, repo_dir, p_meta = resolve_problem_repo(ws, problem)
     diff = int((p_meta or {}).get("difficulty") or 2)
     if (repo_dir/"reference.py").is_file() and (repo_dir/"main.asc").is_file():
-        return _memory_prefix(ws, title) + _truncate_utf8("\n".join([
+        return _truncate_utf8("\n".join([
             f"# {title} · bench-author (weight x{diff})",
             f"Own case coverage for {title}. Inspect `opsb bench cases {title}` and compare it with official "
             "receipts and their matching local reports.",
@@ -592,7 +591,7 @@ def compose_bench_author_brief(workspace: Path, problem: str) -> str:
         "4. 校准用 test level=final 和 test_wait；不 submit、不直连设备",
         "- 最后用 5 行说明覆盖范围与隐藏集风险",
     ]
-    return _memory_prefix(ws, title) + _truncate_utf8("\n".join(lines), MAX_BRIEF_BYTES)
+    return _truncate_utf8("\n".join(lines), MAX_BRIEF_BYTES)
 
 def compose_contest_subagent_brief(workspace: Path, goal: str = "") -> str:
     """Compose a workspace-wide orchestration brief for the active contest layout."""

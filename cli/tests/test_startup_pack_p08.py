@@ -185,7 +185,8 @@ def test_session_brief_can_carry_the_pack_and_keeps_its_contract(problem):
     ws, repo = problem
     brief = compose_session_brief(ws, "DemoOp", goal="Cut latency", worktree=repo, branch="sprint-solo",
                                   include_startup_pack=True, driver="deepseek")
-    assert brief.startswith("# STARTUP PACK")
+    assert brief.startswith("# REDLINES")
+    assert "# STARTUP PACK" in brief
     contract, rest = brief.split("## 2. Worktree", 1)
     assert len(contract.split("## 1. Task contract", 1)[1].encode("utf-8")) <= MAX_BRIEF_BYTES + 64
     assert "STATE DemoOp" in brief  # the platform card stays inside section 5

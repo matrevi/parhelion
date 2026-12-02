@@ -297,6 +297,7 @@ def test_squad_call_without_evidence_defaults_to_local_unverified(isolated_env: 
 def test_note_strips_cross_type_fields_while_preserving_platform_guards(isolated_env: Path, tmp_path: Path) -> None:
     ws, _, _ = _make_contest(tmp_path)
     worker_id = "dee-v5note"
+    AgentBusStore(ws).create_agent({"agent_id": worker_id, "driver": "deepseek", "role_label": "worker", "problem": "Op00", "status": "idle"})
 
     # Real-world failure mode: insight with hypothesis fields (priority/status/predicted_effect) now succeeds.
     out = call_tool("note", {

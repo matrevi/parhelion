@@ -20,6 +20,7 @@ from ..worker_access import REVIEWER_ROLES
 DEVICE_HINT = " Device work: test, then test_wait."
 SLEEP_WAKE = "sleep_wake"
 POOLED_SESSION = "pooled_session"
+SLEEP_WAKE_ROLES = frozenset({"bench_reviewer", "reviewer", "dreamer"})
 #: Axis names the 4.2 layout used as ``.worktrees/sprint-<axis>``; a record without a ``seat``
 #: column is still recognised through them.
 LEGACY_SEATS = ("solo", "algorithm", "dataflow", "calibration")
@@ -105,7 +106,7 @@ def seat_role(seat: str) -> str:
 
 
 def worker_lifecycle(role: str, *, reviewer_sleep_wake: bool = True) -> str:
-    return SLEEP_WAKE if role in REVIEWER_ROLES and reviewer_sleep_wake else POOLED_SESSION
+    return SLEEP_WAKE if role in SLEEP_WAKE_ROLES and reviewer_sleep_wake else POOLED_SESSION
 
 
 def seat_is_live(worker: dict[str, Any] | None) -> bool:

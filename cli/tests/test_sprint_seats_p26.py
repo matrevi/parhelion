@@ -453,7 +453,7 @@ def test_recon_and_knowledge_tables_are_shorter_and_enforced(env, monkeypatch):
     worker = {t["name"] for t in list_tool_schemas(role="worker")}
     recon = {t["name"] for t in list_tool_schemas(role="recon")}
     knowledge = {t["name"] for t in list_tool_schemas(role="knowledge")}
-    assert len(worker) == 28 and len(recon) == 22 and len(knowledge) == 18  # v5.7.0 board tools
+    assert len(worker) == 30 and len(recon) == 24 and len(knowledge) == 20  # v6.0 +war_room/timer
     assert recon < worker and knowledge < recon
     assert {"test", "test_wait", "test_cancel", "test_plan"} & recon == set()
     assert "submit_gate" in recon and "submit_gate" not in knowledge

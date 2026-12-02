@@ -171,37 +171,25 @@ def test_validated_narrative_gets_marks_summary_and_carry_forward(contest):
 
 
 def test_missing_headings_get_one_repair_then_fall_back_to_the_ledger_only_seed(contest):
+    """v6.0: free-form handoffs are accepted directly (no 5-heading micromanagement); empty falls back."""
     led, h1, h2, ins = _seed_ledger(contest)
     session = _session(contest)
     prompts = []
-    good = NARRATIVE.format(sha7=contest["second"][:7], rid="1" * 32, ref=h1["id"])
 
-    def repair_ok(prompt):
-        prompts.append(prompt)
-        return good
-
-    fixed = session.build_seed("I did some tiling and will continue.", "CP", repair=repair_ok)
-    assert fixed.status == "repaired" and len(prompts) == 1 and "Where I am" in prompts[0]
-    assert fixed.findings["repaired_headings"] == list(handoff.HEADINGS)
-
-    def repair_bad(prompt):
-        prompts.append(prompt)
-        return "still no headings"
+    free = session.build_seed("I did some tiling and will continue.", "CP", repair=lambda p: prompts.append(p) or "")
+    assert free.status == "ok" and prompts == []
+    assert "I did some tiling" in free.text and h1["id"] in free.text
 
     (contest["repo"] / "src/kernel.cpp").write_text("int main() { return 2; }\n")  # a dirty worktree for the fallback
-    out = session.build_seed("free text", "CP", repair=repair_bad)
-    assert len(prompts) == 2 and out.status == "ledger_only"
-    assert out.findings["missing_headings"] == list(handoff.HEADINGS)
+    out = session.build_seed("   ", "CP")
+    assert out.status == "ledger_only"
     from opsb_core.services import state_card
     for part in (state_card.RULES_LINE, "STATE Op00", "LEDGER SUMMARY", h1["id"], h2["id"],
                  ins["id"], "git status:", "kernel.cpp", "git diff --stat:"):
         assert part in out.text, part
-    assert "free text" not in out.text and "Last reported result" not in out.text
-    broken = session.build_seed("free text", "CP", repair=mock.Mock(side_effect=RuntimeError("boom")))
-    assert broken.status == "ledger_only" and "boom" in broken.findings["repair_error"]
-    assert session.build_seed("free text", "CP").status == "ledger_only"  # no repair channel: straight to the fallback
+    assert "Last reported result" not in out.text
     last = [json.loads(line) for line in session.log_path.read_text().splitlines()][-1]
-    assert last["status"] == "ledger_only" and last["narrative"] == "free text"
+    assert last["status"] == "ledger_only"
 
 
 # ---------------------------------------------------------------- adapters
@@ -235,22 +223,21 @@ def test_acp_compact_sends_the_structured_prompt_and_seeds_a_validated_handoff(c
     adapter = _acp(contest, tmp_path, [good])
     assert "validated" in adapter.compact("CP-BODY")
     (old, prompt), (new, seed) = adapter._client.calls
-    assert old == "old-sid" and prompt == handoff.HANDOFF_PROMPT and prompt.startswith("Write a structured handoff")
-    assert all(f"## {h}" in prompt for h in handoff.HEADINGS) and "1500" in prompt
+    assert old == "old-sid" and prompt == handoff.HANDOFF_PROMPT and "1500" in prompt
     assert new == "new-1" and adapter.native_session_id == "new-1"
     assert seed.startswith("Preserve this checkpoint and await the next task.") and h2["id"] in seed
     assert "2" * 32 + " [unverified]" in seed and seed.endswith("CP-BODY")
 
 
 def test_acp_compact_repairs_in_the_old_session_then_falls_back(contest, tmp_path):
+    """v6.0: blank handoff falls back cleanly to ledger-only seed without a repair loop."""
     led, h1, h2, ins = _seed_ledger(contest)
-    adapter = _acp(contest, tmp_path, ["no headings at all", "still none"])
+    adapter = _acp(contest, tmp_path, ["   "])
     adapter.compact("CP-BODY")
     calls = adapter._client.calls
-    assert [c[0] for c in calls] == ["old-sid", "old-sid", "new-1"]  # the repair round used the old context
-    assert "missing the heading" in calls[1][1]
-    seed = calls[2][1]
-    assert "could not be validated" in seed and h1["id"] in seed and "no headings at all" not in seed
+    assert [c[0] for c in calls] == ["old-sid", "new-1"]
+    seed = calls[1][1]
+    assert "could not be validated" in seed and h1["id"] in seed
 
 
 def test_acp_compact_without_a_session_keeps_the_plain_seed(contest, tmp_path):
@@ -265,7 +252,7 @@ def test_acp_compact_switches_sessions_before_sending_a_guarded_seed(contest, tm
     from opsb_core.agents.adapters import COMPACT_SEED_ACK_GUARD
 
     adapter = _acp(contest, tmp_path, [], with_session=tail != checkpoint.CHECKPOINT_TAIL)
-    narrative = "Handoff narrative"
+    narrative = "   " if tail == seed_min.CLOSING else "Handoff narrative"
     if tail == seed.ACTION:
         _, hypothesis, _, _ = _seed_ledger(contest)
         narrative = NARRATIVE.format(sha7=contest["second"][:7], rid="2" * 32, ref=hypothesis["id"])

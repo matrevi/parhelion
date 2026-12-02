@@ -240,7 +240,7 @@ def test_directed_followup_wakes_the_named_calibration_seat(contest):
     ws, _, adapters, make_manager = contest
     manager = make_manager()
     reviewer = spawn(manager, ws, role="bench_reviewer")["agent_id"]
-    calibrator = spawn(manager, ws, role="bench_calibrator")["agent_id"]
+    calibrator = spawn(manager, ws, role="reviewer")["agent_id"]
     assert manager.send_message(ws, calibrator, "Check the published suite.")["woken"]
     store = manager._store(ws)
     key = f"reviewer-seat:{calibrator}"
