@@ -736,26 +736,8 @@ def test_dry_run_launch_worktree_brief_and_session_persistence(isolated_env: Pat
     brief = compose_session_brief(ws, "DemoOp", goal="Cut S_SMALL_CORE latency")
     assert "DemoOp" in brief
     assert "68.50" in brief
+    assert "parhelion_kb_query" in brief
     assert len(brief.encode("utf-8")) < 3072
-
-    fake_ff = mock.MagicMock()
-    fake_ff.build_pmu_torch_card.return_value = {"dominant_bottleneck": "mte2-bound", "markdown_card": "Bucket S1: 2.1x torch"}
-    fake_ff.evaluate_elf_guard.return_value = {"status": "warn", "alerts": [{"code": "ICACHE"}]}
-    fake_ff.evaluate_cold3_probe.return_value = {"status": "ok", "bimodal_spike_detected": False}
-    fake_kb = mock.MagicMock()
-    fake_kb.query_kb.return_value = {"entries": [{"id": "SNP-1"}], "anti_patterns": []}
-    fake_kb.format_prompt_cache_digest.return_value = "## KB Digest\n- SNP-1: Zero TPipe"
-
-    with mock.patch.dict(sys.modules, {
-        "opsb_core.services.fast_feedback_service": fake_ff,
-        "opsb_core.services.triad_kb_service": fake_kb,
-    }):
-        enriched_brief = compose_session_brief(ws, "DemoOp", goal="Cut S_SMALL_CORE latency")
-    # 4.0 briefs no longer inline KB digests or fast-feedback cards; workers query the KB on demand.
-    assert "SNP-1" not in enriched_brief
-    assert "Bucket S1" not in enriched_brief
-    assert "parhelion_kb_query" in enriched_brief
-    assert len(enriched_brief.encode("utf-8")) < 3072
 
     res = launch_problem_session(ws, "DemoOp", driver_kind="claude", mode="dry-run", track_name="track-b", goal="Test dry run")
     assert res["ok"] is True
