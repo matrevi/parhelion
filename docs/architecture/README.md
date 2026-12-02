@@ -41,7 +41,7 @@ flowchart LR
 | 领域 | 当前入口与职责 | 相邻边界 |
 | --- | --- | --- |
 | SwiftUI | [App](../../Sources/Parhelion/App) 装配窗口和导航，[Features](../../Sources/Parhelion/Features) 组织比赛、设备、协作、知识库及设置，[Domain](../../Sources/Parhelion/Domain) 解码后端数据，[DesignSystem](../../Sources/Parhelion/DesignSystem) 绘制通用控件 | [Core](../../Sources/Parhelion/Core) 的 `DaemonClient` 持有 HTTP/SSE，`OpsRepository` 和 `ProcessClient` 持有 CLI/子进程协议。设置表单经仓库提交操作 |
-| 公共入口 | [opsb](../../cli/opsb) 提供 CLI，[MCP](../../cli/opsb_core/mcp) 注册工具和角色，[daemon](../../cli/opsb_core/daemon) 提供回环 HTTP/SSE 和后台派发 | CLI 和 MCP 都接同一套调度服务。旧守护进程回退、工具表字节上限和响应分页是已有契约 |
+| 公共入口 | [opsb](../../cli/opsb) 提供 CLI，[MCP](../../cli/opsb_core/mcp) 注册工具和角色，[daemon](../../cli/opsb_core/daemon) 提供回环 HTTP/SSE 和后台派发 | MCP 代理经[回环客户端](../../cli/opsb_core/daemon/client.py)发现和调用 daemon。CLI 和 MCP 都接同一套调度服务，保留旧路由回退、工具表上限和分页 |
 | 比赛与仓库 | [比赛发现](../../cli/opsb_core/services/contest_scrape_service.py)、[脚手架](../../cli/opsb_core/services/scaffold_service.py)、[规则快照](../../cli/opsb_core/services/judge_rules.py) 管题目、公开模板和比赛规则 | `opsb.workspace.json` 与旧清单均能读。Git 分支和 SHA 定位源码，oracle 与受保护模板由平台冻结 |
 | 运行与验证 | [test_runs](../../cli/opsb_core/services/test_runs.py) 管运行登记，[suite](../../scheduler/suite.py) 管用例，[case_bench](../../scheduler/case_bench.py) 聚合正式证据，[runtime](../../runtime) 管远端进程 | 历史结果目录、sim/probe 的非正式证据、CPU/NPU 角色隔离、逐次校验与计时源隔离 |
 | 估分与提交 | [estimator](../../scheduler/estimator.py)、[gate](../../scheduler/gate.py)、[receipts](../../scheduler/receipts.py) 提供估分、准入、回放，[queue_service](../../cli/opsb_core/services/queue_service.py)、[dispatch](../../cli/opsb_core/daemon/dispatch.py)、[submit_runner](../../cli/opsb_core/services/submit_runner.py) 持久化和派发 | best/latest、exploit/probe/restore、开局豁免、逃逸锁、在途互斥与按提交 ID 去重 |
@@ -70,14 +70,14 @@ flowchart LR
 
 ## 依赖方向与目标
 
-目前存在 CLI/MCP 与 daemon、agents 与 drivers、scheduler 与 CLI 服务间的双向依赖。部分边是延迟导入、测试接线或故障回退，逐轮区分实际运行时环、共享格式和技术依赖。SSH 下发的脚本、JSON/SSE 和 SQLite 契约还需要行为测试覆盖。
+剩余的双向依赖主要涉及 agents、drivers、调度器与共享服务。MCP 的回环客户端和回放种子已移除各自的循环。SSH 下发、JSON/SSE 和 SQLite 状态仍须通过行为测试验证。
 
 ```bash
 python3 scripts/architecture_audit.py
 python3 scripts/architecture_audit.py --dot > /tmp/parhelion-imports.dot
 ```
 
-脚本遍历生产 Python 源码的静态 import，包括函数内导入，并拒绝通过旧的 `cli.opsb_core` 路径加载同一包。动态载入、进程边界与 Swift 依赖以本文的模块表和行为测试为准。当前静态图有 277 个模块、1,129 条边、6 个循环组件，最大一组 75 个模块。目录解耦把原最大组件中的一部分拆为单独的 MCP 与 daemon 循环。调度器包级导出按需加载。
+脚本遍历生产 Python 源码的静态 import，包括函数内导入，并拒绝通过旧的 `cli.opsb_core` 路径加载同一包。动态载入、进程边界与 Swift 依赖以本文的模块表和行为测试为准。当前静态图有 278 个模块、1,132 条边，六个循环组件规模依次为 36、30、4、2、2、2。pytest 检查目录、代理与排名的依赖方向。
 
 目标路径为 **入口 → 应用用例 → 领域规则**。外部调用、设备、持久化与显示均由当前入口组合。跨领域读写经领域所有者的有限接口。历史格式的兼容放在该格式的读取边界。状态投影应能从权威数据或实时源重建。拆分文件仅在它能封装完整职责和减少调用方需要知道的细节时进行。参考 [John Ousterhout 的设计讨论](https://web.stanford.edu/~ouster/cgi-bin/book.php)。
 
