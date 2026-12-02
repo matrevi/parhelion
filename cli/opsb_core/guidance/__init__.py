@@ -2,8 +2,8 @@
 
 ``stuck``    P30 classification of one seat from its ledger, test registry and the gap triage (pure);
 ``gap``      the per-case gap triage: ratio to tbest, judge points, weighted headroom and tiers (pure);
-``cards``    P32 guide cards: one active card per seat, the card store and the outcome log;
-``monitor``  the daemon tick that ties them together, the hot-state fields and the seed line.
+``cards``    P32 guide cards: one active card per seat, the outcome log and the seed line;
+``monitor``  the daemon tick that ties them together and projects the hot-state fields.
 
 Nothing here calls a model or the network, and nothing blocks a tool call: a fault in guidance is
 reported on stderr and the worker's tool reply goes out unchanged.

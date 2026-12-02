@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from . import gitref, seed_min, store, summary
-from ..drivers.base import resolve_workspace_state_dir
+from ..drivers.session_store import resolve_workspace_state_dir
 
 HEADINGS = ("Where I am", "In the middle of", "Uncommitted changes and paths", "Next experiment",
             "Not yet in the ledger")
