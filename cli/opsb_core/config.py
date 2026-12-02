@@ -3,10 +3,8 @@ from __future__ import annotations
 
 import datetime
 import fcntl
-import hashlib
 import json
 import os
-import re
 import secrets
 import shutil
 import sys
@@ -45,25 +43,16 @@ DAEMON_LOG_PATH = LOGS_DIR / "daemon.log"
 
 
 def canonical_workspace(workspace: Path | str) -> Path:
-    """Map a worker worktree (``<contest>/<problem>/.worktrees/<track>``) to its contest root.
+    """Resolve a worker worktree to its registered contest root."""
+    from scheduler.parhelion_paths import canonical_workspace as resolve_workspace
 
-    Workers run tools from their worktree; keying platform state by that path would split
-    a contest's state across one data directory per worktree.
-    """
-    resolved = Path(workspace).expanduser().resolve()
-    parts = resolved.parts
-    if ".worktrees" in parts:
-        for parent in Path(*parts[:parts.index(".worktrees")]).parents:
-            if (parent / "opsb.workspace.json").is_file():
-                return parent
-    return resolved
+    return resolve_workspace(workspace)
 
 
 def workspace_id(workspace: Path | str) -> str:
-    resolved = canonical_workspace(workspace)
-    slug = re.sub(r"[^A-Za-z0-9._-]+", "-", resolved.name).strip("-") or "workspace"
-    digest = hashlib.sha1(str(resolved).encode("utf-8")).hexdigest()[:8]
-    return f"{slug}-{digest}"
+    from scheduler.parhelion_paths import workspace_id as identify_workspace
+
+    return identify_workspace(workspace)
 
 
 def workspace_data_dir(workspace: Path | str) -> Path:

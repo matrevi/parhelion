@@ -10,6 +10,7 @@ and the `opsb` CLI to manage:
 """
 
 import sys
+from importlib import import_module
 from pathlib import Path
 
 # Direct scheduler commands start with the checkout or Resources on sys.path.
@@ -18,81 +19,54 @@ _cli_dir = Path(__file__).resolve().parents[1] / "cli"
 if (_cli_dir / "opsb_core" / "__init__.py").is_file() and str(_cli_dir) not in sys.path:
     sys.path.insert(0, str(_cli_dir))
 
-from .backfill import (
-    LANE_BACKFILL,
-    TICKET_TIER,
-    BackfillConfig,
-    BackfillLedger,
-    BackfillScheduler,
-    bucket_key,
-    build_perf_plan,
-    coalesce_sessions,
-    session_key_for,
-    ticket_rank,
-)
-from .calibration import BenchmarkCalibrator, project_capped_simplex
-from .estimator import (
-    CROSS_CORE_OPS,
-    PROBLEM_DIFFICULTY,
-    ProblemLedger,
-    ScoreEstimate,
-    ScoreEstimator,
-    parse_validation_perf,
-    resolve_sha,
-)
-from .gate import (
-    STATUS_TAGS,
-    CircuitBreakerStatus,
-    GateConfig,
-    GateVerdict,
-    QuotaStatus,
-    StageResult,
-    SubmissionGate,
-)
-from .npu_scheduler import (
-    NPU_TASK_TAGS,
-    NpuTask,
-    NpuTaskScheduler,
-    ProblemPriority,
-)
+# Keep package-level imports available without loading the estimator and device
+# scheduler when a caller only needs the filesystem paths.
+_EXPORTS = {
+    "BackfillConfig": "backfill",
+    "BackfillLedger": "backfill",
+    "BackfillScheduler": "backfill",
+    "BenchmarkCalibrator": "calibration",
+    "LANE_BACKFILL": "backfill",
+    "TICKET_TIER": "backfill",
+    "bucket_key": "backfill",
+    "build_perf_plan": "backfill",
+    "coalesce_sessions": "backfill",
+    "session_key_for": "backfill",
+    "ticket_rank": "backfill",
+    "CROSS_CORE_OPS": "estimator",
+    "NPU_TASK_TAGS": "npu_scheduler",
+    "PROBLEM_DIFFICULTY": "estimator",
+    "STATUS_TAGS": "gate",
+    "CircuitBreakerStatus": "gate",
+    "GateConfig": "gate",
+    "GateVerdict": "gate",
+    "NpuTask": "npu_scheduler",
+    "NpuTaskScheduler": "npu_scheduler",
+    "ProblemLedger": "estimator",
+    "ProblemPriority": "npu_scheduler",
+    "QuotaStatus": "gate",
+    "SchedulerEngine": "cli_bridge",
+    "ScoreEstimate": "estimator",
+    "ScoreEstimator": "estimator",
+    "StageResult": "gate",
+    "SubmissionGate": "gate",
+    "parse_validation_perf": "estimator",
+    "project_capped_simplex": "calibration",
+    "resolve_sha": "estimator",
+}
+_MODULES = frozenset(_EXPORTS.values())
+__all__ = list(_EXPORTS)
 
 
 def __getattr__(name: str):
-    if name == "SchedulerEngine":
-        from .cli_bridge import SchedulerEngine
-        return SchedulerEngine
+    if module := _EXPORTS.get(name):
+        value = getattr(import_module(f".{module}", __name__), name)
+        globals()[name] = value
+        return value
+    if name in _MODULES:
+        return import_module(f".{name}", __name__)
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
-__all__ = [
-    "BackfillConfig",
-    "BackfillLedger",
-    "BackfillScheduler",
-    "BenchmarkCalibrator",
-    "LANE_BACKFILL",
-    "TICKET_TIER",
-    "bucket_key",
-    "build_perf_plan",
-    "coalesce_sessions",
-    "session_key_for",
-    "ticket_rank",
-    "CROSS_CORE_OPS",
-    "NPU_TASK_TAGS",
-    "PROBLEM_DIFFICULTY",
-    "STATUS_TAGS",
-    "CircuitBreakerStatus",
-    "GateConfig",
-    "GateVerdict",
-    "NpuTask",
-    "NpuTaskScheduler",
-    "ProblemLedger",
-    "ProblemPriority",
-    "QuotaStatus",
-    "SchedulerEngine",
-    "ScoreEstimate",
-    "ScoreEstimator",
-    "StageResult",
-    "SubmissionGate",
-    "parse_validation_perf",
-    "project_capped_simplex",
-    "resolve_sha",
-]
+
+def __dir__() -> list[str]:
+    return sorted({*globals(), *__all__, *_MODULES})
