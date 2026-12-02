@@ -137,7 +137,7 @@ def render_codex_config_toml(
         perm_top, perm_tables = render_worker_permissions(worktree, readonly=readonly, readable_dirs=readable_dirs)
         head += perm_top
         tables += perm_tables
-        from ..mcp.tools import list_tool_schemas, worker_subrole
+        from ..mcp.roles import list_tool_schemas, worker_subrole
         subrole = worker_subrole(workspace, agent_id) or "worker"
         for schema in list_tool_schemas(role=subrole):
             lines += [f"[mcp_servers.parhelion.tools.{schema['name']}]", 'approval_mode = "approve"']

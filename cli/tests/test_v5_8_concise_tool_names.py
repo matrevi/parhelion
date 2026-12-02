@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import ast
 import json
+import os
+import subprocess
 import sys
 from pathlib import Path
 
@@ -55,6 +57,53 @@ def test_catalog_and_handlers_use_concise_names() -> None:
         else:
             assert handler.__name__ == f"tool_{name}"
             assert handler.__name__ in tools.__all__
+
+
+def test_catalog_and_seat_metadata_do_not_load_mcp_handlers(tmp_path) -> None:
+    script = """
+import contextlib
+import io
+import json
+from pathlib import Path
+import sys
+import tomllib
+
+sys.path.insert(0, sys.argv[1])
+from opsb_core.mcp import list_tool_schemas
+from opsb_core.mcp.roles import worker_subrole
+from opsb_core.agents.bus_store import AgentBusStore
+from opsb_core.cli_app import main
+from opsb_core.drivers.codex_appserver import render_codex_config_toml
+from opsb_core.metrics import mcp_meter
+
+workspace = Path(sys.argv[2])
+AgentBusStore(workspace).create_agent({
+    "agent_id": "reviewer", "driver": "codex", "role_label": "bench-reviewer", "problem": "Owned",
+})
+role = worker_subrole(workspace, "reviewer")
+assert role == "bench_reviewer"
+schemas = list_tool_schemas(role)
+assert len(schemas) == 26
+config = render_codex_config_toml(workspace, role="worker", agent_id="reviewer", worktree=workspace)
+approved = tomllib.loads(config)["mcp_servers"]["parhelion"]["tools"]
+assert list(approved) == [schema["name"] for schema in schemas]
+
+with contextlib.redirect_stdout(io.StringIO()) as output:
+    assert main(["mcp", "list-tools", "--json"]) == 0
+assert json.loads(output.getvalue()) == {"role": "all", "tools": list_tool_schemas(all_roles=True)}
+
+summary = mcp_meter.summarize([{"tool": name} for name in ("report", "parhelion_report", "parhelion_unknown")])
+assert {name: row["calls"] for name, row in summary["per_tool"].items()} == {"report": 2, "parhelion_unknown": 1}
+handlers = [name for name in sys.modules if name.startswith("opsb_core.mcp.handlers_")
+            or name in {"opsb_core.mcp.tools", "opsb_core.mcp.server", "opsb_core.daemon.server"}]
+assert not handlers, handlers
+"""
+    result = subprocess.run(
+        [sys.executable, "-c", script, str(CLI_DIR), str(tmp_path)],
+        cwd=CLI_DIR.parent, env={**os.environ, "PARHELION_HOME": str(tmp_path / "home")},
+        capture_output=True, text=True, timeout=15,
+    )
+    assert result.returncode == 0, result.stderr
 
 
 def test_all_legacy_aliases_resolve_and_share_role_checks(tmp_path, monkeypatch) -> None:

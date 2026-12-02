@@ -442,10 +442,10 @@ def test_auto_replace_is_off_by_default_and_uses_the_switch(env):
 # 6. role permissions ------------------------------------------------------------------------
 
 def test_recon_and_knowledge_tables_are_shorter_and_enforced(env, monkeypatch):
-    from opsb_core.mcp import tools
+    from opsb_core.mcp import roles, tools
     from opsb_core.mcp.tools import call_tool, list_tool_schemas
 
-    monkeypatch.setattr(tools, "_SUBROLE_CACHE", {})
+    monkeypatch.setattr(roles, "_SUBROLE_CACHE", {})
     worker = {t["name"] for t in list_tool_schemas(role="worker")}
     recon = {t["name"] for t in list_tool_schemas(role="recon")}
     knowledge = {t["name"] for t in list_tool_schemas(role="knowledge")}

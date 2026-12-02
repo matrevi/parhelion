@@ -19,7 +19,12 @@ from .commands.queue_cmd import run_queue, run_submit, run_test
 from .commands.replay_cmd import register_replay_subcommands
 from .commands.status_cmd import run_history, run_status
 from .commands.tools_cmd import register_fast_tools_subcommands
-from .daemon.server import run_daemon
+
+
+def run_daemon(args: argparse.Namespace) -> int:
+    from .daemon.server import run_daemon as dispatch
+
+    return dispatch(args)
 
 
 def run_bench_suite(args: argparse.Namespace) -> int:

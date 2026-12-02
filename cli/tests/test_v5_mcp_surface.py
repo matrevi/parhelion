@@ -53,7 +53,9 @@ def isolated_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setenv("HOME", str(fake_home))
     monkeypatch.setenv("PARHELION_HOME", str(tmp_path / "phome"))
     monkeypatch.setenv("PARHELION_DISABLE_DAEMON_PROXY", "1")
-    monkeypatch.setattr(tools, "_SUBROLE_CACHE", {})
+    from opsb_core.mcp import roles
+
+    monkeypatch.setattr(roles, "_SUBROLE_CACHE", {})
     return fake_home
 
 
