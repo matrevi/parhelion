@@ -47,20 +47,6 @@ struct ElfGuardResult: Codable, Identifiable, Hashable {
     let alerts: [FastAlert]
 }
 
-struct ElfBatchResponse: Codable {
-    let workspace: String
-    let count: Int
-    let redlineCount: Int
-    let warnCount: Int
-    let problems: [ElfGuardResult]
-
-    enum CodingKeys: String, CodingKey {
-        case workspace, count, problems
-        case redlineCount = "redline_count"
-        case warnCount = "warn_count"
-    }
-}
-
 struct Cold3SpikeCase: Codable, Identifiable, Hashable {
     var id: String { caseName }
     let caseName: String
@@ -181,10 +167,4 @@ struct PmuTorchCard: Codable, Hashable {
         case suggestedKbTags = "suggested_kb_tags"
         case markdownCard = "markdown_card"
     }
-}
-
-struct FastFeedbackSummary: Hashable {
-    let elf: ElfGuardResult
-    let cold3: Cold3Result
-    let pmu: PmuTorchCard?
 }

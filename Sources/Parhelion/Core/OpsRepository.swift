@@ -107,10 +107,6 @@ struct OpsRepository: Sendable {
         return JumpSubmitResult.parse(from: data, problem: problem, sha: sha)
     }
 
-    func approveSubmission(workspace: String, problem: String, sha: String, note: String) async throws {
-        _ = try await client.execute(["queue", "approve", problem, sha, "--note", note, "--workspace", workspace])
-    }
-
     func skipSubmission(workspace: String, problem: String, sha: String, reason: String) async throws {
         _ = try await client.execute(["queue", "skip", problem, sha, "--reason", reason, "--workspace", workspace])
     }
@@ -247,10 +243,6 @@ struct OpsRepository: Sendable {
         if let problem, !problem.isEmpty { args += ["--problem", problem] }
         if let driver, !driver.isEmpty { args += ["--driver", driver] }
         return try await decodeCLI(args, timeout: 10.0, allowNonZeroExit: true)
-    }
-
-    func fetchElfGuardAll(workspace: String) async throws -> ElfBatchResponse {
-        try await decodeCLI(["bench", "elf", "--workspace", workspace, "--json"], timeout: 15.0)
     }
 
     func fetchElfGuard(workspace: String, problem: String) async throws -> ElfGuardResult {

@@ -5,8 +5,7 @@ struct ResolvedActiveCard: Identifiable {
     let active: ActiveSubmissionItem
 }
 
-/// Shared animated deck displaying live local packaging/uploading, optimistic launching,
-/// settling (syncing score), and remote judging cards with continuous view identity.
+/// Shared animated deck with stable identities from packaging through judging and score sync.
 struct ActiveSubmissionsDeckView: View {
     @EnvironmentObject var store: ContestStore
     @EnvironmentObject var hotStore: HotTelemetryStore
@@ -28,15 +27,6 @@ struct ActiveSubmissionsDeckView: View {
             if seen.insert(key).inserted {
                 out.append(ResolvedActiveCard(id: key, active: active))
             }
-        }
-
-        // Optimistic cards immediately bridge click → hot-SSE pickup with zero disappearance.
-        let now = Date()
-        let launching = store.launchingSubmits.values
-            .filter { $0.expiresAt > now }
-            .sorted { $0.startedEpoch < $1.startedEpoch }
-        for item in launching where seen.insert(item.key).inserted {
-            out.append(ResolvedActiveCard(id: item.key, active: item.asActiveItem()))
         }
 
         // Settling cards stay visible as "Syncing Score" until the post-finish cold snapshot lands.
@@ -117,21 +107,16 @@ struct ActiveSubmissionCardView: View {
         let matchedSlot = pipe?.accountSlots?.first(where: { $0.id == active.accountId })
         let slotCd = clock.cooldownRemaining(endsAt: matchedSlot?.cooldownEndsEpoch ?? pipe?.cooldownEndsEpoch)
         let slotColor: Color = {
-            if active.phase == "launching" { return .accentColor }
             if active.accountId == "primary" { return .blue }
             if active.accountId.hasSuffix("-2") { return .teal }
             if active.accountId.hasSuffix("-3") { return .purple }
             return .indigo
         }()
-        let accountTag = active.phase == "launching"
-            ? lang.tr("提交中", "Submitting")
-            : active.accountLabel
-
         SurfaceCard(highlighted: true, highlightColor: slotColor, padding: 11) {
             VStack(alignment: .leading, spacing: 8) {
                 HStack(spacing: 7) {
                     ProgressView().controlSize(.small)
-                    Text(accountTag)
+                    Text(active.accountLabel)
                         .font(.system(size: 10, weight: .bold, design: .rounded))
                         .foregroundStyle(slotColor)
                         .padding(.horizontal, 6.5)
@@ -163,16 +148,14 @@ struct ActiveSubmissionCardView: View {
                         .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
                         .foregroundStyle(slotColor)
 
-                    if active.phase != "launching" {
-                        Label(
-                            slotCd > 0
-                                ? lang.tr("\(active.accountLabel) 冷却剩余: \(slotCd)s", "\(active.accountLabel) cooldown: \(slotCd)s")
-                                : lang.tr("\(active.accountLabel) 190s 冷却已就绪", "\(active.accountLabel) Ready"),
-                            systemImage: "timer"
-                        )
-                        .font(.system(size: 11, design: .monospaced))
-                        .foregroundStyle(slotCd > 0 ? .orange : .green)
-                    }
+                    Label(
+                        slotCd > 0
+                            ? lang.tr("\(active.accountLabel) 冷却剩余: \(slotCd)s", "\(active.accountLabel) cooldown: \(slotCd)s")
+                            : lang.tr("\(active.accountLabel) 190s 冷却已就绪", "\(active.accountLabel) Ready"),
+                        systemImage: "timer"
+                    )
+                    .font(.system(size: 11, design: .monospaced))
+                    .foregroundStyle(slotCd > 0 ? .orange : .green)
 
                     Spacer()
                 }
@@ -183,7 +166,6 @@ struct ActiveSubmissionCardView: View {
     private func elapsedLabel(phase: String, sec: Int) -> String {
         let dur = Formatters.duration(sec)
         switch phase {
-        case "launching": return lang.tr("正在进入发送通道: \(dur)", "Dispatching submit: \(dur)")
         case "waiting_cooldown": return lang.tr("本地排队等待: \(dur)", "Waiting cooldown: \(dur)")
         case "packaging", "uploading": return lang.tr("本地处理耗时: \(dur)", "Local stage: \(dur)")
         case "fetching_score": return lang.tr("总耗时: \(dur) (同步榜单中)", "Elapsed: \(dur) (Syncing)")
@@ -193,7 +175,6 @@ struct ActiveSubmissionCardView: View {
 
     private func phaseLabel(_ phase: String, remoteStatus: String?) -> String {
         switch phase {
-        case "launching": return lang.tr("正在启动提交…", "Launching Submit")
         case "waiting_cooldown": return lang.tr("本地等待限流冷却", "Waiting Cooldown")
         case "packaging": return lang.tr("本地校验打包中", "Packaging")
         case "uploading": return lang.tr("正在上传代码", "Uploading")
