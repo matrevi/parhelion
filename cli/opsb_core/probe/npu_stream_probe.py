@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# OPSB_STREAM_PROBE_V8
+# OPSB_STREAM_PROBE_V9
 """Persistent, strictly read-only DCMI ctypes + /proc NPU telemetry stream probe.
 
 Deployed to `~/.opsb/npu_stream_probe.py` on the remote Accel NPU host.
@@ -20,7 +20,6 @@ import os
 import pathlib
 import re
 import signal
-import subprocess
 import sys
 import threading
 import time
@@ -496,153 +495,6 @@ def read_sdk_version() -> str:
     return "9.1.0"
 
 
-def read_npu_smi_fallback() -> dict[str, Any]:
-    env = os.environ.copy()
-    driver_root = host_probe.device_text("driver_root")
-    lib_paths = [
-        f"{driver_root}/driver/lib64",
-        f"{driver_root}/driver/lib64/common",
-        f"{driver_root}/driver/lib64/driver",
-        f"{host_probe.device_text('toolchain_dir')}/latest/lib64",
-    ]
-    existing = env.get("LD_LIBRARY_PATH", "")
-    env["LD_LIBRARY_PATH"] = ":".join(lib_paths + ([existing] if existing else []))
-
-    result: dict[str, Any] = {
-        "available": False,
-        "smi_version": "",
-        "devices": [],
-        "npu_processes": [],
-        "error": None,
-    }
-    id_cache = pathlib.Path.home() / ".opsb" / "npu_id_hint"
-    hint_id = id_cache.read_text().strip() if id_cache.is_file() else "5"
-    try:
-        p_info = subprocess.Popen(["npu-smi", "info"], env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-        p_usage = subprocess.Popen(
-            ["npu-smi", "info", "-t", "usages", "-i", hint_id],
-            env=env,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-        )
-        out, err = p_info.communicate(timeout=2.5)
-        u_out, _ = p_usage.communicate(timeout=1.8)
-        u_rc = p_usage.returncode
-        if p_info.returncode != 0:
-            result["error"] = (err or out).strip()[:240]
-            return result
-    except Exception as exc:
-        result["error"] = str(exc)[:240]
-        return result
-
-    result["available"] = True
-    lines = out.splitlines()
-    for line in lines:
-        m_ver = re.search(r"npu-smi\s+([\d.]+)", line)
-        if m_ver:
-            result["smi_version"] = m_ver.group(1)
-            break
-
-    i = 0
-    while i < len(lines) - 1:
-        l1 = lines[i].strip()
-        l2 = lines[i + 1].strip()
-        if l1.startswith("|") and l2.startswith("|") and "/" in l1 and "/" in l2:
-            cols1 = [c.strip() for c in l1.strip("|").split("|")]
-            cols2 = [c.strip() for c in l2.strip("|").split("|")]
-            if len(cols1) >= 3 and len(cols2) >= 3:
-                p1 = cols1[0].split()
-                health = cols1[1]
-                m1 = cols1[2].split()
-                p2 = cols2[0].split()
-                bus_id = cols2[1]
-                m2 = cols2[2].split()
-                if len(p1) >= 2 and p1[0].isdigit() and health in ("OK", "Warning", "Error", "Alarm"):
-                    npu_id = int(p1[0])
-                    raw_name = p1[1]
-                    soc_name = raw_name if raw_name.lower().startswith("accel") else f"Accel{raw_name}"
-                    power_w = float(m1[0]) if m1 and re.match(r"^[\d.]+$", m1[0]) else None
-                    temp_c = int(float(m1[1])) if len(m1) > 1 and re.match(r"^[\d.]+$", m1[1]) else None
-                    chip_id = int(p2[0]) if p2 and p2[0].isdigit() else 0
-                    aicore_pct = int(float(m2[0])) if m2 and re.match(r"^[\d.]+$", m2[0]) else 0
-                    slashes = re.findall(r"(\d+)\s*/\s*(\d+)", cols2[2])
-                    hbm_used, hbm_total = (int(slashes[-1][0]), int(slashes[-1][1])) if slashes else (0, 65536)
-                    result["devices"].append(
-                        {
-                            "npu_id": npu_id,
-                            "chip_id": chip_id,
-                            "soc_name": soc_name,
-                            "health": health,
-                            "bus_id": bus_id,
-                            "power_w": power_w,
-                            "temp_c": temp_c,
-                            "aicore_pct": aicore_pct,
-                            "aivector_pct": 0,
-                            "hbm_bw_pct": 0,
-                            "ctrlcpu_pct": 0,
-                            "hbm_used_mib": hbm_used,
-                            "hbm_total_mib": hbm_total,
-                        }
-                    )
-                    i += 2
-                    continue
-        i += 1
-
-    for dev in result["devices"]:
-        try:
-            dev_id_str = str(dev["npu_id"])
-            if dev_id_str != hint_id:
-                u_proc = subprocess.run(
-                    ["npu-smi", "info", "-t", "usages", "-i", dev_id_str],
-                    env=env,
-                    capture_output=True,
-                    text=True,
-                    timeout=1.5,
-                )
-                cur_u_out = u_proc.stdout if u_proc.returncode == 0 else ""
-            else:
-                cur_u_out = u_out if u_rc == 0 else ""
-            for uline in cur_u_out.splitlines():
-                if ":" not in uline:
-                    continue
-                k, v = [s.strip() for s in uline.split(":", 1)]
-                if not v.isdigit():
-                    continue
-                ival = int(v)
-                kl = k.lower()
-                if "aivector usage rate" in kl:
-                    dev["aivector_pct"] = ival
-                elif "aicore usage rate" in kl:
-                    dev["aicore_pct"] = max(dev["aicore_pct"], ival)
-                elif "hbm bandwidth usage rate" in kl:
-                    dev["hbm_bw_pct"] = ival
-                elif "ctrlcpu usage rate" in kl:
-                    dev["ctrlcpu_pct"] = ival
-        except Exception:
-            pass
-
-    in_proc_table = False
-    for line in lines:
-        if "Process id" in line and "Process name" in line:
-            in_proc_table = True
-            continue
-        if in_proc_table and line.strip().startswith("|"):
-            if "No running processes" in line:
-                break
-            cols = [c.strip() for c in line.strip().strip("|").split("|")]
-            if len(cols) >= 4 and cols[1].isdigit():
-                result["npu_processes"].append(
-                    {
-                        "npu_chip": cols[0],
-                        "pid": int(cols[1]),
-                        "name": cols[2],
-                        "memory_mib": int(cols[3]) if cols[3].isdigit() else 0,
-                    }
-                )
-    return result
-
-
 def _read_single_proc(pid: int, uptime_s: float, clk_tck: int) -> dict[str, Any] | None:
     try:
         with open(f"/proc/{pid}/stat", "r", encoding="utf-8", errors="replace") as fh:
@@ -903,7 +755,7 @@ class StreamProbeSession:
         with self._smi_lock:
             if not force and self._smi_cache is not None and (now - self._smi_cache_ts) < 3.0:
                 return self._smi_cache
-        fresh = read_npu_smi_fallback()
+        fresh = host_probe.read_npu_smi(persist_id_hint=False)
         with self._smi_lock:
             self._smi_cache = fresh
             self._smi_cache_ts = time.monotonic()

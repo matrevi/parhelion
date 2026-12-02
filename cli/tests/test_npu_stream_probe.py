@@ -111,7 +111,7 @@ class TestNpuStreamProbe(unittest.TestCase):
         }
         with (
             mock.patch.object(sp.DcmiProbe, "init", return_value=False),
-            mock.patch.object(sp, "read_npu_smi_fallback", return_value=fake_smi) as m_smi,
+            mock.patch.object(npu_probe, "read_npu_smi", return_value=fake_smi) as m_smi,
             mock.patch.object(sp, "read_locks_procfs", return_value=[]),
             mock.patch.object(sp, "read_processes_procfs", return_value={}),
             mock.patch.object(sp, "_parse_proc_stat", return_value={"cpu": (100, 200)}),
@@ -125,7 +125,7 @@ class TestNpuStreamProbe(unittest.TestCase):
             self.assertEqual(f1["primary_npu"]["power_w"], 98.5)
             self.assertEqual(f1["primary_npu"]["aivector_pct"], 44)
             # Second call within 3s must hit in-memory cache without re-spawning npu-smi
-            self.assertEqual(m_smi.call_count, 1)
+            m_smi.assert_called_once_with(persist_id_hint=False)
 
     def test_dcmi_backend_and_stream_ndjson(self) -> None:
         fake_dcmi_payload = {

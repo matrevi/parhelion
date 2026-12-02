@@ -313,7 +313,8 @@ def read_sdk_version() -> str:
     return "9.1.0"
 
 
-def read_npu_smi() -> dict[str, Any]:
+def read_npu_smi(*, persist_id_hint: bool = True) -> dict[str, Any]:
+    """Sample devices and processes, optionally updating the one-shot device ID hint."""
     env = os.environ.copy()
     driver_root = device_text("driver_root")
     lib_paths = [
@@ -414,9 +415,10 @@ def read_npu_smi() -> dict[str, Any]:
     for dev in result["devices"]:
         try:
             dev_id_str = str(dev["npu_id"])
-            if dev_id_str != hint_id:
+            if persist_id_hint and (dev_id_str != hint_id or not id_cache.is_file()):
                 id_cache.parent.mkdir(parents=True, exist_ok=True)
                 id_cache.write_text(dev_id_str)
+            if dev_id_str != hint_id:
                 u_proc = subprocess.run(
                     ["npu-smi", "info", "-t", "usages", "-i", dev_id_str],
                     env=env,
@@ -426,9 +428,6 @@ def read_npu_smi() -> dict[str, Any]:
                 )
                 cur_u_out = u_proc.stdout if u_proc.returncode == 0 else ""
             else:
-                if not id_cache.is_file():
-                    id_cache.parent.mkdir(parents=True, exist_ok=True)
-                    id_cache.write_text(dev_id_str)
                 cur_u_out = u_out if u_rc == 0 else ""
             for uline in cur_u_out.splitlines():
                 if ":" not in uline:

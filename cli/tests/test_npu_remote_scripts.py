@@ -34,7 +34,29 @@ def _fake_ssh(calls: list[list[str]]):
 
 def test_deployed_probes_run_without_the_cli_package(monkeypatch, tmp_path):
     monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("OPSB_DEVICE_ISOLATED", "1")  # Force the CLI fallback without a driver library.
     monkeypatch.delenv("PYTHONPATH", raising=False)
+    tools = tmp_path / "bin"
+    tools.mkdir()
+    smi = tools / "npu-smi"
+    smi.write_text(
+        '#!/bin/sh\n'
+        'printf "%s\\n" "$*" >> "$HOME/smi-calls"\n'
+        'if [ "$#" -eq 1 ]; then\n'
+        "cat <<'INFO'\n"
+        "npu-smi 25.5.0\n"
+        "| 7 AccelX | OK | 93.4 42 0 / 0 |\n"
+        "| 0 | 0000:08:00.0 | 10 0 / 0 1500 / 65536 |\n"
+        "| NPU Chip | Process id | Process name | Memory (MiB) |\n"
+        "| 7 0 | 4242 | python3 | 128 |\n"
+        "INFO\n"
+        'elif [ "$5" = 7 ]; then\n'
+        'printf "Aivector Usage Rate: 45\\nAicore Usage Rate: 16\\n"\n'
+        "fi\n",
+        encoding="utf-8",
+    )
+    smi.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{tools}{os.pathsep}{os.environ['PATH']}")
     monkeypatch.setattr(npu_service.subprocess, "run", _fake_ssh([]))
     installed = npu_service.deploy_probe("npu-test")
 
@@ -44,6 +66,18 @@ def test_deployed_probes_run_without_the_cli_package(monkeypatch, tmp_path):
     assert PROBE_VERSION_MARKER in (deployed / "npu_stream_probe.py").read_text().splitlines()[1]
     stream = installed["probe"]
     assert isinstance(stream["tasks"], list) and isinstance(stream["die_locks"], list)
+    assert stream["probe_backend"] == "npu-smi"
+    assert stream["primary_npu"]["npu_id"] == 7
+    assert stream["primary_npu"]["aivector_pct"] == 45
+    calls = tmp_path / "smi-calls"
+    assert "info -t usages -i 5" in calls.read_text().splitlines()
+    hint = deployed / "npu_id_hint"
+    assert not hint.exists()
+    hint.write_text("6", encoding="utf-8")
+    _REAL_RUN([sys.executable, str(deployed / "npu_stream_probe.py"), "--once"],
+              cwd=tmp_path, capture_output=True, text=True, timeout=8, check=True)
+    assert "info -t usages -i 6" in calls.read_text().splitlines()
+    assert hint.read_text() == "6"
 
     # The pre-stream fallback was a standalone file. Keep that upgrade path exercised.
     (deployed / "npu_stream_probe.py").unlink()
@@ -51,6 +85,10 @@ def test_deployed_probes_run_without_the_cli_package(monkeypatch, tmp_path):
                        cwd=tmp_path, capture_output=True, text=True, timeout=8, check=True)
     snapshot = json.loads(legacy.stdout)
     assert isinstance(snapshot["tasks"], list) and isinstance(snapshot["die_locks"], list)
+    assert snapshot["smi_version"] == stream["smi_version"] == "25.5.0"
+    assert snapshot["primary_npu"] == stream["primary_npu"]
+    assert snapshot["npu_processes"] == stream["npu_processes"]
+    assert hint.read_text() == "7"
 
 
 def test_cancel_kills_the_task_through_a_joined_command_line(monkeypatch):

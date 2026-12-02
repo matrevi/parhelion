@@ -278,7 +278,7 @@ def test_v3_014_stream_probe_deduplicates_pid_trees_and_lanes(tmp_path: Path) ->
     ]
     with (
         mock.patch.object(sp.DcmiProbe, "init", return_value=False),
-        mock.patch.object(sp, "read_npu_smi_fallback", return_value=fake_smi),
+        mock.patch.object(sp.host_probe, "read_npu_smi", return_value=fake_smi),
         mock.patch.object(sp, "read_locks_procfs", return_value=locks),
         mock.patch.object(sp, "read_processes_procfs", return_value=procs),
         mock.patch.object(sp, "_parse_proc_stat", return_value={"cpu": (100, 200)}),
