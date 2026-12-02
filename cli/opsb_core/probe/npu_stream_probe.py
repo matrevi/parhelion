@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# OPSB_STREAM_PROBE_V10
+# OPSB_STREAM_PROBE_V11
 """Persistent, strictly read-only DCMI ctypes + /proc NPU telemetry stream probe.
 
 Deployed to `~/.opsb/npu_stream_probe.py` on the remote Accel NPU host.
@@ -464,18 +464,7 @@ def read_memory() -> dict[str, Any]:
                         break
     except Exception:
         pass
-    total_kib = info.get("MemTotal", 0)
-    avail_kib = info.get("MemAvailable", info.get("MemFree", 0))
-    cached_kib = info.get("Buffers", 0) + info.get("Cached", 0) + info.get("SReclaimable", 0)
-    used_kib = max(0, total_kib - avail_kib)
-    return {
-        "total_mib": round(total_kib / 1024),
-        "used_mib": round(used_kib / 1024),
-        "available_mib": round(avail_kib / 1024),
-        "total_gib": round(total_kib / (1024 * 1024), 1),
-        "used_gib": round(used_kib / (1024 * 1024), 1),
-        "cached_gib": round(cached_kib / (1024 * 1024), 1),
-    }
+    return host_probe.project_memory(info)
 
 
 def read_sdk_version() -> str:
@@ -762,18 +751,7 @@ class StreamProbeSession:
             return fresh
 
     def _read_cpu_and_load_mem(self) -> dict[str, Any]:
-        load_1, load_5, load_15 = 0.0, 0.0, 0.0
-        running_procs, total_procs = 0, 0
-        try:
-            with open("/proc/loadavg", "r", encoding="utf-8", errors="replace") as fh:
-                parts = fh.read().split()
-            load_1, load_5, load_15 = float(parts[0]), float(parts[1]), float(parts[2])
-            if "/" in parts[3]:
-                r_s, t_s = parts[3].split("/", 1)
-                running_procs, total_procs = int(r_s), int(t_s)
-        except Exception:
-            pass
-
+        load = host_probe.read_load_average(errors="replace")
         cur_stat = _parse_proc_stat()
         if self._prev_cpu_stat is None:
             self._prev_cpu_stat = cur_stat
@@ -782,26 +760,7 @@ class StreamProbeSession:
         prev_stat = self._prev_cpu_stat
         self._prev_cpu_stat = cur_stat
 
-        def calc_pct(key: str) -> float:
-            if key not in cur_stat or key not in prev_stat:
-                return 0.0
-            c_idle, c_tot = cur_stat[key]
-            p_idle, p_tot = prev_stat[key]
-            dt = c_tot - p_tot
-            if dt <= 0:
-                return 0.0
-            return round(max(0.0, min(100.0, (1.0 - (c_idle - p_idle) / dt) * 100.0)), 1)
-
-        return {
-            "cores": self.cores,
-            "load_1m": round(load_1, 2),
-            "load_5m": round(load_5, 2),
-            "load_15m": round(load_15, 2),
-            "running_threads": running_procs,
-            "total_threads": total_procs,
-            "usage_pct": calc_pct("cpu"),
-            "per_core_pct": [calc_pct(f"cpu{i}") for i in range(self.cores)],
-        }
+        return host_probe.project_cpu_load(self.cores, cur_stat, prev_stat, load)
 
     def _get_procs_snapshot(self, hint_pids: set[int] | None = None) -> dict[int, dict[str, Any]]:
         if not self.stream_mode:

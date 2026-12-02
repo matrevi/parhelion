@@ -15,7 +15,7 @@ import re
 import stat
 import subprocess
 import time
-from typing import Any
+from typing import Any, Mapping, Sequence
 
 # --------------------------------------------------------------------------- #
 # Deployment facts (SoC, toolchain, driver and remote work roots)
@@ -209,19 +209,53 @@ def _parse_proc_stat() -> dict[str, tuple[int, int]]:
     return out
 
 
-def read_cpu_and_load() -> dict[str, Any]:
-    cores = os.cpu_count() or 1
+def read_load_average(*, errors: str | None = None) -> dict[str, float | int]:
     load_1, load_5, load_15 = 0.0, 0.0, 0.0
     running_procs, total_procs = 0, 0
     try:
-        parts = pathlib.Path("/proc/loadavg").read_text().split()
+        parts = pathlib.Path("/proc/loadavg").read_text(errors=errors).split()
         load_1, load_5, load_15 = float(parts[0]), float(parts[1]), float(parts[2])
         if "/" in parts[3]:
             r_s, t_s = parts[3].split("/", 1)
             running_procs, total_procs = int(r_s), int(t_s)
     except Exception:
         pass
+    return {
+        "load_1m": round(load_1, 2),
+        "load_5m": round(load_5, 2),
+        "load_15m": round(load_15, 2),
+        "running_threads": running_procs,
+        "total_threads": total_procs,
+    }
 
+
+def project_cpu_load(
+    cores: int,
+    current: dict[str, tuple[int, int]],
+    previous: Mapping[str, Sequence[int]],
+    load: dict[str, float | int],
+) -> dict[str, Any]:
+    def calc_pct(key: str) -> float:
+        if key not in current or key not in previous:
+            return 0.0
+        cur_idle, cur_total = current[key]
+        prev_idle, prev_total = previous[key][0], previous[key][1]
+        elapsed = cur_total - prev_total
+        if elapsed <= 0:
+            return 0.0
+        return round(max(0.0, min(100.0, (1.0 - (cur_idle - prev_idle) / elapsed) * 100.0)), 1)
+
+    return {
+        "cores": cores,
+        **load,
+        "usage_pct": calc_pct("cpu"),
+        "per_core_pct": [calc_pct(f"cpu{i}") for i in range(cores)],
+    }
+
+
+def read_cpu_and_load() -> dict[str, Any]:
+    cores = os.cpu_count() or 1
+    load = read_load_average()
     # Compute overall & per-core % from /proc/stat delta
     state_dir = pathlib.Path.home() / ".opsb"
     prev_file = state_dir / "cpu_stat_prev.json"
@@ -245,28 +279,21 @@ def read_cpu_and_load() -> dict[str, Any]:
     except Exception:
         pass
 
-    def calc_pct(key: str) -> float:
-        if key not in cur_stat or key not in prev_stat:
-            return 0.0
-        c_idle, c_tot = cur_stat[key]
-        p_idle, p_tot = prev_stat[key][0], prev_stat[key][1]
-        dt = c_tot - p_tot
-        if dt <= 0:
-            return 0.0
-        return round(max(0.0, min(100.0, (1.0 - (c_idle - p_idle) / dt) * 100.0)), 1)
+    return project_cpu_load(cores, cur_stat, prev_stat, load)
 
-    usage_pct = calc_pct("cpu")
-    per_core = [calc_pct(f"cpu{i}") for i in range(cores)]
 
+def project_memory(info: dict[str, int]) -> dict[str, int | float]:
+    total_kib = info.get("MemTotal", 0)
+    avail_kib = info.get("MemAvailable", info.get("MemFree", 0))
+    cached_kib = info.get("Buffers", 0) + info.get("Cached", 0) + info.get("SReclaimable", 0)
+    used_kib = max(0, total_kib - avail_kib)
     return {
-        "cores": cores,
-        "load_1m": round(load_1, 2),
-        "load_5m": round(load_5, 2),
-        "load_15m": round(load_15, 2),
-        "running_threads": running_procs,
-        "total_threads": total_procs,
-        "usage_pct": usage_pct,
-        "per_core_pct": per_core,
+        "total_mib": round(total_kib / 1024),
+        "used_mib": round(used_kib / 1024),
+        "available_mib": round(avail_kib / 1024),
+        "total_gib": round(total_kib / (1024 * 1024), 1),
+        "used_gib": round(used_kib / (1024 * 1024), 1),
+        "cached_gib": round(cached_kib / (1024 * 1024), 1),
     }
 
 
@@ -282,18 +309,7 @@ def read_memory() -> dict[str, Any]:
                 info[k.strip()] = int(num)  # KiB
     except Exception:
         pass
-    total_kib = info.get("MemTotal", 0)
-    avail_kib = info.get("MemAvailable", info.get("MemFree", 0))
-    cached_kib = info.get("Buffers", 0) + info.get("Cached", 0) + info.get("SReclaimable", 0)
-    used_kib = max(0, total_kib - avail_kib)
-    return {
-        "total_mib": round(total_kib / 1024),
-        "used_mib": round(used_kib / 1024),
-        "available_mib": round(avail_kib / 1024),
-        "total_gib": round(total_kib / (1024 * 1024), 1),
-        "used_gib": round(used_kib / (1024 * 1024), 1),
-        "cached_gib": round(cached_kib / (1024 * 1024), 1),
-    }
+    return project_memory(info)
 
 
 def read_sdk_version() -> str:

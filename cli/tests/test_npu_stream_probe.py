@@ -8,6 +8,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
 CLI_DIR = Path(__file__).resolve().parents[1]
@@ -19,6 +20,32 @@ from opsb_core.probe import npu_stream_probe as sp  # noqa: E402
 
 
 class TestNpuStreamProbe(unittest.TestCase):
+    def test_cpu_projection_preserves_stream_and_persisted_samples(self) -> None:
+        previous = {"cpu": (100, 200), "cpu0": (60, 100)}
+        current = {"cpu": (110, 240), "cpu0": (70, 115), "cpu1": (50, 90)}
+        session = SimpleNamespace(cores=2, _prev_cpu_stat=previous)
+        load = {"load_1m": 1.25, "load_5m": 1.0, "load_15m": 0.75,
+                "running_threads": 2, "total_threads": 100}
+        with tempfile.TemporaryDirectory() as tmp:
+            history = Path(tmp) / ".opsb" / "cpu_stat_prev.json"
+            history.parent.mkdir()
+            original = json.dumps({"ts": 999, "stat": previous})
+            history.write_text(original)
+            with (
+                mock.patch.object(Path, "home", return_value=Path(tmp)),
+                mock.patch.object(npu_probe.time, "time", return_value=1000),
+                mock.patch.object(npu_probe.os, "cpu_count", return_value=2),
+                mock.patch.object(npu_probe, "read_load_average", return_value=load),
+                mock.patch.object(npu_probe, "_parse_proc_stat", return_value=current),
+                mock.patch.object(sp, "_parse_proc_stat", return_value=current),
+            ):
+                streamed = sp.StreamProbeSession._read_cpu_and_load_mem(session)
+                self.assertEqual(session._prev_cpu_stat, current)
+                self.assertEqual(history.read_text(), original)
+                self.assertEqual(npu_probe.read_cpu_and_load(), streamed)
+                self.assertEqual(json.loads(history.read_text())["stat"], {key: list(ticks) for key, ticks in current.items()})
+            self.assertEqual(streamed, {"cores": 2, **load, "usage_pct": 75.0, "per_core_pct": [33.3, 0.0]})
+
     def test_deployed_probes_use_read_only_standalone_boundaries(self) -> None:
         for probe in (npu_probe, sp):
             with self.subTest(probe=probe.__name__):
