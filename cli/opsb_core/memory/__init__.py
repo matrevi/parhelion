@@ -15,7 +15,7 @@ Submodules (stdlib, hot-reload safe):
 """
 from __future__ import annotations
 
-from typing import Any
+from ..config import collective_memory_settings as settings
 
 from .crystals import (
     consolidate_crystal,
@@ -77,20 +77,6 @@ from .whisper import (
     mark_whisper_attributed,
     select_contrastive_triad,
 )
-
-
-def settings(cfg: dict[str, Any] | None = None) -> dict[str, Any]:
-    """``collective_memory`` config merged over ``config.DEFAULT_CONFIG`` defaults."""
-    from .. import config as _cfg
-    base = dict(_cfg.DEFAULT_CONFIG.get("collective_memory") or {})
-    try:
-        doc = cfg if cfg is not None else _cfg.ConfigRepository.load()
-    except Exception:
-        doc = {}
-    section = doc.get("collective_memory") if isinstance(doc, dict) else None
-    if isinstance(section, dict):
-        base.update(section)
-    return base
 
 
 __all__ = [

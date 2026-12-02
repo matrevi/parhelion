@@ -87,6 +87,26 @@ def _seed_receipt(ws: Path, problem: str, sha: str, score: float = 55.0) -> None
         fh.write(json.dumps({"title": problem, "sha": sha, "status": "Pass", "score": score}) + "\n")
 
 
+def test_memory_settings_merge_defaults_at_the_config_boundary(monkeypatch):
+    from opsb_core.memory import settings
+
+    assert settings is _cfg.collective_memory_settings
+    defaults = _cfg.DEFAULT_CONFIG["collective_memory"]
+    assert settings({"collective_memory": {"enabled": not defaults["enabled"]}}) == {
+        **defaults, "enabled": not defaults["enabled"],
+    }
+    assert settings({"collective_memory": None}) == defaults
+
+    def unreadable_config():
+        raise OSError("config no longer readable")
+
+    monkeypatch.setattr(_cfg.ConfigRepository, "load", unreadable_config)
+    fallback = settings()
+    assert fallback == defaults
+    fallback["enabled"] = not fallback["enabled"]
+    assert settings()["enabled"] == defaults["enabled"]
+
+
 # ---------------------------------------------------------------- 1. Crystal CRUD & Mem0 Consolidation
 
 def test_crystal_token_cap_crud_and_anti_poisoning(ws):

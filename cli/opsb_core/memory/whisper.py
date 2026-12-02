@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any
 
 from .. import config as _cfg
+from ..config import collective_memory_settings
 from ..ledger.auto import guard
 from . import bandit, graph_store
 from .crystals import load_crystals, locked, memory_root, text_similarity
@@ -26,18 +27,6 @@ from .stigmergy import on_delivery
 _SHINGLE_RE = re.compile(r"[a-z0-9_]+|[\u4e00-\u9fff]{2,}", re.I)
 _PASS_OUTCOMES = frozenset({"better", "neutral", "noise", "worse", "pass", "Pass", "PASS"})
 _FAIL_OUTCOMES = frozenset({"compile_fail", "WA", "RE", "TLE", "ERROR", "failed"})
-
-
-def _memory_settings(cfg: dict[str, Any] | None = None) -> dict[str, Any]:
-    base = dict(_cfg.DEFAULT_CONFIG.get("collective_memory") or {})
-    try:
-        doc = cfg if cfg is not None else _cfg.ConfigRepository.load()
-    except Exception:
-        doc = {}
-    sec = doc.get("collective_memory") if isinstance(doc, dict) else None
-    if isinstance(sec, dict):
-        base.update(sec)
-    return base
 
 
 def _state_path(ws: Path | str) -> Path:
@@ -368,7 +357,7 @@ def build_whisper_for_worker(
     now: datetime.datetime | None = None,
 ) -> dict[str, Any] | None:
     """Build (and optionally record delivery of) a Contrastive WhisperCard for a worker."""
-    s = _memory_settings()
+    s = collective_memory_settings()
     if not s.get("enabled", True) or not s.get("whisper_enabled", True):
         return None
     cur_now = now or _cfg.utc_now()

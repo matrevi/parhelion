@@ -472,6 +472,19 @@ class ConfigRepository:
         return cwd
 
 
+def collective_memory_settings(cfg: dict[str, Any] | None = None) -> dict[str, Any]:
+    """``collective_memory`` config merged over ``config.DEFAULT_CONFIG`` defaults."""
+    base = dict(DEFAULT_CONFIG.get("collective_memory") or {})
+    try:
+        doc = cfg if cfg is not None else ConfigRepository.load()
+    except Exception:
+        doc = {}
+    section = doc.get("collective_memory") if isinstance(doc, dict) else None
+    if isinstance(section, dict):
+        base.update(section)
+    return base
+
+
 def ensure_scheduler_path() -> str:
     """Put the repository root on ``sys.path`` so ``scheduler.*`` imports work from ``opsb``.
 
