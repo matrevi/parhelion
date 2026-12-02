@@ -38,7 +38,7 @@ _EXPORTS = {
     "PROBLEM_DIFFICULTY": "estimator",
     "STATUS_TAGS": "gate",
     "CircuitBreakerStatus": "gate",
-    "GateConfig": "gate",
+    "GateConfig": "gate_config",
     "GateVerdict": "gate",
     "NpuTask": "npu_scheduler",
     "NpuTaskScheduler": "npu_scheduler",
@@ -50,7 +50,7 @@ _EXPORTS = {
     "ScoreEstimator": "estimator",
     "StageResult": "gate",
     "SubmissionGate": "gate",
-    "parse_validation_perf": "estimator",
+    "parse_validation_perf": "timing",
     "project_capped_simplex": "calibration",
     "resolve_sha": "estimator",
 }

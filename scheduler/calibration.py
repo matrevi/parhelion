@@ -51,7 +51,6 @@ from .estimator import (
     ScoreEstimator,
     _code_fingerprint,
     _parse_iso,
-    parse_validation_perf,
     resolve_sha,
 )
 from .case_reference import has_reference
@@ -60,7 +59,7 @@ from .parhelion_paths import (
     workspace_bench_specs_dir,
 )
 from .suite import formal_evidence
-from .timing import normalize_validation_cases
+from .timing import normalize_validation_cases, parse_validation_perf
 
 
 STRATA_ORDER: tuple[tuple[str, str, float], ...] = (
@@ -261,19 +260,14 @@ class BenchmarkCalibrator:
         }
 
     @staticmethod
-    def _detect_profiler_regime(res_json_path: pathlib.Path, log_text: str) -> str:
+    def _detect_profiler_regime(result: dict[str, Any], log_text: str) -> str:
         """Identify measurement regime so fast single-session l0 timings never mix blindly with legacy PMU runs."""
-        if res_json_path.is_file():
-            try:
-                rd = json.loads(res_json_path.read_text())
-                reg = rd.get("profiler_regime")
-                if isinstance(reg, str) and reg:
-                    return reg
-                if rd.get("phase_c_cpu_sec") is not None:
-                    return "fast_single_session_l0"
-            except Exception:
-                pass
-        if "[PHASE-C] Lock-free verify + profiler parse" in log_text or "fast_profiler" in log_text:
+        regime = result.get("profiler_regime")
+        if isinstance(regime, str) and regime:
+            return regime
+        if (result.get("phase_c_cpu_sec") is not None
+                or "[PHASE-C] Lock-free verify + profiler parse" in log_text
+                or "fast_profiler" in log_text):
             return "fast_single_session_l0"
         return "legacy_multiproc_pmu"
 
@@ -389,17 +383,11 @@ class BenchmarkCalibrator:
         rj_path = res_dir / sha / "result.json"
         backfill = self._backfill_pairings(title, sha)
 
-        rj_data: dict[str, Any] = {}
-        if read_result and rj_path.is_file():
-            try:
-                rj_data = json.loads(rj_path.read_text())
-            except Exception:
-                rj_data = {}
-
         vlog_text = vlog.read_text(errors="replace") if vlog.is_file() else ""
         best_perf = parse_validation_perf(vlog_text) if vlog_text else None
-        best_regime = self._detect_profiler_regime(rj_path, vlog_text) if best_perf is not None else "none"
-        best_rj = rj_data
+        rj_data = read_doc(rj_path) if read_result or best_perf is not None else {}
+        best_regime = self._detect_profiler_regime(rj_data, vlog_text) if best_perf is not None else "none"
+        best_rj = rj_data if read_result else {}
 
         needs_sibling = allow_future_siblings and (
             best_perf is None
@@ -421,11 +409,8 @@ class BenchmarkCalibrator:
                     cvlog = cand_rj.parent / "validation.log"
                     if c_sha == sha or len(c_sha) != 40 or not cvlog.is_file():
                         continue
-                    try:
-                        c_rj_d = json.loads(cand_rj.read_text())
-                        if c_rj_d.get("exit_code") != 0:
-                            continue
-                    except Exception:
+                    c_rj_d = read_doc(cand_rj)
+                    if c_rj_d.get("exit_code") != 0:
                         continue
                     if _code_fingerprint(repo, c_sha) != fp:
                         continue
@@ -433,7 +418,7 @@ class BenchmarkCalibrator:
                     if target_soc and f"RUNTIME_SOC={target_soc}" not in ctxt:
                         continue
                     cp = parse_validation_perf(ctxt)
-                    c_reg = self._detect_profiler_regime(cand_rj, ctxt)
+                    c_reg = self._detect_profiler_regime(c_rj_d, ctxt)
                     cand_key = (
                         1 if (cp["profiler_cases"] and c_reg == "fast_single_session_l0") else 0,
                         1 if cp["profiler_cases"] else 0,

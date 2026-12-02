@@ -1,3 +1,7 @@
+import subprocess
+import sys
+from pathlib import Path
+
 from scripts.architecture_audit import directory_naming_issues, import_edges, reachable
 
 
@@ -64,3 +68,35 @@ def test_case_specs_and_report_checks_do_not_import_the_runner():
     for module in ("scheduler.case_reference", "scheduler.suite", "scheduler.cpu_sim", "scheduler.case_feedback"):
         assert "scheduler.case_bench" not in reachable(graph, module), module
     assert "scheduler.calibration" not in reachable(graph, "scheduler.case_bench")
+
+
+def test_timing_diagnostics_do_not_import_the_score_estimator():
+    graph = import_edges()
+    for module in (
+        "scheduler.timing",
+        "opsb_core.fast_feedback.common",
+        "opsb_core.commands.tools_cmd",
+        "opsb_core.services.breakthrough_service",
+    ):
+        assert "scheduler.estimator" not in reachable(graph, module), module
+
+
+def test_opsb_pmu_entrypoint_does_not_load_gate_execution(tmp_path):
+    entrypoint = Path(__file__).resolve().parents[1] / "opsb"
+    run = """
+import runpy
+import sys
+
+sys.argv = sys.argv[1:]
+try:
+    runpy.run_path(sys.argv[0], run_name="__main__")
+except SystemExit as exc:
+    assert exc.code == 0, exc.code
+assert "scheduler.gate" not in sys.modules
+assert "scheduler.estimator" not in sys.modules
+"""
+    subprocess.run(
+        [sys.executable, "-c", run, str(entrypoint), "bench", "pmu", "Op",
+         "--workspace", str(tmp_path), "--json"],
+        cwd=tmp_path, check=True, capture_output=True, text=True,
+    )

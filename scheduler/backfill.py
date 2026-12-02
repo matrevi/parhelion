@@ -71,9 +71,8 @@ import subprocess
 import time
 from typing import Any, Callable
 
-from .estimator import _parse_iso, parse_validation_perf
 from .parhelion_paths import atomic_write_json, device_setting, read_json_safe, sanitize_json_value
-from .timing import normalize_validation_cases
+from .timing import normalize_validation_cases, parse_validation_perf
 
 
 # --------------------------------------------------------------------------------------

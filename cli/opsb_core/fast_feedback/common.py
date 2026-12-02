@@ -4,14 +4,13 @@ from __future__ import annotations
 import json
 import os
 import subprocess
-import sys
 from pathlib import Path
 from typing import Any
 
 from .. import config as _cfg_mod
-from ..config import SUPERVISOR_ROOT, read_json, workspace_id
+from ..config import ensure_scheduler_path, read_json, workspace_id
 from ..device_env import device_text
-from ..services.contest_service import resolve_workspace_meta
+from ..services.workspace_meta import resolve_workspace_meta
 
 DEFAULT_ELF_THRESHOLDS: dict[str, float | int] = {
     "hot_symbol_warn_bytes": 16384,
@@ -52,23 +51,6 @@ _DTYPE_ALIASES: dict[str, str] = {
     "i8": "int8", "int8": "int8",
     "u8": "uint8", "uint8": "uint8",
 }
-
-_EMPTY_PERF_PARSE: dict[str, Any] = {
-    "cases": {},
-    "profiler_cases": {},
-    "profiler_min_cases": {},
-    "profiler_max_cases": {},
-    "profiler_first_iter_cases": {},
-    "profiler_block_dims": {},
-    "kernel_binary_stats": {},
-    "cold_start_stats": {},
-    "torch_cases": {},
-    "prof_kernel_stats": {},
-    "prof_summary": {},
-    "runtime_soc": None,
-    "source": "none",
-}
-
 
 def _parhelion_home() -> Path:
     """Resolve Parhelion home dynamically so PARHELION_HOME/OPSB_HOME test overrides work."""
@@ -131,17 +113,16 @@ def _to_ratio(val: Any) -> float | None:
 
 
 def _parse_validation_perf_safe(log_text: str) -> dict[str, Any]:
-    """Use `scheduler.estimator.parse_validation_perf` with safe fallback."""
+    """Read timing fields when a validation log and its parser are available."""
     if not log_text:
-        return {k: (dict(v) if isinstance(v, dict) else v) for k, v in _EMPTY_PERF_PARSE.items()}
+        return {}
     try:
-        if str(SUPERVISOR_ROOT) not in sys.path:
-            sys.path.insert(0, str(SUPERVISOR_ROOT))
-        from scheduler.estimator import parse_validation_perf  # type: ignore
+        ensure_scheduler_path()
+        from scheduler.timing import parse_validation_perf
 
         return parse_validation_perf(log_text)
     except Exception:
-        return {k: (dict(v) if isinstance(v, dict) else v) for k, v in _EMPTY_PERF_PARSE.items()}
+        return {}
 
 
 def _resolve_problem_info(workspace: Path, title: str) -> tuple[str, Path]:

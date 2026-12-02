@@ -31,7 +31,8 @@ from .backfill import BackfillScheduler, offline_npu_sentinel
 from .bench_evolution import compute_spearman
 from .calibration import BenchmarkCalibrator
 from .estimator import ScoreEstimate, ScoreEstimator, _parse_iso, resolve_sha
-from .gate import SUBMIT_MODES, GateConfig, QuotaStatus, SubmissionGate, parse_problem_budgets
+from .gate import QuotaStatus, SubmissionGate
+from .gate_config import SUBMIT_MODES, GateConfig, parse_problem_budgets
 from . import candidate_archive, case_map, close_sweep, judge_align_cmd, judge_cases, receipts, submit_intent
 from .npu_scheduler import NpuTaskScheduler
 from .parhelion_paths import (

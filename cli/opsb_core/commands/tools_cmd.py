@@ -15,7 +15,7 @@ from ..fast_feedback import (
     evaluate_elf_guard,
     scaffold_bench_specs,
 )
-from ..services.contest_service import resolve_workspace_meta
+from ..services.workspace_meta import resolve_workspace_meta
 
 
 def _list_workspace_problems(ws: Path) -> list[str]:

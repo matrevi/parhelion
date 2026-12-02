@@ -12,6 +12,7 @@ import pytest
 from scheduler import (case_bench as bench, case_calibration, case_map, harness_check, hidden_final,
                        plausibility, predict_interval, verdicts)
 from scheduler import suite as suites
+from scheduler.calibration import BenchmarkCalibrator
 from scheduler.gate import GateConfig, SubmissionGate
 from scheduler.tests.test_case_bench import FAKE_SSH
 
@@ -57,6 +58,55 @@ def device(problem, monkeypatch):
 
 
 # --- R1 item 1: timing ownership -------------------------------------------------------------
+
+@pytest.mark.parametrize("result", ["[]", "null", "{"])
+def test_bad_report_does_not_discard_validation_log(tmp_path, monkeypatch, result):
+    sha = "a" * 40
+    run = tmp_path / "results" / "Op" / sha
+    run.mkdir(parents=True)
+    (run / "result.json").write_text(result)
+    (run / "validation.log").write_text(
+        "[PHASE-C] Lock-free verify + profiler parse\nMS_PROF case=tiny median=3.4 min=3.2\n"
+    )
+    cal = BenchmarkCalibrator(tmp_path)
+    monkeypatch.setattr(cal, "_backfill_pairings", lambda title, sha: None)
+
+    telemetry = cal._extract_full_telemetry("Op", sha, target_soc=None, allow_future_siblings=False)
+
+    assert telemetry["raw_cases"] == {"tiny": 3.4}
+    assert telemetry["regime"] == "fast_single_session_l0"
+
+
+def test_calibration_reuses_each_parsed_result_for_regime_and_telemetry(tmp_path, monkeypatch):
+    cal = BenchmarkCalibrator(tmp_path)
+    monkeypatch.setattr(cal, "_backfill_pairings", lambda title, sha: None)
+    monkeypatch.setattr("scheduler.calibration._code_fingerprint", lambda repo, sha: "same")
+    sha = "a" * 40
+    result_dir = tmp_path / "results" / "Op"
+    pinned, sibling = result_dir / sha, result_dir / ("b" * 40)
+    for folder, median, metadata in (
+        (pinned, "6.0", {"profiler_regime": "legacy_multiproc_pmu"}),
+        (sibling, "3.5", {"exit_code": 0, "phase_c_cpu_sec": 0, "kernel_o_max_bytes": 301}),
+    ):
+        folder.mkdir(parents=True)
+        (folder / "result.json").write_text(json.dumps(metadata))
+        (folder / "validation.log").write_text(f"MS_PROF case=tiny median={median} min={median}\n")
+    reads = {folder / "result.json": 0 for folder in (pinned, sibling)}
+    read = Path.read_text
+
+    def count_result(path, *args, **kwargs):
+        if path in reads:
+            reads[path] += 1
+        return read(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", count_result)
+    telemetry = cal._extract_full_telemetry("Op", sha, target_soc=None)
+
+    assert set(reads.values()) == {1}
+    assert telemetry["raw_cases"] == {"tiny": 3.5}
+    assert telemetry["regime"] == "fast_single_session_l0"
+    assert telemetry["kernel_binary_stats"]["max_bytes"] == 301
+
 
 TEMPLATE = """#include "kernel.asc"
 int main(int argc, char** argv)

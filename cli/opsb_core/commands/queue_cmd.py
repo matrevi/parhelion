@@ -260,7 +260,7 @@ def run_queue(args: argparse.Namespace) -> int:
         if mode is not None:
             bridge_extra.extend(["--submit-mode", mode])
         if budgets:
-            from scheduler.gate import parse_problem_budgets
+            from scheduler.gate_config import parse_problem_budgets
             try:
                 parse_problem_budgets(budgets)
             except ValueError as exc:

@@ -34,7 +34,8 @@ import time
 from typing import Any
 
 from .estimator import PROBLEM_DIFFICULTY, ScoreEstimator, resolve_sha
-from .gate import GateConfig, SubmissionGate
+from .gate import SubmissionGate
+from .gate_config import GateConfig
 from .parhelion_paths import device_setting
 
 

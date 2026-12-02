@@ -208,7 +208,7 @@ def build_parser() -> argparse.ArgumentParser:
     q_ls.add_argument("--json", action="store_true")
     q_ls.set_defaults(func=run_queue_list)
     q_cfg = q_sub.add_parser("config")
-    from scheduler.gate import SUBMIT_MODES
+    from scheduler.gate_config import SUBMIT_MODES
     q_cfg.add_argument("--workspace", "-w")
     q_cfg.add_argument("--submit-mode", choices=SUBMIT_MODES)
     q_cfg.add_argument("--problem-budget", action="append", metavar="OP=N", help="24-hour cap per problem (repeatable)")

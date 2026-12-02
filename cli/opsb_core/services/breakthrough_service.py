@@ -5,11 +5,10 @@ import json
 import os
 import re
 import subprocess
-import sys
 from pathlib import Path
 from typing import Any
 
-from ..config import DEFAULT_DIFFICULTIES, SUPERVISOR_ROOT, breakthrough_dir, read_json, utc_now
+from ..config import DEFAULT_DIFFICULTIES, SUPERVISOR_ROOT, breakthrough_dir, ensure_scheduler_path, read_json, utc_now
 from ..device_env import device_text
 from .git_fast import read_commit_subject
 
@@ -220,9 +219,8 @@ def _extract_paired_speedups(
     if not base_dir or not (base_dir / "validation.log").is_file():
         return [], ext_summary
     try:
-        if str(SUPERVISOR_ROOT) not in sys.path:
-            sys.path.insert(0, str(SUPERVISOR_ROOT))
-        from scheduler.estimator import parse_validation_perf  # type: ignore
+        ensure_scheduler_path()
+        from scheduler.timing import parse_validation_perf
 
         c_perf = parse_validation_perf(cand_txt).get("profiler_cases") or {}
         b_perf = parse_validation_perf((base_dir / "validation.log").read_text(encoding="utf-8", errors="replace")).get("profiler_cases") or {}

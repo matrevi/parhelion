@@ -167,7 +167,7 @@ def _load_shots(copy: pathlib.Path) -> tuple[list[dict[str, Any]], dict[str, Any
 
 
 def _gate_config(name: str, switches: list[str] | None, board_mode: str | None) -> Any:
-    from scheduler.gate import GATE_SWITCHES, GateConfig
+    from scheduler.gate_config import GateConfig
     config = GateConfig()
     for key, value in GROUPS[name].items():
         setattr(config, key, value)
@@ -348,7 +348,7 @@ def run(workspace: pathlib.Path | str, manifest: pathlib.Path | None = None,
             "shots": {**skipped, "judged": len(loaded), "replayed": len(window)},
             "board_mode": {"requested": board_mode}, "groups": {},
         }
-        from scheduler.gate import GATE_SWITCHES
+        from scheduler.gate_config import GATE_SWITCHES
         for name in names:
             display = _gate_config(name, gate_switches, board_mode)
             shots = sorted([s for r in results if r["group"] == name for s in r["shots"]],

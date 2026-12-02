@@ -27,12 +27,12 @@ from collections.abc import Iterator, Mapping, Sequence
 from typing import Any
 
 from . import receipts
+from .gate_config import DEFAULT_EXCLUDE_FORCED
 from .intent_pricing import (
     DEFAULT_SIGMA, NULL_BOARD_STATUS, probe_budget, restore_price, rollback_targets, undo_for_probe,
 )
 
 INTENTS: tuple[str, ...] = ("exploit", "probe", "restore")
-DEFAULT_EXCLUDE_FORCED = True
 PROBE_CODE = "PROBE_INTENT"
 RESTORE_CODE = "RESTORE_INTENT"
 #: Judge verdicts after which a restore should go out without waiting for a better estimate.
