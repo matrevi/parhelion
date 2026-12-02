@@ -4,6 +4,8 @@ Native macOS SwiftUI telemetry & Bayesian submission supervisor + modular `opsb`
 
 ## Architecture
 
+See the [architecture map and incremental refactoring log](docs/architecture/README.md).
+
 Parhelion is a standalone, workspace-agnostic macOS application. All user configuration, credentials, per-workspace benchmark specs, scheduler runtime state, and cross-contest breakthroughs live cleanly under `~/.parhelion/` (`PARHELION_HOME`), never inside the application repository or `.app` bundle.
 
 ```text

@@ -1,0 +1,88 @@
+# Parhelion 架构地图
+
+基线为 v5.6.10（`63fc687`）。本文记录当前产品边界、依赖和数据所有者。实施进展看[进度](progress.md)，已选方案看[架构决策](decisions.md)，证据与待办看[任务池](backlog.md)。
+
+## 产品链路
+
+1. 主控按题和席位启动 worker。平台绑定身份、工作树、分支、题目和权限。worker 交付精确 Git SHA。
+2. MCP 接受验证请求。平台选套件，CPU 负责编译、输入、期望输出和比对。设备代理串行执行整批用例，逐例超时释放锁并为余下用例重新排票。
+3. 门禁用可配对证据估分。预览和入队是两个动作。消费器处理排序、额度、冷却、在途互斥、编译预检和上传。
+4. 判题回执进入日志及指定席位收件箱。回执、同代比较、实验记录和知识晋升的证据口径各自明确。
+5. macOS 应用通过 CLI 与守护进程读取状态、发送管理操作。主表读取冷快照，遥测与协作页面接收热流。
+
+```mermaid
+flowchart LR
+    UI[SwiftUI] --> CLI[opsb CLI]
+    UI -->|HTTP / SSE| Daemon[本机守护进程]
+    Worker[题组席位] --> MCP[MCP 与角色鉴权]
+    Operator[主控] --> MCP
+    MCP --> Mesh[席位与消息总线]
+    Daemon --> Mesh
+    CLI --> Verify[验证编排]
+    MCP --> Verify
+    Verify --> CPU[编译与参考结果]
+    Verify --> Broker[设备代理与逐例执行]
+    Verify --> Evidence[运行证据]
+    CLI --> Gate[提交门禁]
+    MCP --> Gate
+    Evidence --> Gate
+    Gate --> Queue[候选队列]
+    Queue --> Daemon
+    Daemon --> Judge[官方判题]
+    Judge --> Receipts[规范回执]
+    Receipts --> Mesh
+    Receipts --> Gate
+    Mesh --> Ledger[实验账本]
+    Ledger --> Knowledge[知识库与跨题记忆]
+```
+
+## 模块与外部契约
+
+| 领域 | 当前入口与职责 | 相邻边界 |
+| --- | --- | --- |
+| SwiftUI | [App](../../Sources/Parhelion/App) 装配窗口和导航，[Features](../../Sources/Parhelion/Features) 组织比赛、设备、协作、知识库及设置，[Domain](../../Sources/Parhelion/Domain) 解码后端数据，[DesignSystem](../../Sources/Parhelion/DesignSystem) 绘制通用控件 | [Core](../../Sources/Parhelion/Core) 的 `DaemonClient` 持有 HTTP/SSE，`OpsRepository` 和 `ProcessClient` 持有 CLI/子进程协议。设置表单经仓库提交操作 |
+| 公共入口 | [opsb](../../cli/opsb) 提供 CLI，[MCP](../../cli/opsb_core/mcp) 注册工具和角色，[daemon](../../cli/opsb_core/daemon) 提供回环 HTTP/SSE 和后台派发 | CLI 和 MCP 都接同一套调度服务。旧守护进程回退、工具表字节上限和响应分页是已有契约 |
+| 比赛与仓库 | [比赛发现](../../cli/opsb_core/services/contest_scrape_service.py)、[脚手架](../../cli/opsb_core/services/scaffold_service.py)、[规则快照](../../cli/opsb_core/services/judge_rules.py) 管题目、公开模板和比赛规则 | `opsb.workspace.json` 与旧清单均能读。Git 分支和 SHA 定位源码，oracle 与受保护模板由平台冻结 |
+| 运行与验证 | [test_runs](../../cli/opsb_core/services/test_runs.py) 管运行登记，[suite](../../scheduler/suite.py) 管用例，[case_bench](../../scheduler/case_bench.py) 聚合正式证据，[runtime](../../runtime) 管远端进程 | 历史结果目录、sim/probe 的非正式证据、CPU/NPU 角色隔离、逐次校验与计时源隔离 |
+| 估分与提交 | [estimator](../../scheduler/estimator.py)、[gate](../../scheduler/gate.py)、[receipts](../../scheduler/receipts.py) 提供估分、准入、回放，[queue_service](../../cli/opsb_core/services/queue_service.py)、[dispatch](../../cli/opsb_core/daemon/dispatch.py)、[submit_runner](../../cli/opsb_core/services/submit_runner.py) 持久化和派发 | best/latest、exploit/probe/restore、开局豁免、逃逸锁、在途互斥与按提交 ID 去重 |
+| 席位与权限 | [agents](../../cli/opsb_core/agents)、[drivers](../../cli/opsb_core/drivers) 管工作树、Harness 生命周期、消息与回执投递，[worker_access](../../cli/opsb_core/worker_access.py) 和 [worker_sandbox](../../cli/opsb_core/worker_sandbox.py) 管路由和隔离 | 五种 Harness 与只读席位的能力真实有别。访问角色必须由认证或平台登记给出 |
+| 主机与账号 | [device_hosts](../../cli/opsb_core/device_hosts.py) 维护 CPU/NPU 池，[auth_service](../../cli/opsb_core/services/auth_service.py) 管 Judge/GitCode 账号与会话，`cannlab_*` 管云环境 | Keychain、SSH、CANNLab 进程及 Judge HTTP 分属外部适配。凭据经受限存储或 stdin 传递 |
+| 遥测与日志 | [probe](../../cli/opsb_core/probe) 只读采样远端状态，[npu_stream](../../cli/opsb_core/daemon/npu_stream.py) 管连接，[state_cache](../../cli/opsb_core/daemon/state_cache.py) 组合冷热投影，[metrics](../../cli/opsb_core/metrics) 对工具和模型用量计量 | 采样不得抢设备锁。热流可合并，高频数据不应触发冷快照重写。既有日志供回放工具读取 |
+| 经验与指导 | [ledger](../../cli/opsb_core/ledger) 是实验记录，[knowledge](../../cli/opsb_core/knowledge) 是审核过的五元知识与进化记录，[memory](../../cli/opsb_core/memory) 管晶体和低语，[guidance](../../cli/opsb_core/guidance) 管题内诊断与建议 | 本地、配对、线上三档证据以 [evidence](../../cli/opsb_core/evidence.py) 为权威词表。题内失败和未证实推断留在相应证据层 |
+| 工具链 | [replay](../../cli/opsb_core/replay) 在只读输入或隔离副本上重放，`Package.swift` 管 SwiftPM，[scripts](../../scripts) 管发布，[tools](../../tools) 管隔离席位镜像 | Python 全量、Swift 单测和离线交付链是基础验证。真机和判题联网验收按改动领域单独安排 |
+
+## 状态所有权
+
+`<状态>` 指 `PARHELION_HOME/workspaces/<workspace-id>/state`。`<比赛>` 为已登记比赛根。权威状态与投影可有独立生命周期。
+
+| 数据 | 权威写入边界 | 读取与派生 |
+| --- | --- | --- |
+| 全局配置与比赛身份 | `ConfigRepository` 保存 `config.json`，比赛脚手架管理 `opsb.workspace.json` | `config.py` 与 `scheduler/parhelion_paths.py` 都参与路径解析；见[归一任务](backlog.md) |
+| 账号及令牌 | 鉴权服务管理会话和账号登记，`judge_credentials` 管 Keychain，CANNLab 按账号隔离配置 | Swift 与状态接口只消费脱敏字段；结束会话不等于删除账号 |
+| 套件和运行 | `suite` 管套件版本，`test_runs` 管请求、进度与终态，运行器写不可变的逐例报告 | 热流和测试等待是投影，进度和耗时不做验收事实替代 |
+| 设备占用 | 设备主机的 broker 持锁，写票据和运行进度 | `npu_probe` 与流式探针只读推断，本地界面按主机与任务标识合并 |
+| 候选与在途提交 | 队列服务在 `.submit-queue-io.lock` 下改写候选，`inflight_io` 管每账号在途文件 | daemon 可缓存就绪视图。预测和门禁消息可派生，账号在途所有权需要文件级互斥 |
+| 官方回执与榜单 | 判题结果为业务权威，上传轮询、对账和历史补全向 `<比赛>/results/submit-queue-outcome.jsonl` 追加 | `receipts` 去重及判分，榜单快照和同代估分都有观察时间及来源 |
+| 席位与消息 | `AgentBusStore` 写 `<状态>/agent_bus.db`，`AgentMeshManager` 拥有本进程执行器与租约 | 用户浏览、主控收件箱、worker 收件箱各有进度；热图只读特定投影 |
+| 实验账本 | `ledger/store.py` 按题及席位追加 JSONL | 摘要、压缩交接及回放折叠 supersedes，保留原记录 |
+| 知识与记忆 | `knowledge/evolution.py` 与 `knowledge/store.py` 持有知识写入及审计；`memory/crystals.py` 与 `graph_store.py` 管晶体原始记录与 SQLite 图 | 概览、卷宗、低语和索引均可重建；旧图投递迁移要保留，双写权威待定 |
+| UI 与临时状态 | SwiftUI 自己持有选择、在途交互和缓存。daemon 持有连接、ETag、刷新及重载状态 | UI 重新连接可回读平台状态，旧工作区响应需经代际检查 |
+
+## 依赖方向与目标
+
+目前存在 CLI/MCP 与 daemon、agents 与 drivers、scheduler 与 CLI 服务间的双向依赖。部分边是延迟导入、测试接线或故障回退，逐轮区分实际运行时环、共享格式和技术依赖。SSH 下发的脚本、JSON/SSE 和 SQLite 契约还需要行为测试覆盖。
+
+```bash
+python3 scripts/architecture_audit.py
+python3 scripts/architecture_audit.py --dot > /tmp/parhelion-imports.dot
+```
+
+脚本遍历生产 Python 源码的静态 import，包括函数内导入。它将两种 CLI 包名在图上归为同一源码节点，便于看到依赖关系。动态载入、进程边界与 Swift 依赖以本文的模块表和行为测试为准。当前图有 273 个模块、1,088 条边、6 个循环组件，其中最大组件 97 个模块。
+
+目标路径为 **入口 → 应用用例 → 领域规则**。外部调用、设备、持久化与显示均由当前入口组合。跨领域读写经领域所有者的有限接口。历史格式的兼容放在该格式的读取边界。状态投影应能从权威数据或实时源重建。拆分文件仅在它能封装完整职责和减少调用方需要知道的细节时进行。参考 [John Ousterhout 的设计讨论](https://web.stanford.edu/~ouster/cgi-bin/book.php)。
+
+## 并行开发边界
+
+- UI 改动默认落在一个 feature 和必要的边界解码。跨语言字段变更需同时证明新旧载荷行为。
+- 设备验证、提交、编排、知识与主机适配可分批独立工作。仓库范围的配置、发布、热重载、角色鉴权属于共享接缝，修改这些接缝的批次先串行落地。
+- 每批先定真实读写者和协议，再选择最小迁移范围。上线后仍需支持的旧入口应有名字、调用方与表征测试。AOCI 将稳定证据作为批次收尾单独维护。
