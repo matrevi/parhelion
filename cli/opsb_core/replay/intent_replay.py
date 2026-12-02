@@ -18,16 +18,14 @@ NULL_BOARD = frozenset({"", "no-submission", "board-unknown", "unranked"})
 
 
 def intents(gate: Any, title: str, shot: dict[str, Any], at: Any, before: tuple[float, str, str],
-             verdict: Any, passed: set[str], probe_log: list[float], last_status: str) -> dict[str, Any]:
+             passed: set[str], probe_log: list[float], last_status: str) -> dict[str, Any]:
     """4.3 P23: re-judge one shot as `probe` (when the 4.2.1 gate held it) and as `restore`.
 
     The hypothetical probe budget is carried in ``probe_log``: a probe spends it only when this
     replay would approve it, so a series of shots is priced the way a live problem would see it.
     """
-    from .gate_replay import _primary  # the gate's own precedence S1 -> S3 -> S2
-
     out: dict[str, Any] = {}
-    if not verdict.approved and _primary(verdict)[0] == "NOISE_FLOOR":
+    if not shot["approved"] and shot["stage"] == "NOISE_FLOOR":
         hours = float(gate.config.probe_window_hours)
         used = len([t for t in probe_log if (shot["ts"] - t) < hours * 3600.0])
         probe = gate._evaluate_impl(title, shot["sha"], as_of=at,

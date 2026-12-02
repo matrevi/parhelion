@@ -276,7 +276,7 @@ def _replay_title(task: tuple[str, str, tuple[str, ...], str | None, str,
             "ranking": getattr(verdict.estimate, "ranking", None) or {},
         }
         if intents:
-            extra = intent_replay.intents(gate, title, record, shot["at"], before, verdict, passed,
+            extra = intent_replay.intents(gate, title, record, shot["at"], before, passed,
                                           probe_log, last_status)
             if extra:
                 record["intents"] = extra

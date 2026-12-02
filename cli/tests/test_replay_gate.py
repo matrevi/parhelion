@@ -334,3 +334,10 @@ def test_ranking_groups_measure_the_two_prediction_tiers(workspace: Path) -> Non
     # this fixture has no problem repositories and no per-case times, so the tier cannot be
     # transformed and the two groups must judge the same history identically
     assert result["groups"]["ranking"]["gate"] == result["groups"]["default"]["gate"]
+
+
+def test_intent_repricing_does_not_depend_on_the_replay_driver():
+    from scripts.architecture_audit import import_edges, reachable
+
+    downstream = reachable(import_edges(), "opsb_core.replay.intent_replay")
+    assert "opsb_core.replay.gate_replay" not in downstream
