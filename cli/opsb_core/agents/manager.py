@@ -1144,6 +1144,7 @@ class AgentMeshManager:
                 "dreamer_no_gain_threshold", 3)))
             historical_window_sec = 3600.0
             max_initial_board_receipts = 8
+            now_utc = _cfg.utc_now()
             last_pass_idx = max((idx for idx, (r, _) in enumerate(results) if receipts.is_pass(r)), default=-1)
             has_board_history = bool(store.list_board_messages(
                 scope=title, tags=["RECEIPT", "ESCAPE"], include_global=False, limit=1,
@@ -1151,7 +1152,10 @@ class AgentMeshManager:
             no_gain = 0
             calibration_seqs = []
             for i, (row, events) in enumerate(results):
-                age_from_latest = (latest_stamp - receipt_stamp(row)).total_seconds()
+                row_stamp = receipt_stamp(row)
+                age_from_latest = (latest_stamp - row_stamp).total_seconds()
+                row_stamp_utc = row_stamp if row_stamp.tzinfo else row_stamp.replace(tzinfo=timezone.utc)
+                age_from_now = (now_utc - row_stamp_utc).total_seconds()
                 if events and age_from_latest > 86400:
                     events = [(kind, message) for kind, message in events if kind != "stagnation"]
                 sha, sid = row.get("sha") or "", row["submission_id"]
@@ -1164,22 +1168,36 @@ class AgentMeshManager:
                 facts = {"submission_id": sid, "sha": sha, "status": row["status"], "score": row.get("score"),
                          "agent_id": agent or ""}
                 no_gain = 0 if receipts.beat_board(row) else no_gain + 1
-                # Prevent cold-start historical receipt / escape tsunamis while always delivering live receipts.
+                revision = ":unscored" if row["status"] == "Pass" and row.get("score") is None else ""
+                board_key = f"board:receipt:{sid}{revision}"
+                already_on_board = store.has_board_message(board_key)
+                # Prevent cold-start / multi-day historical receipt & escape tsunamis while always delivering live receipts.
                 is_historical_backfill = (
                     (age_from_latest > historical_window_sec and i < len(results) - 1)
+                    or ((has_board_history or len(results) > max_initial_board_receipts)
+                        and age_from_now > historical_window_sec)
                     or (not has_board_history and len(results) > max_initial_board_receipts
                         and i < len(results) - max_initial_board_receipts)
                 )
-                revision = ":unscored" if row["status"] == "Pass" and row.get("score") is None else ""
                 if not is_historical_backfill:
-                    outbox.emit_outbox(store, "OFFICIAL_RECEIPT", f"Official receipt for {title}", body,
-                                       problem=title, meta=facts, dedup_key=f"outbox:receipt:{sid}")
+                    # Quiet Outbox: skip already-delivered board receipts and unscored non-improvement Pass noise.
+                    score_val = row.get("score")
+                    is_unscored_pass = receipts.is_pass(row) and score_val is None and not receipts.beat_board(row)
+                    if not already_on_board and not is_unscored_pass:
+                        if receipts.is_pass(row):
+                            score_txt = f"{score_val:.2f}" if isinstance(score_val, (int, float)) else str(score_val)
+                            outbox_title = f"{title} · {score_txt} (Pass)"
+                            outbox_body = f"SHA {sha[:7]} 线上通过（得分 {score_txt}）"
+                        else:
+                            outbox_title = f"{title} · {row['status']}"
+                            outbox_body = f"SHA {sha[:7]} · {row['status']}"
+                        outbox.emit_outbox(store, "OFFICIAL_RECEIPT", outbox_title, outbox_body,
+                                           problem=title, meta=facts, dedup_key=f"outbox:receipt:{sid}")
                     if no_gain == dream_threshold:
                         inbox_runtime.enqueue_event(store, inbox_runtime.dreamer_inbox_key(title), "NO_GAIN",
                                                     {**facts, "no_gain_streak": no_gain},
                                                     dedup_key=f"dreamer:no-gain:{sid}")
-                    board_key = f"board:receipt:{sid}{revision}"
-                    if not store.has_board_message(board_key):
+                    if not already_on_board:
                         try:
                             board_body, meta = build_receipt_board_payload(ws, row)
                         except (OSError, TypeError, KeyError, ValueError):
@@ -1202,8 +1220,9 @@ class AgentMeshManager:
                     from ..services.queue_service import check_commit_safety_gate
                     if sha and check_commit_safety_gate(ws, title, sha):
                         events.append(("escape_zero", "Review the local/online divergence, add a regression case, and assign an independent KB review."))
-                        if not is_historical_backfill and i > last_pass_idx:
-                            outbox.emit_outbox(store, "ESCAPE_DETECTED", f"Online escape for {title}", body,
+                        if not is_historical_backfill and not already_on_board and i > last_pass_idx:
+                            outbox.emit_outbox(store, "ESCAPE_DETECTED", f"{title} · 线上逃逸 ({row['status']})",
+                                               f"SHA {sha[:7]} 本地通过但线上 {row['status']}，已触发复现校准",
                                                problem=title, severity="warning", meta=facts,
                                                dedup_key=f"outbox:escape:{sid}")
                             self.board_post(ws, dispatch_inboxes=False, scope=title, author_id="platform",
@@ -1220,9 +1239,10 @@ class AgentMeshManager:
                             self._enqueue_to_worker(ws, target, feedback, spawn_runner=False)
                         self._notify()
                 for kind, message in events:
-                    if kind == "stagnation" and not is_historical_backfill:
-                        outbox.emit_outbox(store, "STAGNATION_HANDOFF", f"Stagnation handoff for {title}",
-                                           f"{body} {message}", problem=title, meta=facts,
+                    if kind == "stagnation" and not is_historical_backfill and not already_on_board:
+                        outbox.emit_outbox(store, "STAGNATION_HANDOFF", f"{title} · 6发停滞建议换席",
+                                           f"近 6 发无同代增益（最新 {sha[:7]}）· sprint_start(replace=[\"{title}\"])",
+                                           problem=title, meta=facts,
                                            dedup_key=f"outbox:stagnation:{sid}")
                         inbox_runtime.enqueue_event(store, inbox_runtime.dreamer_inbox_key(title), "STAGNATION",
                                                     facts, dedup_key=f"dreamer:stagnation:{sid}")

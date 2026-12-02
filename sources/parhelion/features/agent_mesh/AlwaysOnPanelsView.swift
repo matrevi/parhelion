@@ -411,19 +411,34 @@ private struct OutboxSectionView: View {
 
     private func eventCard(_ event: OutboxEventModel) -> some View {
         let (category, accent) = eventStyle(event.category)
-        return VStack(alignment: .leading, spacing: 5) {
+        return VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 6) {
                 Text(category)
                     .font(.caption2.weight(.bold))
                     .foregroundStyle(accent)
                     .padding(.horizontal, 6)
-                    .padding(.vertical, 3)
-                    .background(accent.opacity(0.12), in: Capsule())
+                    .padding(.vertical, 2)
+                    .background(accent.opacity(0.13), in: Capsule())
+                    .lineLimit(1)
+                    .fixedSize()
                 Text(event.problem)
                     .font(.caption2.monospaced())
                     .lineLimit(1)
                     .foregroundStyle(.secondary)
-                Spacer(minLength: 0)
+                Spacer(minLength: 4)
+                if let date = Formatters.parseISO(event.createdAt) {
+                    Text(date, style: .relative)
+                        .font(.caption2.monospacedDigit())
+                        .foregroundStyle(.tertiary)
+                        .lineLimit(1)
+                        .fixedSize()
+                } else if !event.createdAt.isEmpty {
+                    Text(Formatters.shortTimestamp(event.createdAt))
+                        .font(.caption2.monospacedDigit())
+                        .foregroundStyle(.tertiary)
+                        .lineLimit(1)
+                        .fixedSize()
+                }
                 Button {
                     Task { await acknowledge(event.seq) }
                 } label: {
@@ -440,20 +455,16 @@ private struct OutboxSectionView: View {
             if !event.body.isEmpty {
                 Text(event.body)
                     .font(.caption)
+                    .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
                     .textSelection(.enabled)
-            }
-            if !event.createdAt.isEmpty {
-                Text(event.createdAt)
-                    .font(.caption2.monospacedDigit())
-                    .foregroundStyle(.secondary)
             }
         }
         .padding(9)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(accent.opacity(0.06), in: RoundedRectangle(cornerRadius: 7))
+        .background(accent.opacity(0.055), in: RoundedRectangle(cornerRadius: 8))
         .overlay(alignment: .leading) {
-            Capsule().fill(accent).frame(width: 2).padding(.vertical, 7)
+            Capsule().fill(accent).frame(width: 2.5).padding(.vertical, 7)
         }
     }
 
