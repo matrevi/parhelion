@@ -10,12 +10,23 @@ struct CANNLabServerCardView: View {
     @Binding var pollTarget: (accountId: String, env: CANNLabEnvironment)?
     @Binding var isTestingSSH: Bool
     @Binding var isDeployingProbe: Bool
+    @UIState private var dismissedPollId: String? = nil
 
     private var lang: AppLanguage { store.lang }
     private var isPrimary: Bool { env.sshAlias == store.activeSSHHost }
     private var inPool: Bool { env.sshAlias.map(store.sshPool.contains) ?? false }
     private var inCpuPool: Bool { env.sshAlias.map(store.cpuPool.contains) ?? false }
     private var activePoll: CANNLabPollJob? { latestPoll?.state == "polling" ? latestPoll : nil }
+    private var visiblePoll: CANNLabPollJob? {
+        guard let poll = latestPoll else { return nil }
+        if poll.state == "polling" { return poll }
+        if dismissedPollId == poll.id { return nil }
+        if env.status == "RUNNING" && poll.state != "succeeded" { return nil }
+        if let finish = Formatters.parseISO(poll.finishedAt), Date().timeIntervalSince(finish) > 900 {
+            return nil
+        }
+        return poll
+    }
 
     var body: some View {
         let busy = store.cannlabBusyEnvs.contains(env.id)
@@ -69,7 +80,7 @@ struct CANNLabServerCardView: View {
                     .background(RoundedRectangle(cornerRadius: 6).fill(Color.red.opacity(0.08)))
                 }
 
-                if let poll = latestPoll {
+                if let poll = visiblePoll {
                     pollStatusPanel(poll, busy: busy)
                 }
                 if activePoll == nil && authenticated { actionRow(busy: busy) }
@@ -92,6 +103,15 @@ struct CANNLabServerCardView: View {
                         Label(lang.tr("停止抢卡", "Stop Poll"), systemImage: "stop.fill")
                     }
                     .buttonStyle(.bordered).controlSize(.small).tint(.red).disabled(busy)
+                } else {
+                    Button {
+                        dismissedPollId = poll.id
+                    } label: {
+                        Image(systemName: "xmark").font(.system(size: 10, weight: .semibold))
+                    }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(.secondary)
+                    .help(lang.tr("隐藏此记录", "Dismiss"))
                 }
             }
             HStack(spacing: 10) {

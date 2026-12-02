@@ -2,6 +2,12 @@
 
 > 设计：[00-OVERVIEW.md](00-OVERVIEW.md) · 详细设计：[10-DETAILED-INDEX.md](10-DETAILED-INDEX.md) · v5.0 Glass Lab：[../v5/00-MASTER-PLAN.md](../v5/00-MASTER-PLAN.md)
 
+## 5.6.10 — 隐藏已运行主机上的过期抢卡失败横幅并支持手动关闭历史记录
+
+- **修复 CANNLab 服务器卡片残留过期抢卡失败横幅**：
+  - `Sources/Parhelion/Features/Settings/CANNLabServerCardView.swift`：当实例已处于 `RUNNING` 时自动隐藏历史 `failed`/`cancelled` 抢卡横幅，终态记录超过 15 分钟自动隐藏，并为近期终态面板增加右上角关闭按钮。
+- App 版本为 `5.6.10` build `72`（重装 `Parhelion.app` 即生效）。
+
 ## 5.6.9 — macOS 钥匙串记住判题账号与自动续登、CANNLab 真正 1s 抢卡与快速占卡
 
 - **Judge 账号钥匙串记住密码与过期前自动续登**：
