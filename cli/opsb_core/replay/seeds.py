@@ -18,30 +18,18 @@ A builder takes a ``CutContext`` and returns the seed text. Registered schemes:
 from __future__ import annotations
 
 import json
-from dataclasses import dataclass
 from typing import Callable
 
-from . import actions, probes
-from .loader import SEED_PREFIX, AgentLog, Cut, Turn, before_turns
+from ..ledger.checkpoint import CHECKPOINT_TAIL
+from . import actions, ledger_full, ledger_seed, probes
+from .loader import SEED_PREFIX, CutContext, Turn
 
 LEDGER_MAX_CHARS = 4000
 CHECKPOINT_MAX_CHARS = 4000
 STAGE_TAIL_CHARS = 1500
-CHECKPOINT_TAIL = "Continue from the state card. Do not re-read files you already summarized."
-
-
-@dataclass
-class CutContext:
-    log: AgentLog
-    cut: Cut
-
-    @property
-    def before(self) -> list[Turn]:
-        return before_turns(self.log, self.cut)
 
 
 Builder = Callable[[CutContext], str]
-_REGISTRY: dict[str, Builder] = {}
 
 
 def register(name: str, builder: Builder) -> None:
@@ -139,8 +127,10 @@ def build_full_history(ctx: CutContext) -> str:
     return "\n".join(p for p in parts if p)
 
 
-register("current", build_current)
-register("current_plus_ledger", build_current_plus_ledger)
-register("full_history", build_full_history)
-
-from . import ledger_full, ledger_seed  # noqa: E402,F401  register ``ledger_core`` (P05) and ``ledger_full`` (P06)
+_REGISTRY: dict[str, Builder] = {
+    "current": build_current,
+    "current_plus_ledger": build_current_plus_ledger,
+    "full_history": build_full_history,
+    "ledger_core": ledger_seed.build_ledger_core,
+    "ledger_full": ledger_full.build_ledger_full,
+}

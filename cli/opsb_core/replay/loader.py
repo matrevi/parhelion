@@ -99,6 +99,16 @@ class AgentLog:
         return (self.turns[-1].end_ts or self.turns[-1].ts) if self.turns else ""
 
 
+@dataclass
+class CutContext:
+    log: AgentLog
+    cut: Cut
+
+    @property
+    def before(self) -> list[Turn]:
+        return before_turns(self.log, self.cut)
+
+
 def normalize_tool(title: Any) -> str:
     return unwrap_parhelion_tool(str(title or "").strip()).partition(" ")[0]
 
