@@ -36,7 +36,7 @@ _refresh_lock = threading.Lock()
 
 
 def _target(workspace: Path) -> tuple[str, ...] | None:
-    from .contest_service import resolve_workspace_meta
+    from .workspace_meta import resolve_workspace_meta
 
     meta = resolve_workspace_meta(workspace)
     if meta["layout"] == "uninitialized":

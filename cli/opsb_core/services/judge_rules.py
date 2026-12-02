@@ -265,7 +265,7 @@ def reconstruct_latest_enabled(cfg: dict[str, Any] | None = None) -> bool:
 
 
 def _problems(workspace: Path) -> list[dict[str, Any]]:
-    from .contest_service import resolve_workspace_meta
+    from .workspace_meta import resolve_workspace_meta
 
     rows = resolve_workspace_meta(workspace).get("problems") or []
     return [{"title": str(p.get("title") or ""), "problem_id": str(p.get("problem_id") or "")}
@@ -273,7 +273,7 @@ def _problems(workspace: Path) -> list[dict[str, Any]]:
 
 
 def _contest_identity(workspace: Path) -> tuple[str, str]:
-    from .contest_service import resolve_workspace_meta
+    from .workspace_meta import resolve_workspace_meta
 
     meta = resolve_workspace_meta(workspace)
     try:

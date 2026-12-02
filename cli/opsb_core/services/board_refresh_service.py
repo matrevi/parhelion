@@ -137,7 +137,7 @@ def _latest_submit_epoch(workspace: Path) -> float:
 
 def _resolve_team_name(workspace: Path) -> str:
     from . import ranking_service
-    from .contest_service import resolve_workspace_meta
+    from .workspace_meta import resolve_workspace_meta
 
     ranking = ranking_service.team_ranking(workspace, allow_fetch=False) or {}
     target = ranking_service._target(workspace)
@@ -319,7 +319,7 @@ def refresh_board_and_recalibrate(
             if user_id:
                 team_user_ids.add(user_id)
             team_name = _resolve_team_name(workspace)
-            from .contest_service import resolve_workspace_meta
+            from .workspace_meta import resolve_workspace_meta
             problems = resolve_workspace_meta(workspace)["problems"]
             if not isinstance(problems, list) or not problems:
                 return {"ok": False, "error": f"no contest problems under {workspace}"}

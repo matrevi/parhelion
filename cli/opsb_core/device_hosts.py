@@ -81,7 +81,7 @@ def cpu_host_for(cfg: dict[str, Any], *, active_counts: dict[str, int] | None = 
 
 def _roster(workspace: Path) -> list[str]:
     try:
-        from .services.contest_service import resolve_workspace_meta
+        from .services.workspace_meta import resolve_workspace_meta
 
         return [str(p.get("title") or "") for p in resolve_workspace_meta(workspace).get("problems") or []]
     except Exception:  # an unreadable roster falls back to the problem name's own order
