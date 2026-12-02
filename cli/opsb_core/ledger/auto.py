@@ -21,22 +21,15 @@ The ``apply_*`` functions hold the logic and take any ledger-like object (``rows
 """
 from __future__ import annotations
 
-import sys
 from pathlib import Path
 from typing import Any, Callable
 
-from . import gitref, model, rows as builders, store, view
+from . import gitref, model, note as note_writer, rows as builders, store, view
 
 PLATFORM_WORKER = "platform"
 
 
-def guard(fn: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
-    """Run a ledger hook; any failure is reported on stderr and swallowed."""
-    try:
-        return fn(*args, **kwargs)
-    except Exception as exc:  # noqa: BLE001
-        print(f"ledger: {fn.__name__} failed: {type(exc).__name__}: {exc}", file=sys.stderr, flush=True)
-        return None
+guard = note_writer.guard
 
 
 def owner(agent_id: Any) -> str:
@@ -82,7 +75,6 @@ def apply_link(led: Any, sha: str, hypothesis_id: str = "", predicted_effect: An
                note: str = "", subject: str = "", estimate: dict[str, Any] | None = None,
                enqueued: bool = False, write: bool = True, intent: str = "exploit") -> dict[str, Any]:
     """``{id, auto, note}`` of the hypothesis a submission request names, or of the generated one."""
-    from . import note as _note
     rows = led.rows()
     unknown, kind = "", ""
     if hypothesis_id:
@@ -98,7 +90,7 @@ def apply_link(led: Any, sha: str, hypothesis_id: str = "", predicted_effect: An
             changes["predicted_effect"] = predicted_effect
         if enqueued and head.get("status") in model.OPEN_STATUSES:
             changes["status"] = "queued"
-        row = _note.gate_hypothesis(led, {**changes, "id": hypothesis_id}, sha=sha) if (write and changes) else head
+        row = note_writer.gate_hypothesis(led, {**changes, "id": hypothesis_id}, sha=sha) if (write and changes) else head
         return {"id": row["id"], "auto": False, "note": ""}
     rows = led.rows()
     existing = view.for_sha(rows, "hypothesis", sha)

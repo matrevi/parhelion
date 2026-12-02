@@ -87,6 +87,22 @@ def test_note_writes_a_typed_entry_with_an_id(contest):
     assert row["claim"] == "case 05 is the tail tile" and row["actionable_next"] == "swap the tile order"
 
 
+def test_note_survives_a_failed_free_note_mirror(contest, monkeypatch, capsys):
+    from opsb_core.memory_v6 import notes
+
+    def append_note(*args, **kwargs):
+        raise PermissionError("mirror is read-only")
+
+    monkeypatch.setattr(notes, "append_note", append_note)
+    ws = contest["ws"]
+    out = _note({"type": "insight", "claim": "keep the ledger row"}, ws)
+
+    assert out["ok"] and out["id"] == "L-0001"
+    (row,) = store.Ledger(ws, "Op00", WORKER).rows()
+    assert row["id"] == out["id"] and row["claim"] == "keep the ledger row"
+    assert "ledger: append_note failed: PermissionError: mirror is read-only" in capsys.readouterr().err
+
+
 @pytest.mark.parametrize("field,value", [("outcome", "better"), ("per_case_us", {"01": 1.0}), ("source", "platform"),
                                          ("receipt_id", "s1"), ("test_run_id", "r1"), ("median_us", {"01": 1.0}),
                                          ("truncated", ["claim"])])
