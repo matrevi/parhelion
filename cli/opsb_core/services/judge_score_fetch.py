@@ -12,7 +12,7 @@ import urllib.request
 from pathlib import Path
 from typing import Any, Callable
 
-from ..device_env import device_text
+from ..config import ensure_scheduler_path
 
 NON_TERMINAL_JUDGE_STATUSES = {
     "Running",
@@ -81,14 +81,10 @@ def fetch_json_with_cookie(base_url: str, cookie: str, path: str, timeout: float
 
 
 def resolve_problem_id(workspace: Path, title: str) -> str | None:
-    for cand in (workspace / "opsb.workspace.json", workspace / device_text("work_prefix") / "problems.json"):
-        data = _read_json(cand)
-        probs = data.get("problems") if isinstance(data, dict) else data
-        if isinstance(probs, list):
-            for p in probs:
-                if isinstance(p, dict) and p.get("title") == title and p.get("problem_id"):
-                    return str(p["problem_id"])
-    return None
+    ensure_scheduler_path()
+    from scheduler.parhelion_paths import judge_problem_id
+
+    return judge_problem_id(workspace, title)
 
 
 def _row_team_name(row: dict[str, Any]) -> str:
@@ -283,13 +279,8 @@ def extract_case_results(sub_detail: Any) -> list[dict[str, Any]]:
 
 
 def receipts_module():
-    """``scheduler.receipts``, the one reader of receipt rows (repository root put on the path)."""
-    import sys
-
-    from ..config import SUPERVISOR_ROOT
-
-    if str(SUPERVISOR_ROOT) not in sys.path:
-        sys.path.insert(0, str(SUPERVISOR_ROOT))
+    """The scheduler reader and normalizer for the shared receipt journal."""
+    ensure_scheduler_path()
     from scheduler import receipts
 
     return receipts
@@ -308,7 +299,7 @@ def ingest_failed_receipt(workspace: Path, row: dict[str, Any]) -> dict[str, Any
     if row.get("status") not in ("Wrong Answer", "Runtime Error"):
         return None
     try:
-        receipts_module()
+        ensure_scheduler_path()
         from scheduler import wa_repro
 
         return wa_repro.ingest(workspace, row)

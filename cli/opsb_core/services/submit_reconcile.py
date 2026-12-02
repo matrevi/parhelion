@@ -10,13 +10,13 @@ from __future__ import annotations
 import argparse
 import datetime
 import fcntl
-import hashlib
 import json
 import pathlib
 import subprocess
 import sys
 from typing import Any, Iterable
 
+from ..config import ensure_scheduler_path
 from .judge_score_fetch import (extract_case_results, ingest_failed_receipt, normalize_receipt,
                                resolve_score_and_times, scan_ranking_pages)
 from .sync_reconciler import collapse_reconciled_outcomes
@@ -126,8 +126,10 @@ def build_boards(
 
 
 def _match_manifest(workspace: pathlib.Path, title: str, detail: dict) -> str:
-    files = {f["path"]: hashlib.sha256(f["content"].encode()).hexdigest()
-             for f in detail.get("files") or [] if isinstance(f.get("content"), str)}
+    ensure_scheduler_path()
+    from runtime.judge.project_files import submission_file_hashes
+
+    files = submission_file_hashes(detail.get("files"))
     matches = []
     for manifest in (workspace / "results" / title).glob("*/submission-manifest.json"):
         items = json.loads(manifest.read_text())

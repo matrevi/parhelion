@@ -5,7 +5,9 @@ import argparse
 import json
 import subprocess
 import sys
+from datetime import timedelta
 from pathlib import Path
+from threading import Event, Lock
 from unittest import mock
 
 import pytest
@@ -193,6 +195,93 @@ def receipt_clock(monkeypatch: pytest.MonkeyPatch) -> None:
     from opsb_core.services import sync_reconciler
     frozen = datetime.datetime(2026, 11, 23, 12, 0, tzinfo=datetime.timezone.utc)
     monkeypatch.setattr(sync_reconciler, "utc_now", lambda: frozen)
+
+
+def test_daemon_reconciles_an_attempt_with_automatic_dispatch_off(iso_home, tmp_path, monkeypatch):
+    from opsb_core.config import utc_now
+    from opsb_core.daemon import server
+    from opsb_core.services import sync_reconciler
+    from runtime.judge.project_files import submission_file_hashes
+
+    ws, sha = _make_ws(tmp_path)
+    title, sid = "StridedSliceGrad", "recovered-restore"
+    result = ws / "results" / title / sha
+    stamp = utc_now() - timedelta(days=5)
+    queued_at = (stamp - timedelta(seconds=10)).isoformat()
+    files = [{"path": "op_kernel/k.cpp", "content": "// ok\n"}]
+    queue_row = {"title": title, "sha": sha, "queued_at": queued_at, "intent": "restore",
+                 "status": "queued", "agent_id": "restore-worker"}
+    (ws / "results/submit-queue.jsonl").write_text(json.dumps(queue_row) + "\n")
+    attempts = result / "restore-attempt.json"
+    attempts.write_text(json.dumps({
+        "queued_at": queued_at, "account_id": "primary", "user_id": "u1",
+        "base_url": "https://judge.invalid", "problem_id": "prob-1",
+        "file_hashes": submission_file_hashes(files),
+    }))
+    (iso_home / "sessions").mkdir(parents=True)
+    (iso_home / "sessions/primary.json").write_text(json.dumps({
+        "base_url": "https://judge.invalid", "user_id": "u1", "logged_in_at": stamp.timestamp(),
+        "cookies": [{"name": "sid", "value": "test-cookie"}],
+    }))
+    (ws / "results/.submit-freeze").touch()
+    (result / "result.json").unlink()
+
+    def read_judge(base_url, cookie, path, timeout):
+        assert (base_url, cookie) == ("https://judge.invalid", "sid=test-cookie")
+        if path == "/api/submissions/user/u1/problem/prob-1":
+            return [{"_id": sid, "create_time": stamp.isoformat()}]
+        assert path == f"/api/submissions/{sid}"
+        return {"_id": sid, "user_id": "u1", "problem_id": "prob-1",
+                "status": "Wrong Answer", "files": files}
+
+    monkeypatch.delenv("JUDGE_SESSION_FILE", raising=False)
+    monkeypatch.setenv("OPSB_DISABLE_SYNC_RECONCILE", "0")
+    monkeypatch.setenv("OPSB_DAEMON_HOT_RELOAD", "0")
+    monkeypatch.setattr(server.ConfigRepository, "load", lambda: {"scheduler": {"auto_consumer_enabled": False}})
+    monkeypatch.setattr(sync_reconciler, "CACHE_DIR", iso_home / "cache")
+    monkeypatch.setattr(sync_reconciler, "_fetch_json", read_judge)
+    monkeypatch.setattr(sync_reconciler, "ingest_failed_receipt", mock.Mock())
+    runtime = mock.Mock(workspace=ws, _tick_lock=Lock())
+    settled = Event()
+    runtime.state_cache.invalidate.side_effect = lambda _: settled.set()
+    stop = mock.Mock()
+    stop.wait.side_effect = [False, True]
+
+    server.OpsbDaemonRuntime.consume_queue(runtime, stop)
+
+    assert settled.wait(5)
+    runtime.dispatch_next.assert_not_called()
+    assert not attempts.exists()
+    receipt = json.loads((result / "submission-receipt.json").read_text())
+    assert receipt["submission_id"] == sid and receipt["queued_at"] == queued_at
+    outcome, = map(json.loads, (ws / "results/submit-queue-outcome.jsonl").read_text().splitlines())
+    assert (outcome["submission_id"], outcome["sha"], outcome["queued_at"], outcome["agent_id"]) == (
+        sid, sha, queued_at, "restore-worker",
+    )
+    assert not reconcile_sync_errors(ws)
+
+
+@pytest.mark.parametrize("force", [False, True])
+def test_restore_lookup_budget_does_not_starve_unchecked_markers(tmp_path, monkeypatch, force):
+    from opsb_core.services import sync_reconciler as sync
+
+    results = tmp_path / "results"
+    results.mkdir()
+    now = sync.utc_now()
+    markers = [(results / str(i) / "restore-attempt.json", {"queued_at": now.isoformat()}) for i in range(7)]
+    cache, examined = {}, []
+    monkeypatch.setattr(sync, "pending_attempts", lambda _: markers)
+    monkeypatch.setattr(sync, "find_reconcile_candidates", lambda *args, **kwargs: [])
+    monkeypatch.setattr(sync, "utc_now", lambda: now)
+    monkeypatch.setattr(sync, "read_ttl_cache", lambda key, **kw: cache.get((key, kw["fingerprint"])))
+    monkeypatch.setattr(sync, "write_ttl_cache", lambda key, data, **kw: cache.update({(key, kw["fingerprint"]): data}))
+    monkeypatch.setattr(sync, "recover_receipt", lambda _, path, *_args: examined.append(path))
+
+    for _ in range(4):
+        reconcile_sync_errors(tmp_path, force=force)
+        now += timedelta(seconds=16)
+
+    assert examined[:7] == [path for path, _ in markers]
 
 
 def _write_fake_ict_module(tmp_path: Path, *, ranking_ok: bool = True) -> Path:

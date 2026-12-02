@@ -1,4 +1,5 @@
 """Concurrent producers, scheduling and the judge's upload acknowledgement."""
+import hashlib
 import importlib.util
 import json
 import os
@@ -77,13 +78,15 @@ enqueue_once(ws, {'title':'Shared', 'sha':'abcdef12345', 'queued_at':title})
 
 def test_dispatch_skips_held_and_busy_title(tmp_path, monkeypatch):
     runtime = Mock()
-    launch = Mock(side_effect=[{"operator_inflight": True}, {"ok": True}])
+    launch = Mock(side_effect=[
+        {"operator_inflight": True}, {"reason": "restore_awaiting_receipt"}, {"ok": True},
+    ])
     monkeypatch.setattr("opsb_core.daemon.server.spawn_jump_submit", launch)
     rows = [{"kind": "pending", "gates": {"all_pass": passed}, "title": t, "sha": "0123456789"}
-            for t, passed in (("held", False), ("busy", True), ("ready", True), ("later", True))]
+            for t, passed in (("held", False), ("busy", True), ("restore", True), ("ready", True), ("later", True))]
     rows.insert(0, {"kind": "candidate", "title": "tested-only", "sha": "0123456789", "gates": {"all_pass": True}})
     OpsbDaemonRuntime.dispatch_next(runtime, tmp_path, {"submission_queue": rows}, {})
-    assert [c.args[2] for c in launch.call_args_list] == ["busy", "ready"]
+    assert [c.args[2] for c in launch.call_args_list] == ["busy", "restore", "ready"]
     assert all(c.kwargs["enforce_operator_mutex"] for c in launch.call_args_list)
 
 
@@ -214,9 +217,9 @@ def test_second_worker_uploads_while_first_is_polling(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize("mode", [
-    "accepted", "existing", "cooldown", "restore_new", "restore_recovery", "restore_local_receipt",
+    "accepted", "existing", "cooldown", "restore_new", "restore_pending", "restore_local_receipt",
     "restore_waiting", "restore_wrong_account", "restore_lost_response", "restore_cooldown",
-    "restore_compliance", "restore_server_error", "restore_missing_id",
+    "restore_compliance", "restore_server_error", "restore_missing_id", "force_pending",
 ])
 def test_judge_upload_receipt(tmp_path, monkeypatch, capsys, mode):
     monkeypatch.setattr(sys, "path", sys.path.copy())
@@ -235,13 +238,13 @@ def test_judge_upload_receipt(tmp_path, monkeypatch, capsys, mode):
     queued_at = "2026-11-01T09:00:00+08:00"
     restoring = mode.startswith("restore_")
     cooldown = mode in {"cooldown", "restore_cooldown"}
-    unknown = mode in {"restore_waiting", "restore_wrong_account", "restore_lost_response",
-                       "restore_server_error", "restore_missing_id"}
-    existing = mode in {"existing", "restore_recovery", "restore_local_receipt"}
+    unknown = mode in {"restore_pending", "restore_waiting", "restore_wrong_account", "restore_lost_response",
+                       "restore_server_error", "restore_missing_id", "force_pending"}
+    existing = mode in {"existing", "restore_local_receipt"}
     attempt_path = result / "restore-attempt.json"
     receipt_path = result / "submission-receipt.json"
     marker = {"queued_at": queued_at, "account_id": "primary"}
-    if mode in {"restore_recovery", "restore_waiting", "restore_wrong_account"}:
+    if mode in {"restore_pending", "restore_waiting", "restore_wrong_account", "force_pending"}:
         attempt_path.write_text(json.dumps(
             {**marker, "account_id": "teammate"} if mode == "restore_wrong_account" else marker,
         ))
@@ -258,7 +261,7 @@ def test_judge_upload_receipt(tmp_path, monkeypatch, capsys, mode):
             {"_id": "old-pass", "create_time": "2026-11-01T08:59:59+08:00"},
             {"_id": "other-source", "create_time": "2026-11-01T01:00:01Z"},
         ])
-    if mode == "restore_recovery":
+    if mode == "restore_pending":
         history.append({"_id": "same-claim", "create_time": "2026-11-01T01:00:00Z"})
     client._get_json.return_value = history
     client.get_submission.side_effect = lambda sid: {"files": [] if sid == "other-source" else files, "status": "Pass"}
@@ -274,7 +277,10 @@ def test_judge_upload_receipt(tmp_path, monkeypatch, capsys, mode):
         resp.json.return_value = {"data": {}}
 
     def post(*args, **kwargs):
-        assert json.loads(attempt_path.read_text()) == marker
+        assert json.loads(attempt_path.read_text()) == {
+            **marker, "user_id": "user", "base_url": "https://judge.invalid", "problem_id": "p",
+            "file_hashes": {"kernel.asc": hashlib.sha256(b"kernel").hexdigest()},
+        }
         if mode == "restore_lost_response":
             raise TimeoutError("response lost")
         return resp
@@ -285,6 +291,8 @@ def test_judge_upload_receipt(tmp_path, monkeypatch, capsys, mode):
     if restoring:
         client.session.post.side_effect = post
         args.extend(["--restore-queued-at", queued_at])
+    elif mode == "force_pending":
+        args.append("--force")
     monkeypatch.setattr(sys, "argv", args)
     monkeypatch.setenv("OPSB_SUBMIT_TRACE", str(tmp_path / "trace"))
     monkeypatch.setenv("OPSB_ACCOUNT_ID", "primary")
@@ -314,8 +322,9 @@ def test_judge_upload_receipt(tmp_path, monkeypatch, capsys, mode):
             assert receipt["queued_at"] == queued_at and receipt["intent"] == "restore"
     assert "old-pass" not in [call.args[0] for call in client.get_submission.call_args_list]
     assert attempt_path.exists() == unknown
-    if mode == "restore_wrong_account":
+    if mode in {"restore_pending", "restore_waiting", "restore_wrong_account", "restore_local_receipt", "force_pending"}:
         client._get_json.assert_not_called()
+    if mode == "restore_wrong_account":
         assert json.loads(attempt_path.read_text())["account_id"] == "teammate"
     posted = mode in {"accepted", "cooldown", "restore_new", "restore_lost_response", "restore_cooldown",
                       "restore_compliance", "restore_server_error", "restore_missing_id"}

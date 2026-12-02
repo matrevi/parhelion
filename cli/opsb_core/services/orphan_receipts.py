@@ -1,12 +1,11 @@
 """Orphan `submission-receipt.json` discovery, session resolution & title recency helpers (V3-028)."""
 from __future__ import annotations
 
-import json
 from pathlib import Path
 from typing import Any
 
 from ..config import parse_iso, read_json, read_jsonl, utc_now
-from ..device_env import device_text
+from .auth_service import read_cookie_session
 from .judge_score_fetch import TERMINAL_JUDGE_STATUSES
 
 
@@ -17,24 +16,6 @@ def _account_labels_map() -> dict[str, str]:
         return {str(a["id"]): str(a.get("label") or a["id"]) for a in list_judge_accounts() if a.get("id")}
     except Exception:
         return {}
-
-
-def read_cookie_session(session_file: Path) -> tuple[str, str, str] | None:
-    """Read `(base_url, cookie_header, user_id)` from a saved Judge session JSON."""
-    if not session_file.is_file():
-        return None
-    try:
-        data = json.loads(session_file.read_text(encoding="utf-8"))
-    except Exception:
-        return None
-    base = str(data.get("base_url") or device_text("judge_base")).rstrip("/")
-    uid = str(data.get("user_id") or "")
-    cookies = [
-        f"{r['name']}={r['value']}"
-        for r in (data.get("cookies") or [])
-        if isinstance(r, dict) and r.get("name") and r.get("value") is not None
-    ]
-    return (base, "; ".join(cookies), uid) if cookies else None
 
 
 def resolve_sessions_for_account(account_id: str) -> list[tuple[str, str, str]]:
@@ -113,7 +94,9 @@ def find_orphan_receipts(
         dt = parse_iso(submitted_at)
         if not dt:
             continue
-        if max_age_hours > 0 and (now - dt).total_seconds() > max_age_hours * 3600.0:
+        discovered_at = parse_iso(rd.get("recovered_at")) if rd.get("intent") == "restore" else None
+        age_from = discovered_at if discovered_at and discovered_at.tzinfo else dt
+        if max_age_hours > 0 and (now - age_from).total_seconds() > max_age_hours * 3600.0:
             continue
         title = r_file.parents[1].name
         sha = str(rd.get("validated_commit") or r_file.parent.name).strip()

@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import argparse
 import datetime
-import hashlib
 import json
 import os
 from pathlib import Path
@@ -19,6 +18,7 @@ JUDGE_DIR = RUNTIME_DIR / "judge"
 if str(JUDGE_DIR) not in sys.path:
     sys.path.insert(0, str(JUDGE_DIR))
 from ict_cli import ICTClient  # noqa: E402
+from project_files import submission_file_hashes  # noqa: E402
 sys.path.insert(0, str(RUNTIME_DIR.parent))
 from scheduler.probes import OPENING_PROBES, compile_evidence, submitted_attempts
 from scheduler.case_bench import formal_evidence, has_reference
@@ -128,26 +128,18 @@ def main() -> None:
     account_id = os.environ.get("OPSB_ACCOUNT_ID") or "primary"
     attempt_path = None
     attempt = {}
-    resuming = False
-    known_receipt = None
+    if args.sha and os.path.lexists(workspace / "results" / args.title / args.sha / "restore-attempt.json"):
+        _defer_restore("A restore upload still needs reconciliation.")
     if restore_after is not None:
         result_dir = workspace / "results" / args.title / args.sha
         attempt_path = result_dir / "restore-attempt.json"
         attempt = {"queued_at": claim["queued_at"], "account_id": account_id}
-        saved_attempt, readable = read_json_safe(attempt_path)
-        if not readable or (attempt_path.exists() and not isinstance(saved_attempt, dict)):
-            _defer_restore("The prior restore attempt is unreadable; reconcile it before retrying.")
         local_receipt, _ = read_json_safe(result_dir / "submission-receipt.json")
-        if saved_attempt is not None:
-            if saved_attempt == attempt:
-                resuming = True
-            elif (isinstance(saved_attempt, dict) and saved_attempt.get("queued_at") != claim["queued_at"]
-                  and _receipt_matches_attempt(local_receipt, saved_attempt, args.sha)):
-                attempt_path.unlink()
-            else:
-                _defer_restore("A different restore attempt still needs reconciliation.")
         if _receipt_matches_attempt(local_receipt, attempt, args.sha):
             known_receipt = {**local_receipt, "existing": True}
+            _store_receipt(result_dir, known_receipt, None)
+            print(json.dumps(known_receipt), flush=True)
+            return
 
     trace("problem", title=args.title, sha=args.sha,
           problem_id=str(problem.get("problem_id") if isinstance(problem, dict) else ""), path=str(repo))
@@ -183,11 +175,11 @@ def main() -> None:
         raise RuntimeError("Current source does not match any successful server validation")
 
     directory = workspace / "results" / args.title / matched["sha"]
-    if known_receipt is not None:
-        _store_receipt(directory, known_receipt, attempt_path)
-        print(json.dumps(known_receipt), flush=True)
-        return
-    desired = {f["path"]: f["content"].replace("\r\n", "\n") for f in payload["files"]}
+    if not args.sha and os.path.lexists(directory / "restore-attempt.json"):
+        _defer_restore("A restore upload still needs reconciliation.")
+    desired = submission_file_hashes(payload["files"])
+    if not desired:
+        raise ValueError("Invalid submission source files")
     if restore_after is not None:
         history_to_check = sorted(history, key=lambda row: _submission_time(row["create_time"]), reverse=True)
     else:
@@ -196,8 +188,7 @@ def main() -> None:
         if restore_after is not None and _submission_time(entry["create_time"]) < restore_after:
             break
         previous = client.get_submission(entry["_id"])
-        previous_files = {f["path"]: f["content"].replace("\r\n", "\n") for f in previous.get("files", [])}
-        if all(previous_files.get(k) == v for k, v in desired.items()):
+        if desired.items() <= submission_file_hashes(previous.get("files")).items():
             record = dict(existing=True, submission_id=entry["_id"], status=previous.get("status"),
                           submitted_at=entry["create_time"], validated_commit=matched["sha"],
                           account_id=account_id, user_id=client.user_id, **claim)
@@ -205,14 +196,17 @@ def main() -> None:
             print(json.dumps(record), flush=True)
             return
 
-    if resuming:
-        _defer_restore("The prior restore upload has no matching judge receipt yet.")
-
-    manifest = [{"path": f["path"], "sha256": hashlib.sha256(f["content"].encode()).hexdigest()} for f in payload["files"]]
+    manifest = [{"path": path, "sha256": digest} for path, digest in desired.items()]
     (directory / "submission-manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
     trace("posting", bytes=len(json.dumps(payload)))
     if attempt_path is not None:
-        atomic_write_json(attempt_path, attempt)
+        atomic_write_json(attempt_path, {
+            **attempt,
+            "user_id": str(client.user_id),
+            "base_url": client.BASE_URL.rstrip("/"),
+            "problem_id": str(problem["problem_id"]),
+            "file_hashes": desired,
+        })
     try:
         response = client.session.post(client.BASE_URL + "/api/submissions/submit", json=payload, timeout=30)
     except Exception:

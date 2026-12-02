@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import fcntl
+import hashlib
 import json
 import os
 import threading
@@ -44,6 +45,7 @@ from .orphan_receipts import (
     is_latest_submission_for_title,
     resolve_sessions_for_account,
 )
+from .restore_receipts import pending_attempts, recover_receipt
 
 _RECONCILE_LOCK = threading.Lock()
 _ACTIVE_WORKSPACES: set[Path] = set()
@@ -385,6 +387,20 @@ def _reconcile_one_candidate(
             fcntl.flock(iolf, fcntl.LOCK_UN)
 
 
+def _due_restore_attempts(workspace: Path, ttl_sec: float, *, force: bool = False):
+    due = []
+    cutoff = utc_now().timestamp() - ttl_sec
+    for path, marker in pending_attempts(workspace):
+        cache_key = "sync_restore_" + hashlib.sha256(os.fsencode(path)).hexdigest()[:24]
+        cached = read_ttl_cache(cache_key, ttl_sec=float("inf"), fingerprint=marker["queued_at"])
+        last_checked = parse_iso(cached.get("checked_at")) if isinstance(cached, dict) else None
+        last_checked_epoch = last_checked.timestamp() if last_checked and last_checked.tzinfo else 0.0
+        if force or last_checked_epoch <= cutoff:
+            due.append((last_checked_epoch, path, marker, cache_key))
+    for _, path, marker, cache_key in sorted(due, key=lambda item: item[0]):
+        yield path, marker, cache_key
+
+
 def reconcile_sync_errors(
     workspace: Path,
     *,
@@ -393,18 +409,27 @@ def reconcile_sync_errors(
     ttl_sec: float = 45.0,
     request_timeout: float = 5.0,
     max_items: int = 8,
+    on_reconciled: Callable[[], None] | None = None,
 ) -> list[dict[str, Any]]:
-    """Query Judge for unreconciled `sync_error`, `Pass(score=None)`, and orphan receipt submissions."""
+    """Recover uncertain acceptances and settle known submissions using judge reads."""
     results_dir = workspace / "results"
     if not results_dir.is_dir():
         return []
     outcome_path = results_dir / "submit-queue-outcome.jsonl"
-    candidates = find_reconcile_candidates(workspace, read_jsonl(outcome_path), max_age_hours=max_age_hours)
-    if not candidates:
-        return []
     reconciled: list[dict[str, Any]] = []
     io_lock_path = results_dir / ".submit-queue-io.lock"
     checked = 0
+    recovered = False
+    # Limit history lookups so known receipts can also settle in this pass.
+    for path, marker, cache_key in _due_restore_attempts(workspace, ttl_sec, force=force):
+        if checked >= min(2, max_items):
+            break
+        checked += 1
+        write_ttl_cache(cache_key, {"checked_at": utc_now().isoformat()}, fingerprint=marker["queued_at"])
+        if recover_receipt(workspace, path, marker, _fetch_json, request_timeout):
+            recovered = True
+
+    candidates = find_reconcile_candidates(workspace, read_jsonl(outcome_path), max_age_hours=max_age_hours)
     for orig in candidates:
         sid = orig["submission_id"]
         if not force and read_ttl_cache(f"sync_reconcile_{sid[:12]}", ttl_sec=_effective_ttl(orig, ttl_sec), fingerprint=sid) is not None:
@@ -418,9 +443,11 @@ def reconcile_sync_errors(
         if fixed is not None:
             reconciled.append(fixed)
             ingest_failed_receipt(workspace, fixed)
-    if reconciled:
+    if recovered or reconciled:
         invalidate_ttl_cache("scheduler_bridge")
         invalidate_ttl_cache("remote_judge")
+        if on_reconciled is not None:
+            on_reconciled()
     return reconciled
 
 
@@ -435,14 +462,14 @@ def reconcile_sync_errors_async(
         return False
     ws = workspace.expanduser().resolve()
     candidates = find_reconcile_candidates(ws, read_jsonl(ws / "results" / "submit-queue-outcome.jsonl"))
-    if not candidates or not any(
+    if not any(
         read_ttl_cache(
             f"sync_reconcile_{str(c.get('submission_id') or '')[:12]}",
             ttl_sec=_effective_ttl(c, ttl_sec),
             fingerprint=str(c.get("submission_id") or ""),
         ) is None
         for c in candidates
-    ):
+    ) and next(_due_restore_attempts(ws, ttl_sec), None) is None:
         return False
 
     with _RECONCILE_LOCK:
@@ -460,9 +487,7 @@ def reconcile_sync_errors_async(
                 except BlockingIOError:
                     return
                 try:
-                    fixed = reconcile_sync_errors(ws, ttl_sec=ttl_sec)
-                    if fixed and on_reconciled is not None:
-                        on_reconciled()
+                    reconcile_sync_errors(ws, ttl_sec=ttl_sec, on_reconciled=on_reconciled)
                 finally:
                     fcntl.flock(lf, fcntl.LOCK_UN)
         except Exception:

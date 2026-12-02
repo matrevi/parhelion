@@ -91,4 +91,7 @@ def dispatch_next(runtime: Any, workspace: Path, snapshot: dict, backoff: dict, 
         if result.get("operator_inflight") or result.get("duplicate_inflight") or result.get("duplicate_terminal"):
             backoff[key] = now + 5
             continue
+        if result.get("reason") == "restore_awaiting_receipt":
+            backoff[key] = now + 15
+            continue
         return

@@ -377,6 +377,18 @@ def load_problem_manifest(workspace: pathlib.Path | str) -> list[dict[str, Any]]
     return []
 
 
+def judge_problem_id(workspace: pathlib.Path, title: str) -> str | None:
+    """Find the exact title's Judge ID, falling back to the legacy manifest if needed."""
+    for path in (workspace / "opsb.workspace.json", workspace / device_setting("work_prefix") / "problems.json"):
+        data, _ = read_json_safe(path)
+        entries = data.get("problems") if isinstance(data, dict) else data
+        if isinstance(entries, list):
+            for row in entries:
+                if isinstance(row, dict) and row.get("title") == title and row.get("problem_id"):
+                    return str(row["problem_id"])
+    return None
+
+
 def problem_path(workspace: pathlib.Path, title: str, *, case_sensitive: bool = True) -> pathlib.Path | None:
     """Find an exact registered title or, when requested, a case-insensitive match."""
     manifest = load_problem_manifest(workspace)

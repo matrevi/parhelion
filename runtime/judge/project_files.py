@@ -96,6 +96,21 @@ def read_source(root, name):
     return path.read_text(encoding='utf-8-sig')
 
 
+def submission_file_hashes(files):
+    """Hash an uploaded source set using the same line endings as project reads."""
+    if not isinstance(files, list):
+        return {}
+    hashes = {}
+    for item in files:
+        if not isinstance(item, dict):
+            return {}
+        name, content = item.get('path'), item.get('content')
+        if not isinstance(name, str) or not name or name in hashes or not isinstance(content, str):
+            return {}
+        hashes[name] = hashlib.sha256(content.replace('\r\n', '\n').encode('utf-8')).hexdigest()
+    return hashes
+
+
 def collect_kernel_files(project_dir, template, problem_id):
     items = template_files(template)
     required = [p for p, item in items.items() if item['editable']]

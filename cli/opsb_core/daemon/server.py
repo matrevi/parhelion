@@ -41,6 +41,7 @@ from .. import device_hosts
 from .state_cache import WorkspaceStateCache
 from ..services.auth_service import auto_refresh_expiring_accounts
 from ..services.submit_runner import spawn_jump_submit
+from ..services.sync_reconciler import reconcile_sync_errors_async
 from ..ipc_bridge import invoke_bridge
 from ..worker_access import worker_token
 from ..services import test_runs
@@ -259,6 +260,8 @@ class OpsbDaemonRuntime:
 
     def consume_queue(self, stop: threading.Event) -> None:
         backoff: dict = {}
+        reconcile_workspace = None
+        next_reconcile = 0.0
         while not stop.wait(1):
             if os.environ.get("OPSB_DAEMON_HOT_RELOAD", "1") != "0":
                 try:
@@ -276,6 +279,10 @@ class OpsbDaemonRuntime:
                         print(f"device stream sync failed: {exc}", file=sys.stderr, flush=True)
                     if not (ws / "results").is_dir():
                         continue
+                    now = time.monotonic()
+                    if ws != reconcile_workspace or now >= next_reconcile:
+                        reconcile_workspace, next_reconcile = ws, now + 15
+                        reconcile_sync_errors_async(ws, on_reconciled=lambda ws=ws: self.state_cache.invalidate(ws))
                     self.agent_mesh.deliver_judgements(ws, float(cfg.get("scheduler", {}).get("breakthrough_threshold", 5.0)))
                     try:
                         self.agent_mesh.deliver_test_results(ws)

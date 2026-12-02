@@ -364,11 +364,8 @@ def _active_restore_claim(workspace: Path, title: str, sha: str,
     return pending_restore_claim(workspace, title, sha, queued_at)
 
 
-def _restore_attempt_account(workspace: Path, title: str, sha: str, queued_at: str) -> str:
-    marker = read_json(workspace / "results" / title / sha / "restore-attempt.json", {})
-    if isinstance(marker, dict) and marker.get("queued_at") == queued_at:
-        return str(marker.get("account_id") or "")
-    return ""
+def _restore_attempt_pending(workspace: Path, title: str, sha: str) -> bool:
+    return os.path.lexists(workspace / "results" / title / sha / "restore-attempt.json")
 
 
 def spawn_jump_submit(
@@ -420,6 +417,9 @@ def _spawn_jump_submit_locked(
     pipeline: dict[str, Any] | None = None,
     *, dispatch_fd: int, confirm_start: bool, queued_at: str | None = None,
 ) -> dict[str, Any]:
+    if _restore_attempt_pending(workspace, title, sha):
+        return {"ok": False, "deferred": True, "reason": "restore_awaiting_receipt",
+                "error": "等待核对上次回滚的判题回执"}
     slots = compute_account_slots(workspace)
     # Global anti-collision guard: NEVER let two teammate accounts submit the exact same (title, sha)
     # while it is already packaging/uploading/waiting OR already submitted & still running remotely!
@@ -508,15 +508,7 @@ def _spawn_jump_submit_locked(
                 "error": f"{title} ({sha[:7]}) 已有终态记录 ({st}, score={o.get('score')})，禁止自动重复提交（手动重提请使用 --force）",
             }
 
-    attempted_by = ""
-    if restore_queued_at:
-        # Only the account that made an uncertain POST can reconcile it from its history.
-        attempted_by = _restore_attempt_account(workspace, title, sha, restore_queued_at)
-        account_id = attempted_by or account_id
     chosen, select_err = select_best_account_slot(slots, account_id=account_id)
-    if attempted_by and (chosen is None or chosen["id"] != attempted_by):
-        return {"ok": False, "deferred": True, "reason": "restore_account_unavailable",
-                "error": "等待原提交账号恢复后核对回滚回执"}
     if chosen is None:
         return {
             "ok": False,
@@ -686,6 +678,9 @@ def _run_worker_submit_locked(workspace: Path, title: str, sha: str, note: str,
                               account_id: str, force: bool, dispatch_fd: int,
                               restore_queued_at: str | None) -> int:
     """Serialize upload claims and publish receipts before parallel polling."""
+    if _restore_attempt_pending(workspace, title, sha):
+        _ack_start(False, "等待核对上次回滚的判题回执")
+        return 4
     results_dir = workspace / "results"
     aid = (account_id or "primary").strip() or "primary"
     accounts = list_judge_accounts()
@@ -752,8 +747,7 @@ def _run_worker_submit_locked(workspace: Path, title: str, sha: str, note: str,
                 try:
                     if restore_queued_at:
                         existing_pending = _active_restore_claim(workspace, title, sha, restore_queued_at)
-                        attempted_by = _restore_attempt_account(workspace, title, sha, restore_queued_at)
-                        if existing_pending is None or (attempted_by and attempted_by != aid):
+                        if existing_pending is None:
                             _ack_start(False, "回滚记录已变更，等待重新排队")
                             return 4
                     else:
@@ -1103,9 +1097,8 @@ def _submit_via_worktree(
                 and saved.get("validated_commit") == sha and saved.get("account_id") == safe_aid
                 and saved.get("submission_id")):
             return saved
-        if (res is not None and res.returncode == 76) or _restore_attempt_account(
-                workspace, title, sha, restore_queued_at):
-            raise _RestoreAwaitingReceipt(f"{title} ({sha[:7]}) 等待核对本次回滚的判题回执")
+    if (res is not None and res.returncode == 76) or _restore_attempt_pending(workspace, title, sha):
+        raise _RestoreAwaitingReceipt(f"{title} ({sha[:7]}) 等待核对本次回滚的判题回执")
     if timed_out is not None:
         raise timed_out
     assert res is not None

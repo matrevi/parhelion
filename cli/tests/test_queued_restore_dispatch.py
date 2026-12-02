@@ -56,6 +56,24 @@ def test_launch_binds_a_real_queued_restore_without_force(restore_workspace, mon
     assert "--force" not in command
 
 
+@pytest.mark.parametrize("force", [False, True])
+def test_unconfirmed_restore_defers_every_same_sha_upload(restore_workspace, monkeypatch, force):
+    ws, queued = restore_workspace
+    marker = ws / "results" / TITLE / SHA / "restore-attempt.json"
+    marker.parent.mkdir(parents=True)
+    marker.write_text(json.dumps({"queued_at": QUEUED, "account_id": "team"}))
+    slots = Mock(side_effect=AssertionError("Unconfirmed restore reached account selection"))
+    upload = Mock()
+    monkeypatch.setattr(runner, "compute_account_slots", slots)
+    monkeypatch.setattr(runner, "_submit_via_worktree", upload)
+
+    result = runner.spawn_jump_submit(ws / "opsb", ws, TITLE, SHA, queued["note"], force=force)
+    assert result["deferred"] and result["reason"] == "restore_awaiting_receipt"
+    assert runner.run_worker_submit_one(ws, TITLE, SHA, queued["note"], force=force) == 4
+    slots.assert_not_called()
+    upload.assert_not_called()
+
+
 @pytest.mark.parametrize("condition", [
     "wrong_timestamp", "different_sha", "different_intent", "completed", "reused_sid",
     "accepted_without_outcome", "sync_error", "compliance",
