@@ -2,6 +2,25 @@
 
 > 设计：[00-OVERVIEW.md](00-OVERVIEW.md) · 详细设计：[10-DETAILED-INDEX.md](10-DETAILED-INDEX.md) · v5.0 Glass Lab：[../v5/00-MASTER-PLAN.md](../v5/00-MASTER-PLAN.md) · v6.0 Always-On：[../v6/00-MASTER-PLAN.md](../v6/00-MASTER-PLAN.md)
 
+## 6.0.1 — Codex 0.173 隔离镜像、CANNLab 多私钥 SSH 修复、War Room 降噪、历史回执防海啸与 UI 状态修正
+
+- **升级 Codex 隔离执行镜像至 `0.173.0-alpha.4.1`**：
+  - `cli/opsb_core/agents/seat_environment.py` 与 `tools/codex-seat/build.py` 同步升级 `VERSION = "0.173.0-alpha.4.1"` 及官方 `codex-exec-server` 校验摘要，解除 Codex Architect 隔离容器启动版本锁。
+- **修复 CANNLab 同账号多私钥导致 `Permission denied (publickey,password)`（exit 255）**：
+  - `cli/opsb_core/services/cannlab_tunnels.py` 与 `ssh_service.py`：新增 `ensure_account_key_symlinks` 为同一账号全部 `account-v1-*` 私钥建软链并写入多行 `IdentityFile`；`sync_account_authorized_keys` 在无 `.pub` 文件时自动经 `ssh-keygen -y -f` 导出全部公钥并幂等同步，避免新开机器覆盖旧机密钥。
+- **放宽零空转 `sleep_wake` 评审员的 `max_aux_workers` 限制**：
+  - `cli/opsb_core/agents/manager.py`：`lifecycle_mode="sleep_wake"` 的 `bench_reviewer` / `dreamer` 休眠态零进程、零 token，不再占用 `max_aux_workers`（4/4）常驻辅助配额，支持 8–14 题全部独立挂载常驻休眠评审员。
+- **消除历史回执与已解决逃逸的「日志海啸」并落实 Anthropic Quiet-Run / `reported.md` 防复读**：
+  - `cli/opsb_core/agents/manager.py`：`_deliver_judgements` 对超过 1 小时窗口或冷启动历史积压回执仅静默写入 L1 账本，不再向黑板与 Outbox 刷屏；已被后续 `Pass` 覆盖的历史失败不再重复触发 `[ESCAPE]` 告警。
+  - `_review_inbox` 与 `REVIEWER_BRIEF`：唤醒 Prompt 尾部自动注入 `[RECENTLY REPORTED BY YOU — DO NOT REPEAT]`（最近 3 条已发黑板卡，遵循 Anthropic `reported.md` 模式），明确「无待审 `SUBMIT_REQ` 且无实际 `suite_update` 或新可行动发现时静默结束」，禁止向黑板发 `No suite edit / No SUBMIT_REQ` 废话或 SSH 报错；`readonly` 席位不再误显主仓库未提交 `diff_stat`。
+  - `_dream_inbox`：仅在 `changed=True` 且存在新纠错、Pareto 领先变化或新 KB 草稿时发 `[INSIGHT]`，彻底消除 `0 refuted SHA(s), N Pareto winner(s)` 重复刷屏。
+- **重构 `WAR_ROOM.md` 与 `Pareto Envelope` 真正高信噪比输出**：
+  - `cli/opsb_core/memory_v6/war_room.py`：将旧版 `#01..#NN` 位置键归并至规范 `testcase_id` 名册并过滤未映射本地占位键，消除古早慢速基线（如 `a1b3d5db 8463us`）霸占 Pareto 表的问题；展示 7 位短 SHA + git 提交主题与领先分布，平衡各段行配额确保 `## Refuted Dead Ends` 永不被截断。
+  - `cli/opsb_core/memory_v6/dreamer.py`：彻底清除「`refreshed the official best to ...`」历史刷分流水账，仅保留 Top-2 最高分突破（附提交主题/机制）、去重最新 2 条 `DRIFT_ALERT`、worker 账本洞见与最近在线失败死路。
+- **修复 NPU 遥测甲板 CPU 误显 `DIE0` 与离线主机计入空闲的 UI Bug**：
+  - `Sources/Parhelion/Features/Contest/HotTelemetryStore.swift`、`BtopTelemetryDeckView.swift`、`BtopDeviceRosterView.swift`：选中 CPU 主机时顶栏改为 CPU 状态胶囊（不再显示 `DIE0` 与 NPU 持锁速率），离线主机单独计数（如 `0 占用 · 3 空闲 · 1 离线`）不再归为空闲。
+- App 版本为 `6.0.1` build `76`（需重装 `Parhelion.app` 并重启守护进程激活）。
+
 ## 6.0.0 — Always-On 事件驱动运行时与四层冷热记忆架构
 
 - **Always-On 休眠唤醒与全局 LLM 并发池（429 AIMD 自愈）**：

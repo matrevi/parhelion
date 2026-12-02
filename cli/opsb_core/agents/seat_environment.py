@@ -21,7 +21,7 @@ from ..drivers.base import resolve_parhelion_home, resolve_workspace_state_dir
 from ..drivers.brief import resolve_problem_repo
 from .seat_checkout import Snapshot, snapshot, snapshot_refs
 
-VERSION = "0.171.0-alpha.13.2"
+VERSION = "0.173.0-alpha.4.1"
 IMAGE = f"parhelion-local/codex-seat:{VERSION}"
 INGRESS = "haproxy@sha256:7816a9801a6846b912bc37e48529808e2fa87c3c47992441940f68e393ebcfeb"
 OWNER = "io.parhelion.codex-seat"

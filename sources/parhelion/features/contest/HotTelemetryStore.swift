@@ -13,6 +13,7 @@ struct DeviceHostState: Identifiable {
     var id: String { host }
 
     var isCPU: Bool { hostRole == "cpu" }
+    var isOnline: Bool { (npu?.online ?? false) && streamConnected }
     var dieHeld: Bool { !isCPU && (npu?.dieLocks.contains { $0.state == "HELD" } ?? false) }
     var cpuBuildCount: Int { npu?.parallelCpuBuilds?.count ?? npu?.tasks.filter { $0.state == "CPU_BUILD" }.count ?? 0 }
     var isBusy: Bool {

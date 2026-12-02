@@ -68,23 +68,60 @@ def _online_comparison(row: dict[str, Any], history: list[dict[str, Any]]) -> tu
     return (current, max(prior)) if prior else None
 
 
-def _online_truth(rows: list[dict[str, Any]], drift_sids: set[str]) -> tuple[dict[str, str], list[tuple[str, str]], list[tuple[dict[str, Any], float]]]:
+_DIARY_NOISE = re.compile(
+    r"(?:\bseq=\d+\b|coverage audit|\bpasses\s+\d+/\d+|formal profiler|verified:\s*\d+/\d+|"
+    r"^[0-9a-f]{7,}\s+\([^)]+\)\s+(?:passes|formal|improved|regressed))",
+    re.I,
+)
+
+
+def _short_id(raw: str) -> str:
+    return raw[:8] if len(raw) > 12 else raw
+
+
+def _commit_hint(ws: Path, title: str, sha: str, cache: dict[str, str]) -> str:
+    short = sha[:7]
+    if not short:
+        return ""
+    if short not in cache:
+        repo = gitref.problem_repo(ws, title)
+        subj = gitref.subject(repo, sha) if repo else ""
+        cache[short] = subj[:80] if subj else ""
+    return cache[short]
+
+
+def _online_truth(
+    ws: Path, title: str, rows: list[dict[str, Any]], drift_sids: set[str],
+) -> tuple[dict[str, str], list[tuple[str, str]], list[tuple[dict[str, Any], float]]]:
     from scheduler import receipts
 
     prior_passes: list[dict[str, Any]] = []
     refutations: dict[str, str] = {}
-    facts: list[tuple[str, str]] = []
+    drift_facts: list[tuple[str, str]] = []
+    seen_drift_sha: set[str] = set()
     wins: list[tuple[dict[str, Any], float]] = []
+    subj_cache: dict[str, str] = {}
+
     for row in rows:
         sha, sid = str(row.get("sha") or "").lower(), str(row["submission_id"])
+        short, sid_tag = sha[:7], _short_id(sid)
+        hint = _commit_hint(ws, title, sha, subj_cache)
+        mech = str(row.get("mechanism") or "").strip()[:80] or hint
         meta = row.get("meta") if isinstance(row.get("meta"), dict) else {}
         if sid in drift_sids or any(row.get(k) or meta.get(k) for k in ("drift_alert", "drift_alerts")) or (
                 row.get("event_type") == "DRIFT_ALERT"):
-            facts.append(("", f"[ONLINE] DRIFT_ALERT for {sha} (receipt:{sid})."))
+            if short not in seen_drift_sha:
+                seen_drift_sha.add(short)
+                drift_facts.append((
+                    "",
+                    f"[ONLINE] DRIFT_ALERT (receipt:{sid_tag}): local/online timing diverged on {short}; "
+                    "calibrate with same-device profiler before trusting local gains.",
+                ))
         status = row["status"]
         if status in _FAILURES:
             if sha:
-                refutations[sha] = f"[REFUTED @ {sid}] {sha} returned {status} online."
+                label = f"{mech} ({short})" if mech else short
+                refutations[sha] = f"[REFUTED @ {sid_tag}] {label} -> {status} online."
             continue
         if not receipts.is_pass(row):
             continue
@@ -93,15 +130,14 @@ def _online_truth(rows: list[dict[str, Any]], drift_sids: set[str]) -> tuple[dic
         if comparison:
             score, baseline = comparison
             if baseline > 0 and score < baseline * (1 - _REGRESSION) and sha:
-                refutations[sha] = (f"[REFUTED @ {sid}] {sha} passed online at {score:.2f} vs "
-                                     f"{baseline:.2f} at the receipt epoch.")
+                label = f"{mech} ({short})" if mech else short
+                refutations[sha] = f"[REFUTED @ {sid_tag}] {label} regressed online ({score:.2f} vs {baseline:.2f})."
             if baseline > 0 and score > baseline:
                 wins.append((row, score - baseline))
-        score = receipts.official_score(row)
-        if score is not None and ((comparison and comparison[0] > comparison[1])
-                                  or (not comparison and receipts.beat_board(row))):
-            facts.append((sha, f"[ONLINE] {sha} refreshed the official best to {score:g} (receipt:{sid})."))
         prior_passes.append(row)
+
+    # Conclusion-first: do NOT dump historical score logs into Verified Facts; keep at most 1 latest drift warning.
+    facts = drift_facts[-1:]
     return refutations, facts, wins
 
 
@@ -161,21 +197,48 @@ def _reconcile(ws: Path, title: str, sections: dict[str, list[str]], refutations
     used = {sha for sha, correction in refutations.items() if correction[:240] in existing}
     verified = []
     for fact in sections[war_room.FACTS]:
-        bad = set() if fact.startswith("[ONLINE] DRIFT_ALERT ") else matches(fact)
+        # Purge raw score-log / SHA-diary spam from earlier War Rooms.
+        if (
+            "refreshed the official best to " in fact
+            or fact.startswith(("[ONLINE] DRIFT_ALERT ", "[ONLINE] Top Pass "))
+            or _DIARY_NOISE.search(fact.removeprefix("[LOCAL] ").removeprefix("[ONLINE] "))
+        ):
+            continue
+        bad = matches(fact)
         used.update(bad)
         if not bad and fact != "None recorded.":
             verified.append(fact)
+    # Surface distilled hardware/algorithmic constraints & insights (skip raw SHA/receipt play-by-play logs).
+    try:
+        from ..ledger import store as ledger_store, view as ledger_view
+        ledger_claims = ledger_view.current(ledger_store.read_problem(ws, title))
+        constraints, insights = [], []
+        for item in reversed(ledger_claims):
+            if item.get("source") != "worker" or item.get("type") not in ("insight", "constraint"):
+                continue
+            claim = " ".join(str(item.get("claim") or "").split())[:150]
+            if not claim or matches(claim) or _DIARY_NOISE.search(claim):
+                continue
+            (constraints if item.get("type") == "constraint" else insights).append(f"[LOCAL] {claim}")
+        verified.extend([*constraints[:5], *insights[:5]])
+    except Exception:
+        pass
     changed = False
     for note in notes.read_notes(ws, title):
         for sha in sorted(matches(note["text"])):
             used.add(sha)
             changed |= notes._append(Path(note["path"]), refutations[sha], "dreamer", once=True)
 
-    # Preserve historical corrections and keep newly discovered ones at the top of the card.
+    # Preserve historical corrections (dropping legacy 40-char-SHA duplicates) and surface recent failure conclusions.
+    kept_refuted = [
+        line for line in sections[war_room.REFUTED]
+        if line != "None recorded." and not re.search(r"\[REFUTED @ [0-9a-f]{24}\]", line)
+    ]
     corrections = [refutations[sha] for sha in sorted(used) if refutations[sha][:240] not in existing]
-    dead_ends = list(dict.fromkeys([*corrections, *sections[war_room.REFUTED]]))
+    recent_failures = [msg for sha, msg in list(refutations.items())[-4:] if msg[:240] not in existing and sha not in used]
+    dead_ends = list(dict.fromkeys([*corrections, *kept_refuted, *recent_failures]))
     verified = list(dict.fromkeys([*(fact for sha, fact in reversed(facts) if sha not in refutations), *verified]))
-    return verified, [line for line in dead_ends if line != "None recorded."], changed, len(used)
+    return verified, dead_ends, changed, len(used)
 
 
 def _draft(ws: Path, title: str, wins: list[tuple[dict[str, Any], float]], refuted: dict[str, str]) -> int:
@@ -235,7 +298,7 @@ def run_dream(workspace: Path | str, problem: str, *, reason: str = "manual",
         drift = _drift_receipts(ws, title)
         if meta.get("submission_id") and (meta.get("drift_alerts") or meta.get("drift_alert")):
             drift.add(str(meta["submission_id"]))
-        online, facts, wins = _online_truth(rows, drift)
+        online, facts, wins = _online_truth(ws, title, rows, drift)
         passes = {str(row.get("sha") or "").lower() for row in rows if row["status"] in ("Pass", "Accepted")}
         refutations = {**_local_truth(ws, reports, passes), **online}
         known = {str(row["sha"]).lower() for row in rows + [doc for _, doc in reports] if row.get("sha")}
@@ -244,7 +307,15 @@ def run_dream(workspace: Path | str, problem: str, *, reason: str = "manual",
         hot = war_room.refresh_war_room(ws, title, verified_facts=verified, refuted=dead_ends)
         drafts = _draft(ws, title, wins, refutations)
         pareto = hot["pareto"]
-        summary = f"{title}: {count} refuted SHA(s), {len(pareto['unique_winners'])} Pareto winner(s), {drafts} KB draft(s)."
+        parts: list[str] = []
+        if count > 0:
+            parts.append(f"{count} refuted SHA(s)")
+        if pareto["unique_winners"]:
+            short_winners = ", ".join(sha[:7] for sha in pareto["unique_winners"][:3])
+            parts.append(f"{len(pareto['unique_winners'])} Pareto winner(s) ({short_winners})")
+        if drafts > 0:
+            parts.append(f"{drafts} KB draft(s)")
+        summary = f"{title}: " + (", ".join(parts) if parts else "WAR_ROOM reconciled (no new changes)") + "."
         result = {"ok": True, "problem": title, "reason": reason, "refuted_count": count,
                   "pareto_winners": pareto["unique_winners"], "split_opportunity": pareto["split_opportunity"],
                   "war_room_lines": hot["line_count"], "kb_drafts_created": drafts,

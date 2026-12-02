@@ -84,15 +84,17 @@ def pick_local_port(
     return port
 
 
-def ensure_account_key_symlink(account: dict[str, Any]) -> str:
+def _account_private_keys(account: dict[str, Any]) -> list[Path]:
     keys_dir = account_cannlab_dir(account) / "keys"
-    key_files = sorted(keys_dir.glob("account-v1-*")) if keys_dir.is_dir() else []
-    if not key_files:
-        return ""
-    target = key_files[0]
-    ssh_dir = Path.home() / ".ssh"
-    ssh_dir.mkdir(mode=0o700, exist_ok=True)
-    link_name = "cannlab_account_key" if account.get("use_system_home") else f"cannlab_key_{account['id']}"
+    if not keys_dir.is_dir():
+        return []
+    return [
+        p for p in sorted(keys_dir.glob("account-v1-*"))
+        if p.is_file() and not p.name.endswith((".pub", ".tmp"))
+    ]
+
+
+def _link_key(ssh_dir: Path, link_name: str, target: Path) -> str:
     link_path = ssh_dir / link_name
     try:
         if link_path.is_symlink():
@@ -107,15 +109,56 @@ def ensure_account_key_symlink(account: dict[str, Any]) -> str:
         return str(target)
 
 
+def ensure_account_key_symlinks(account: dict[str, Any]) -> list[str]:
+    """Ensure stable ~/.ssh symlinks for every private key belonging to this CANNLab account."""
+    key_files = _account_private_keys(account)
+    if not key_files:
+        return []
+    ssh_dir = Path.home() / ".ssh"
+    ssh_dir.mkdir(mode=0o700, exist_ok=True)
+    base_name = "cannlab_account_key" if account.get("use_system_home") else f"cannlab_key_{account['id']}"
+    refs: list[str] = []
+    for idx, target in enumerate(key_files):
+        name = base_name if idx == 0 else f"{base_name}_{target.name[-8:]}"
+        ref = _link_key(ssh_dir, name, target)
+        if ref and ref not in refs:
+            refs.append(ref)
+    return refs
+
+
+def ensure_account_key_symlink(account: dict[str, Any]) -> str:
+    refs = ensure_account_key_symlinks(account)
+    return refs[0] if refs else ""
+
+
+def _account_public_keys(account: dict[str, Any]) -> list[str]:
+    keys_dir = account_cannlab_dir(account) / "keys"
+    if not keys_dir.is_dir():
+        return []
+    keys: list[str] = [
+        line.strip()
+        for path in sorted(keys_dir.glob("account-v1-*.pub")) if path.is_file()
+        for line in path.read_text(encoding="utf-8").splitlines() if line.strip()
+    ]
+    for priv in _account_private_keys(account):
+        try:
+            proc = subprocess.run(
+                ["ssh-keygen", "-y", "-f", str(priv)],
+                capture_output=True, text=True, timeout=5.0, check=False,
+            )
+            if proc.returncode == 0:
+                pub = proc.stdout.strip()
+                if pub:
+                    keys.append(pub)
+        except (OSError, subprocess.TimeoutExpired):
+            continue
+    return list(dict.fromkeys(keys))
+
+
 def sync_account_authorized_keys(account: dict[str, Any], env_id: str, *, runner=run_cannlab) -> bool:
     """Install missing public keys from this account without resetting existing SSH credentials."""
     try:
-        keys_dir = account_cannlab_dir(account) / "keys"
-        keys = [
-            line.strip()
-            for path in sorted(keys_dir.glob("account-v1-*.pub")) if path.is_file()
-            for line in path.read_text(encoding="utf-8").splitlines() if line.strip()
-        ]
+        keys = _account_public_keys(account)
         if not keys:
             return True
         script = f'''set -eu
@@ -165,18 +208,20 @@ def flush_ssh_control_master(host_alias: str) -> bool:
 
 
 def _write_tunnel_host(
-    host_alias: str, chosen_port: int, user_name: str, key_ref: str, existing_hosts: list[dict[str, Any]],
+    host_alias: str, chosen_port: int, user_name: str, key_refs: str | list[str], existing_hosts: list[dict[str, Any]],
 ) -> None:
     # %C includes host, user and port. After rewriting the block ssh cannot find the old socket.
     previous = next((h for h in existing_hosts if h["alias"].lower() == host_alias.lower()), None)
     if previous and (previous.get("hostname"), previous.get("user"), previous.get("port")) != ("127.0.0.1", user_name, chosen_port):
         flush_ssh_control_master(host_alias)
+    keys = [k for k in ([key_refs] if isinstance(key_refs, str) else list(key_refs)) if k]
     upsert_ssh_config_block({
         "alias": host_alias,
         "hostname": "127.0.0.1",
         "port": chosen_port,
         "user": user_name,
-        "identity_file": key_ref,
+        "identity_file": keys[0] if keys else "",
+        "identity_files": keys,
         "identities_only": True,
         "strict_host_key_checking": "accept-new",
     })
@@ -253,6 +298,7 @@ def connect_environment(
         if not key_ref:
             runner(acct, ["reset", "ssh-credentials", env_id], timeout=15.0)
             key_ref = ensure_account_key_symlink(acct)
+        key_refs = list(dict.fromkeys(k for k in (key_ref, *ensure_account_key_symlinks(acct)) if k))
 
         matched = next((h for h in local_hosts if h["port"] == chosen_port), None)
         host_alias = alias or (matched["alias"] if matched else "")
@@ -269,7 +315,7 @@ def connect_environment(
             used_aliases = protected | {h["alias"].lower() for h in existing_hosts}
             host_alias = default_alias(acct, env_info, used=used_aliases)
         user_name = str(env_info.get("username") or "developer")
-        _write_tunnel_host(host_alias, chosen_port, user_name, key_ref, existing_hosts)
+        _write_tunnel_host(host_alias, chosen_port, user_name, key_refs, existing_hosts)
 
         # ssh list overlays saved host records onto ~/.ssh/config. Keep a pre-existing record in sync.
         cfg = ConfigRepository.load()
