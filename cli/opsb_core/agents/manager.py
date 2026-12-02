@@ -184,15 +184,15 @@ class _WorkerRunner:
         self._tools_running = 0
         self.compact_reason = ""
         self.lease = claim_runner(store.db_path.parent, agent_id)
-        if resume:
-            try:
-                current = store.get_agent(agent_id)
-                if not current or current["status"] == "stopped":
-                    raise RuntimeError("Worker seat is inactive")
+        try:
+            current = store.get_agent(agent_id)
+            if not current or current["status"] == "stopped":
+                raise RuntimeError("Worker seat is inactive")
+            if resume:
                 reap_groups(agent_id, owned_groups({agent_id}).get(agent_id, set()))
-            except BaseException:
-                self.lease.close()
-                raise
+        except BaseException:
+            self.lease.close()
+            raise
         self.adapter.on_spawn = lambda pid, pgid: store.update_agent(agent_id, pid=pid, pgid=pgid)
         # 4.2 K: a live hit alerts the orchestrator and the administrator once per class; no auto-stop.
         self.adapter.on_boundary = self._on_boundary
@@ -359,15 +359,16 @@ class _WorkerRunner:
                     self.store.mark_board_read(self.agent_id, seq)
                 self._tools_running = 0  # the turn is over: no tool call is in progress any more
                 branch, sha7 = _git_branch_and_sha(self.adapter.worktree)
+                # The manager classifies shutdown as an explicit stop or a resumable interruption.
                 self.store.update_agent(
                     self.agent_id,
-                    status="idle" if not self._stop_flag.is_set() else "stopped",
                     pid=self.adapter.pid,
                     pgid=self.adapter.pgid,
                     native_session_id=self.adapter.native_session_id,
                     branch=branch or rec.get("branch", ""),
                     last_commit_sha=sha7 or rec.get("last_commit_sha", ""),
                     last_tool="",
+                    **({"status": "idle"} if not self._stop_flag.is_set() else {}),
                 )
                 if not self._stop_flag.is_set() and reply:
                     # 4.2 F: a long reply lands in peer/<msg_id>.md; the bus keeps claim plus path.
@@ -707,8 +708,9 @@ class AgentMeshManager:
                 runner.stop()
             except Exception:
                 pass
-            store.update_agent(runner.agent_id, status="error", error=SUSPENDED_ERROR, last_tool="")
-            stopped.append(runner.agent_id)
+            updated = store.update_agent(runner.agent_id, status="error", error=SUSPENDED_ERROR, last_tool="")
+            if updated and updated["status"] == "error":
+                stopped.append(runner.agent_id)
         self._notify()
         return {"ok": True, "key": key, "driver": drv, "model": scoped_model,
                 "since": entry["since"], "stopped": stopped, "new": fresh}
@@ -1767,6 +1769,9 @@ class AgentMeshManager:
             if not runner or rec.get("pid"):
                 reap_groups(agent_id, owned_groups({agent_id}).get(agent_id, set()))
             updated = store.update_agent(agent_id, status="stopped", pid=None, pgid=None, last_tool="")
+        with self._lock:
+            if self._runners.get(agent_id) is runner:
+                self._runners.pop(agent_id, None)
         removed_wt = False
         if cleanup_worktree and rec.get("worktree_mode") == "isolated" and rec.get("worktree"):
             wt_p = Path(rec["worktree"])
@@ -1802,21 +1807,13 @@ class AgentMeshManager:
         # A daemon shutdown is not an administrator stopping the seat: `stopped` refuses follow-ups and
         # blocks sprint_start, so a restart used to end every worker of a running sprint (4.3 run 2).
         # The seat stays resumable, as after a crash (`recover_workers`).
-        # 4.4.6: read the status before stopping. Stopping a runner mid-turn makes its loop write `stopped`
-        # itself, and the old check (after the stop) then left every live seat stopped; only a seat the
-        # administrator had already stopped stays stopped.
         for r in runners:
-            try:
-                before = (r.store.get_agent(r.agent_id) or {}).get("status")
-            except Exception:
-                before = None
             try:
                 r.stop()
             except Exception:
                 pass
             try:
-                if before and before != "stopped":
-                    r.store.update_agent(r.agent_id, status="error", pid=None, pgid=None, error=DAEMON_STOPPED)
+                r.store.update_agent(r.agent_id, status="error", pid=None, pgid=None, error=DAEMON_STOPPED)
             except Exception:
                 pass
 

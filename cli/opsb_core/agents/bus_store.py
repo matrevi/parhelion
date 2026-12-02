@@ -218,6 +218,7 @@ class AgentBusStore:
         return row
 
     def update_agent(self, agent_id: str, **fields: Any) -> dict[str, Any] | None:
+        """Update a seat and return its row. A stopped seat cannot transition to another status."""
         if not fields:
             return self.get_agent(agent_id)
         allowed = {
@@ -231,12 +232,13 @@ class AgentBusStore:
         if "last_active_epoch" not in updates:
             updates["last_active_epoch"] = time.time()
         assigns = ", ".join(f"{k} = ?" for k in updates)
+        active = " AND status <> 'stopped'" if "status" in updates and updates["status"] != "stopped" else ""
         with self._lock:
             conn = self._connect()
             try:
-                conn.execute(f"UPDATE agents SET {assigns} WHERE agent_id = ?", (*updates.values(), agent_id))
-                conn.commit()
+                conn.execute(f"UPDATE agents SET {assigns} WHERE agent_id = ?{active}", (*updates.values(), agent_id))
                 cur = conn.execute("SELECT * FROM agents WHERE agent_id = ?", (agent_id,)).fetchone()
+                conn.commit()
                 return _row_to_agent(cur) if cur else None
             finally:
                 conn.close()
