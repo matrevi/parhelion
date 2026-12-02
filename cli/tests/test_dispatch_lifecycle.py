@@ -219,6 +219,7 @@ def test_second_worker_uploads_while_first_is_polling(tmp_path, monkeypatch):
     "restore_compliance", "restore_server_error", "restore_missing_id",
 ])
 def test_judge_upload_receipt(tmp_path, monkeypatch, capsys, mode):
+    monkeypatch.setattr(sys, "path", sys.path.copy())
     spec = importlib.util.spec_from_file_location("platform_upload", ROOT / "runtime/submit-validated.py")
     uploader = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(uploader)

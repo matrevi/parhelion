@@ -392,6 +392,7 @@ def test_cached_pairs_stop_using_a_receipt_marked_forced(tmp_path):
 
 
 def test_overlapping_gate_requests_keep_their_own_calibration_policy(tmp_path, monkeypatch):
+    monkeypatch.setattr("scheduler.gate.list_eligible_account_slots", lambda: [])
     _calibration_ws(tmp_path)
     ledger = tmp_path / "results" / "submit-queue-outcome.jsonl"
     base, candidate = [json.loads(line) for line in ledger.read_text().splitlines()]

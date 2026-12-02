@@ -19,6 +19,8 @@ QUEUED = "2026-02-01T00:00:00Z"
 
 @pytest.fixture
 def restore_workspace(tmp_path, monkeypatch):
+    monkeypatch.delenv("OPSB_DISPATCH_FD", raising=False)
+    monkeypatch.delenv("OPSB_START_ACK_FD", raising=False)
     results = tmp_path / "results"
     results.mkdir()
     queued = {"title": TITLE, "sha": SHA, "queued_at": QUEUED, "intent": "restore",
