@@ -13,6 +13,12 @@ from typing import Any
 _STRING = {"type": "string"}
 _STRINGS = {"type": "array", "items": _STRING}
 _BOARD_FILTERS = {"since": {"type": "integer"}, "scope": _STRING, "tags": _STRINGS}
+_INT = {"type": "integer"}
+_BOOL = {"type": "boolean"}
+_NUMBER = {"type": "number"}
+_WAIT_SOURCES = {"type": "array", "items": {
+    "enum": ["inbox", "test", "agent", "judge", "board", "outbox", "approvals"],
+}}
 
 TOOL_SCHEMAS: list[dict[str, Any]] = [
     {
@@ -41,11 +47,47 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
     {
         "name": "reviewer_gate",
         "roles": ("orchestrator", "bench_reviewer", "bench_calibrator"),
-        "description": "Approve and queue a validated SHA, or request revisions.",
+        "description": "Queue a validated SHA or request revisions. Resume with an approved approval_id.",
         "inputSchema": {"type": "object", "properties": {
             "problem": _STRING, "sha": _STRING, "decision": {"enum": ["APPROVE", "REVISE"]},
-            "rationale": _STRING, "submit_now": {"type": "boolean"},
+            "rationale": _STRING, "submit_now": _BOOL, "approval_id": _STRING, "allow_defer": _BOOL,
+            "force_high_risk": _BOOL, "intent": {"enum": ["exploit", "probe", "restore"]},
         }, "required": ["problem", "sha", "decision", "rationale"]},
+    },
+    {
+        "name": "outbox", "roles": ("orchestrator",),
+        "description": "Read or acknowledge Quiet Outbox events.",
+        "inputSchema": {"type": "object", "properties": {
+            "action": {"enum": ["list", "ack"]}, "since_seq": _INT, "unacked_only": _BOOL,
+            "limit": _INT, "seqs": {"type": "array", "items": _INT}, "ack_all": _BOOL,
+        }},
+    },
+    {
+        "name": "approval", "roles": ("orchestrator",),
+        "description": "List or resolve deferred approval tickets.",
+        "inputSchema": {"type": "object", "properties": {
+            "action": {"enum": ["list", "resolve"]}, "approval_id": _STRING,
+            "status": {"enum": ["pending", "approved", "rejected", "all"]},
+            "problem": _STRING, "limit": _INT, "decision": {"enum": ["APPROVE", "REJECT"]}, "note": _STRING,
+        }},
+    },
+    {
+        "name": "war_room",
+        "description": "Read redlines and the problem War Room, append a note, or run Dreamer.",
+        "inputSchema": {"type": "object", "properties": {
+            "action": {"enum": ["read", "dream", "append_note"]}, "problem": _STRING,
+            "reason": _STRING, "body": _STRING, "tag": _STRING, "seat": _STRING,
+        }},
+    },
+    {
+        "name": "timer",
+        "description": "Schedule, list, or cancel inbox timers for your problem.",
+        "inputSchema": {"type": "object", "properties": {
+            "action": {"enum": ["schedule", "list", "cancel"]}, "problem": _STRING,
+            "target_inbox": _STRING, "event_type": _STRING, "delay_sec": _NUMBER,
+            "interval_sec": _NUMBER, "payload": {"type": "object"}, "dedup_key": _STRING,
+            "timer_id": _STRING, "status": _STRING, "limit": _INT,
+        }},
     },
     {
         "name": "suite_update",
@@ -443,14 +485,12 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
     },
     {
         "name": "recall",
-        "description": "Search ledger/handoffs/log or collective crystals (scope=collective).",
+        "description": "Search the problem's ledger, handoffs, session log and notes.",
         "roles": ("orchestrator", "worker"),
         "inputSchema": {
             "type": "object",
             "properties": {
                 "query": {"type": "string"},
-                "scope": {"type": "string", "enum": ["local", "collective"]},
-                "ids": {"type": "array", "items": {"type": "string"}},
                 "limit": {"type": "integer", "minimum": 1, "maximum": 40},
                 "problem": {"type": "string"},
                 "worker": {"type": "string"},
@@ -534,13 +574,14 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
     },
     {
         "name": "wait",
-        "description": "Block until inbox, tests, seats or judge change since rev (max 50s); prefer over polling.",
+        "description": "Wait for changes since rev (max 50s). Outbox and approvals require orchestrator.",
         "roles": ("orchestrator", "worker"),
         "inputSchema": {
             "type": "object",
             "properties": {
                 "since": {"type": "string", "description": "rev from last reply"},
-                "until": {"type": "array", "items": {"type": "string", "enum": ["inbox", "test", "agent", "judge"]}},
+                "until": _WAIT_SOURCES,
+                "sources": _WAIT_SOURCES,
                 "timeout": {"type": "number", "minimum": 0, "maximum": 50},
                 "agent_ids": {"type": "array", "items": {"type": "string"}},
                 "problem": {"type": "string"},

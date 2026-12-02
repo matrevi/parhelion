@@ -17,6 +17,7 @@ CLI_DIR = Path(__file__).resolve().parents[1]
 if str(CLI_DIR) not in sys.path:
     sys.path.insert(0, str(CLI_DIR))
 
+from opsb_core.agents.bus_store import AgentBusStore  # noqa: E402
 from opsb_core.ledger import auto, budget, model, note, recall, retest, store, view  # noqa: E402
 from opsb_core.mcp import handlers_bench, handlers_ledger  # noqa: E402
 from opsb_core.mcp.schemas import TOOL_SCHEMAS  # noqa: E402
@@ -71,6 +72,7 @@ def contest(tmp_path):
     (ws / "opsb.workspace.json").write_text(json.dumps({
         "layout": "clean-agents-first", "problems": [{"title": "Op00", "path": "Op00", "difficulty": 2}]}))
     (ws / "AGENTS.md").write_text("# Contest\n\n## Scoring workflow\nUse the gate.\n\n## Rules\nNever ssh; one device job at a time.\n")
+    AgentBusStore(ws).create_agent({"agent_id": WORKER, "driver": "deepseek", "problem": "Op00"})
     return {"ws": ws, "repo": repo, "base": base, "tile": tile, "near": near}
 
 
@@ -158,14 +160,9 @@ def test_note_cannot_touch_a_measurement(contest):
 
 def test_worker_cannot_use_another_problem(contest):
     ws = contest["ws"]
-    with pytest.raises(PermissionError):
-        # no bus record for this worker: the problem it names is taken as its own only when known,
-        # so an orchestrator-supplied name is never silently accepted for another problem
-        handlers_ledger.problem_of(ws, WORKER) or (_ for _ in ()).throw(PermissionError("no bus"))
-    (ws / "state").mkdir(exist_ok=True)
-    from opsb_core.agents.bus_store import AgentBusStore
-    bus = AgentBusStore(ws)
-    bus.create_agent({"agent_id": WORKER, "driver": "deepseek", "problem": "Op00", "worktree_mode": "readonly"})
+    with pytest.raises(PermissionError, match="assigned problem"):
+        call_tool("note", {"problem": "Other", "type": "insight", "claim": "x"}, ws,
+                  role="worker", agent_id="unknown")
     assert handlers_ledger.problem_of(ws, WORKER) == "Op00"
     with pytest.raises(PermissionError, match="staffed on Op00"):
         call_tool("note", {"problem": "Other", "type": "insight", "claim": "x"}, ws,
@@ -177,10 +174,6 @@ def test_a_bound_worker_writes_its_own_ledger_without_naming_the_problem(contest
     """4.3.1: the first sprint's workers called note without ``problem`` and got
     "the problem of this call is unknown" although the bus knew their problem."""
     ws = contest["ws"]
-    (ws / "state").mkdir(exist_ok=True)
-    from opsb_core.agents.bus_store import AgentBusStore
-    AgentBusStore(ws).create_agent({"agent_id": WORKER, "driver": "deepseek", "problem": "Op00",
-                                    "worktree_mode": "readonly"})
     out = call_tool("note", {"type": "insight", "claim": "case 05 is the tail tile"}, ws,
                     role="worker", agent_id=WORKER)
     assert out["ok"] and out["problem"] == "Op00"
@@ -532,7 +525,7 @@ def test_tool_arguments_match_the_handlers(contest):
     assert props <= set(handlers_ledger.FIELD_KEYS) | {"type", "id", "problem", "worker"}
     assert {"view", "problem", "worker", "limit", "offset", "cursor"} == set(
         schema["ledger"]["inputSchema"]["properties"])
-    assert {"query", "scope", "ids", "limit", "problem", "worker", "refresh"} == set(
+    assert {"query", "limit", "problem", "worker", "refresh"} == set(
         schema["recall"]["inputSchema"]["properties"])
     out = call_tool("ledger", {"problem": "Op00", "worker": WORKER, "limit": 5}, ws)
     assert out["ok"] is True

@@ -352,21 +352,23 @@ def _parse_inline_wait_sec(raw: Any) -> float | None:
 
 def _wait_for_run(workspace: Path, request_id: str, wait_sec: Any, *, full: bool,
                   agent_id: str | None) -> dict[str, Any]:
-    """Shared blocking wait path for ``test(wait_sec=...)`` and ``test_wait``."""
+    """Wait for a run and attach any pending seat guidance card."""
     from ..guidance import monitor as guidance
     from .handlers_agents import _proxy_daemon, daemon_hub
+
     hub = daemon_hub(workspace)
     if hub is not None:  # inside the daemon: sleep on the run's state changes
         reply = test_runs.wait(workspace, request_id, wait_sec, block=hub.test_blocker(request_id), full=full)
-        return guidance.attach(reply, workspace, agent_id)
-    try:
-        budget = min(float(test_runs.WAIT_MAX_SEC), max(1.0, float(wait_sec)))
-    except (TypeError, ValueError):
-        budget = 30.0
-    proxied = _proxy_daemon("POST", "/v1/events/test_wait", workspace,
-                            {"request_id": request_id, "wait_sec": budget, "full": full},
-                            timeout=budget + 6.0, missing_ok=True)
-    reply = proxied if proxied is not None else test_runs.wait(workspace, request_id, wait_sec, full=full)
+    else:
+        try:
+            budget = min(float(test_runs.WAIT_MAX_SEC), max(1.0, float(wait_sec)))
+        except (TypeError, ValueError):
+            budget = 30.0
+        reply = _proxy_daemon("POST", "/v1/events/test_wait", workspace,
+                              {"request_id": request_id, "wait_sec": budget, "full": full},
+                              timeout=budget + 6.0, missing_ok=True)
+        if reply is None:
+            reply = test_runs.wait(workspace, request_id, wait_sec, full=full)
     return guidance.attach(reply, workspace, agent_id)
 
 

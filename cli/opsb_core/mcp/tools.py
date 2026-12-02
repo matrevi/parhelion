@@ -19,7 +19,14 @@ from .handlers_agents import (
     tool_wait,
 )
 from .handlers_board import (
-    tool_board_post, tool_board_read, tool_board_wait, tool_reviewer_gate,
+    tool_approval,
+    tool_board_post,
+    tool_board_read,
+    tool_board_wait,
+    tool_outbox,
+    tool_reviewer_gate,
+    tool_timer,
+    tool_war_room,
 )
 from .handlers_bench import (
     tool_bench_diagnose,
@@ -124,7 +131,7 @@ ROLE_AWARE_TOOLS = WORKER_SCOPED_TEST_TOOLS + (
     "spill_read", "squad", "suite_propose",
     "kb_record", "kb_feedback", "seat_source",
     "board_post", "board_read", "board_wait",
-    "reviewer_gate", "suite_update", "submit_gate",
+    "reviewer_gate", "suite_update", "submit_gate", "war_room", "timer",
 )
 # Tools that check a worker acts on the problem its bus record names (escape locks, report views, inspect).
 WORKER_SCOPED_PROBLEM_TOOLS = ("escape_status", "escape_rebind", "escape_reproducer",
@@ -135,6 +142,10 @@ TOOL_HANDLERS: dict[str, ToolHandler] = {
     "board_read": tool_board_read,
     "board_wait": tool_board_wait,
     "reviewer_gate": tool_reviewer_gate,
+    "outbox": tool_outbox,
+    "approval": tool_approval,
+    "war_room": tool_war_room,
+    "timer": tool_timer,
     "suite_update": tool_suite_update,
     "seat_source": read_seat_source,
     "inspect": tool_inspect,
@@ -315,6 +326,7 @@ __all__ = [
     "tool_agent_spawn",
     "tool_agent_stop",
     "tool_agent_wait",
+    "tool_approval",
     "tool_bench_diagnose",
     "tool_board_post",
     "tool_board_read",
@@ -330,6 +342,7 @@ __all__ = [
     "tool_kb_record",
     "tool_ledger",
     "tool_note",
+    "tool_outbox",
     "tool_pmu_card",
     "tool_recall",
     "tool_report",
@@ -345,7 +358,9 @@ __all__ = [
     "tool_test_cancel",
     "tool_test_plan",
     "tool_test_wait",
+    "tool_timer",
     "tool_wait",
+    "tool_war_room",
     "WORKER_ROLES",
     "WORKER_SUBROLES",
     "worker_subrole",

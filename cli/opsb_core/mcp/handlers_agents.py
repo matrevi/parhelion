@@ -2,16 +2,23 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from contextlib import closing
 from pathlib import Path
 from typing import Any
 
-from ..agents.event_hub import MAX_BLOCK_SEC, EventHub, normalize_sources
+from ..agents import event_hub, outbox
+from ..agents.event_hub import DEFAULT_BLOCK_SEC, MAX_BLOCK_SEC, SCAN_SEC, EventHub, normalize_sources
 from ..agents.manager import DEFAULT_WAIT_SEC, MAX_WAIT_SEC, AgentMeshManager
 from .paging import finish_page, page_window
+
+_LOG = logging.getLogger(__name__)
+OPERATOR_WAIT_SOURCES = ("outbox", "approvals")
 
 #: 4.3 P27: the orchestrator has no bus seat, so its broadcast envelope is signed with this name.
 ORCHESTRATOR_SENDER = "orchestrator"
@@ -95,6 +102,15 @@ def _proxy_daemon(
 
 def _mgr() -> AgentMeshManager:
     return _ACTIVE_DAEMON_MANAGER or _get_local_manager()
+
+
+def process_pending_inboxes(manager: AgentMeshManager, workspace: Path) -> None:
+    process = getattr(manager, "process_pending_inboxes", None)
+    if callable(process):
+        try:
+            process(workspace)
+        except Exception:
+            _LOG.exception("Inbox dispatch failed for %s", workspace)
 
 
 def tool_harness_pool(args: dict[str, Any], workspace: Path) -> dict[str, Any]:
@@ -184,14 +200,94 @@ def wait_body(args: dict[str, Any]) -> dict[str, Any]:
     """Validated ``EventHub.wait`` keyword arguments from MCP arguments (or a daemon route body)."""
     timeout = args.get("timeout")
     ids = args.get("agent_ids")
+    requested = args.get("sources", args.get("until"))
+    if isinstance(requested, str):
+        requested = [requested]
+    explicit = [str(source).strip().lower() for source in requested or ()]
+    operator_sources = [source for source in OPERATOR_WAIT_SOURCES if source in explicit]
+    regular_sources = [source for source in explicit if source not in OPERATOR_WAIT_SOURCES]
+    if operator_sources and args.get("_worker_request"):
+        raise PermissionError("Outbox and approval waits are restricted to the orchestrator")
+    until = normalize_sources(regular_sources) if regular_sources or not operator_sources else ()
+    if args.get("_worker_request"):
+        until = [source for source in until if source not in OPERATOR_WAIT_SOURCES]
     return {
         "since": str(args.get("since") or "").strip() or None,
-        "until": list(normalize_sources(args.get("until"))),
+        "until": list(until) + operator_sources,
         "timeout": max(0.0, min(MAX_BLOCK_SEC, float(timeout))) if timeout is not None else None,
         "agent_ids": [str(x) for x in ids] if isinstance(ids, list) else None,
         "problem": str(args.get("problem") or "").strip() or None,
         "strategic_only": args.get("strategic_only") is True,
     }
+
+
+def wait_for_events(manager: AgentMeshManager, workspace: Path, body: dict[str, Any]) -> dict[str, Any]:
+    hub = manager.event_hub(workspace)
+    operator = set(body["until"]).intersection(OPERATOR_WAIT_SOURCES)
+    if operator.issubset(event_hub.SOURCES):
+        return hub.wait(role="orchestrator", **body)
+    return _wait_for_operator_events(hub, body, operator)
+
+
+def _wait_for_operator_events(hub: EventHub, body: dict[str, Any], operator: set[str]) -> dict[str, Any]:
+    """Use the durable WP1 cursors when the installed hub predates WP3's event sources."""
+    until = [source for source in body["until"] if source not in operator]
+    since, _, position = (body["since"] or "").partition("|")
+    seq, _, event_id = position.partition(":")
+    if not seq.isdigit() or not event_id.isdigit() or hub.parse_since(since) is None:
+        with closing(hub.store._connect()) as conn:
+            outbox_seq, inbox_id = conn.execute(
+                "SELECT (SELECT COALESCE(MAX(seq), 0) FROM outbox_events), "
+                "(SELECT COALESCE(MAX(id), 0) FROM event_inbox)"
+            ).fetchone()
+    else:
+        outbox_seq, inbox_id = int(seq), int(event_id)
+    deadline = time.monotonic() + (DEFAULT_BLOCK_SEC if body["timeout"] is None else body["timeout"])
+    problem = (body["problem"] or "").casefold()
+    ids = set(body["agent_ids"] or ())
+    while True:
+        events = []
+        alerts = outbox.list_outbox(hub.store, since_seq=outbox_seq, limit=32)
+        for alert in alerts:
+            outbox_seq = alert["seq"]
+            if ("outbox" in operator or alert["category"] == "DEFERRED_APPROVAL") and (
+                not problem or alert["problem"].casefold() == problem
+            ) and (not ids or alert["meta"].get("agent_id") in ids):
+                events.append(f"outbox #{outbox_seq} {alert['category']}: {alert['title']}")
+        decisions = []
+        if "approvals" in operator:
+            with closing(hub.store._connect()) as conn:
+                decisions = conn.execute(
+                    "SELECT id, payload_json FROM event_inbox WHERE id > ? AND event_type = 'APPROVAL_RESOLVED' "
+                    "ORDER BY id LIMIT 32", (inbox_id,),
+                ).fetchall()
+            for row in decisions:
+                inbox_id, ticket = row["id"], json.loads(row["payload_json"])
+                if (not problem or ticket["problem"].casefold() == problem) and (
+                    not ids or ticket["requested_by"] in ids or ticket["meta"].get("agent_id") in ids
+                ):
+                    events.append(f"approval {ticket['approval_id']} {ticket['problem']}: {ticket['decision']}")
+
+        remaining = max(0.0, deadline - time.monotonic())
+        if until:
+            reply = hub.wait(role="orchestrator", **{
+                **body, "since": since or None, "until": until,
+                "timeout": 0 if events else min(SCAN_SEC, remaining),
+            })
+            since = reply["rev"]
+        else:
+            since = hub.rev
+            reply = {"changed": False, "waiting_for": "Waiting for Outbox or approval events.",
+                     "next_timeout": DEFAULT_BLOCK_SEC}
+        if events:
+            reply.pop("waiting_for", None)
+            reply["events"] = [*reply.get("events", []), *events]
+            reply["more"] = bool(reply.get("more") or len(alerts) == 32 or len(decisions) == 32)
+            reply["changed"] = True
+        if reply["changed"] or not remaining:
+            return {**reply, "rev": f"{since}|{outbox_seq}:{inbox_id}"}
+        if not until:
+            time.sleep(min(SCAN_SEC, remaining))
 
 
 def tool_wait(args: dict[str, Any], workspace: Path) -> dict[str, Any]:
@@ -205,7 +301,7 @@ def tool_wait(args: dict[str, Any], workspace: Path) -> dict[str, Any]:
     block = body["timeout"] if body["timeout"] is not None else MAX_BLOCK_SEC
     if proxied := _proxy_daemon("POST", "/v1/events/wait", workspace, body, timeout=block + 6.0, missing_ok=True):
         return proxied
-    return _mgr().event_hub(workspace).wait(role="orchestrator", **body)
+    return wait_for_events(_mgr(), workspace, body)
 
 
 def tool_agent_peek(args: dict[str, Any], workspace: Path) -> dict[str, Any]:

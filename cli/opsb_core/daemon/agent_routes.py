@@ -1,12 +1,27 @@
-"""HTTP route handlers for `/v1/agents/*` and role-scoped `/v1/mcp/*` inside `opsb daemon`."""
+"""HTTP routes for Agent Mesh, Always-On state and role-scoped MCP."""
 from __future__ import annotations
 
 import urllib.parse
 from pathlib import Path
 from typing import Any
 
+from ..mcp.handlers_board import tool_approval, tool_outbox, tool_timer, tool_war_room
+
 
 def handle_agent_get(path: str, q: dict[str, str], ws: Path, runtime: Any) -> tuple[int, Any] | None:
+    try:
+        if path == "/v1/outbox":
+            return 200, tool_outbox({**q, "action": "list"}, ws, manager=runtime.agent_mesh)
+        if path == "/v1/approvals":
+            return 200, tool_approval({**q, "action": "list"}, ws, manager=runtime.agent_mesh)
+        if path == "/v1/war-room":
+            return 200, tool_war_room({"problem": q.get("problem"), "action": "read"}, ws)
+        if path == "/v1/timers":
+            fields = {"status": q.get("status", "armed"), "limit": q.get("limit", 50)}
+            return 200, tool_timer(fields, ws, manager=runtime.agent_mesh)
+    except (ValueError, TypeError) as exc:
+        return 400, {"ok": False, "error": str(exc)}
+
     if path == "/v1/board/messages":
         from ..mcp.handlers_board import read_filters
         try:
@@ -51,6 +66,20 @@ def handle_agent_get(path: str, q: dict[str, str], ws: Path, runtime: Any) -> tu
 
 def handle_agent_post(path: str, body_obj: dict[str, Any], ws: Path, runtime: Any) -> tuple[int, Any] | None:
     try:
+        if path == "/v1/outbox/ack":
+            return 200, tool_outbox({**body_obj, "action": "ack"}, ws, manager=runtime.agent_mesh)
+        if path.startswith("/v1/approvals/"):
+            parts = path.split("/")
+            if len(parts) == 5 and parts[3] and parts[4] == "resolve":
+                return 200, tool_approval({**body_obj, "action": "resolve", "approval_id": urllib.parse.unquote(parts[3])},
+                                          ws, manager=runtime.agent_mesh)
+        if path == "/v1/dream":
+            return 200, tool_war_room({"problem": body_obj.get("problem"), "reason": body_obj.get("reason"),
+                                       "action": "dream"}, ws)
+        if path == "/v1/timers":
+            fields = {key: value for key, value in body_obj.items() if not key.startswith("_")}
+            fields.setdefault("action", "schedule")
+            return 200, tool_timer(fields, ws, manager=runtime.agent_mesh)
         if path == "/v1/board/post":
             message = {key: body_obj.get(key) for key in ("scope", "tag", "body", "mentions", "meta", "event_key")}
             message.update(author_id=str(body_obj.get("author_id") or "orchestrator"),
@@ -62,8 +91,8 @@ def handle_agent_post(path: str, body_obj: dict[str, Any], ws: Path, runtime: An
             return 200, runtime.agent_mesh.board_wait(ws, **wait_filters(body_obj), **identity)
         if path == "/v1/events/wait":
             # Full-token callers only (the orchestrator); workers wait through /v1/mcp/worker/<id>.
-            from ..mcp.handlers_agents import wait_body
-            return 200, runtime.agent_mesh.event_hub(ws).wait(role="orchestrator", **wait_body(body_obj))
+            from ..mcp.handlers_agents import wait_body, wait_for_events
+            return 200, wait_for_events(runtime.agent_mesh, ws, wait_body(body_obj))
 
         if path == "/v1/events/test_wait":
             from ..services import test_runs
@@ -158,7 +187,7 @@ def handle_agent_post(path: str, body_obj: dict[str, Any], ws: Path, runtime: An
                     return 200, res
     except KeyError as exc:
         return 404, {"ok": False, "error": str(exc)}
-    except ValueError as exc:
+    except (ValueError, TypeError) as exc:
         return 400, {"ok": False, "error": str(exc)}
     except Exception as exc:
         return 500, {"ok": False, "error": str(exc)}

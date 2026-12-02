@@ -31,8 +31,9 @@ from ..config import (
     resolve_python_exe,
     utc_now,
 )
+from ..agents import inbox_runtime
 from ..agents.manager import AgentMeshManager
-from ..mcp.handlers_agents import bind_daemon_agent_manager
+from ..mcp.handlers_agents import bind_daemon_agent_manager, process_pending_inboxes
 from . import dispatch as _dispatch
 from .agent_routes import handle_agent_get, handle_agent_post
 from .hot_reload import daemon_reloader
@@ -47,6 +48,7 @@ from ..services import test_runs
 
 DAEMON_CONFIG_DIR = PARHELION_HOME
 DEFAULT_PORT = 18910
+INBOX_TICK_SEC = 5.0
 DAEMON_INSTANCE_LOCK_PATH = DAEMON_CONFIG_DIR / "daemon.instance.lock"
 _TEST_REGISTRY_TTL_SEC = 0.8
 _TEST_REGISTRY_LOCK = threading.Lock()
@@ -347,6 +349,24 @@ class OpsbDaemonRuntime:
                     print(f"queue dispatch failed: {exc}", file=sys.stderr, flush=True)
                     stop.wait(4)
 
+    def maintain_inboxes(self, stop: threading.Event) -> None:
+        while not stop.wait(INBOX_TICK_SEC):
+            try:
+                cfg = ConfigRepository.load()
+                workspaces = {self.workspace, self.resolve_ws(cfg.get("active_workspace"))}
+                workspaces.update(self.resolve_ws(path) for path in cfg.get("workspaces", []) if path)
+            except Exception as exc:
+                print(f"inbox workspace lookup failed: {exc}", file=sys.stderr, flush=True)
+                workspaces = {self.workspace}
+            for ws in workspaces:
+                if stop.is_set():
+                    return
+                try:
+                    inbox_runtime.fire_due_timers(self.agent_mesh._store(ws))
+                except Exception as exc:
+                    print(f"timer delivery failed for {ws}: {exc}", file=sys.stderr, flush=True)
+                process_pending_inboxes(self.agent_mesh, ws)
+
     def notify_subscribers(self) -> None:
         with self._sub_cond:
             self._notify_seq += 1
@@ -445,16 +465,6 @@ def _make_handler(runtime: OpsbDaemonRuntime, stop_event: threading.Event):
                 return
             path, q = self._parse_query()
             ws = runtime.resolve_ws(q.get("workspace"))
-
-            if path == "/v1/memory/overview":
-                from ..memory import api
-                try:
-                    limit = int(q.get("limit", "30"))
-                except ValueError:
-                    self._send_json(400, {"ok": False, "error": "limit must be an integer"})
-                    return
-                self._memory_response(api.build_memory_overview, ws, limit=limit)
-                return
 
             if path == "/v1/health":
                 st = runtime.stream_mgr.stats()
@@ -604,19 +614,6 @@ def _make_handler(runtime: OpsbDaemonRuntime, stop_event: threading.Event):
 
             ws = worker_ws or runtime.resolve_ws(body_obj.get("workspace") or q.get("workspace"))
 
-            if path == "/v1/memory/crystals" or path == "/v1/memory/decay" or (
-                path.startswith("/v1/memory/crystals/") and path.endswith("/refute")
-            ):
-                from ..memory import api
-                if path == "/v1/memory/decay":
-                    self._memory_response(api.decay, ws)
-                elif path == "/v1/memory/crystals":
-                    self._memory_response(api.add_crystal, ws, body_obj)
-                else:
-                    crystal_id = urllib.parse.unquote(path[len("/v1/memory/crystals/"):-len("/refute")])
-                    self._memory_response(api.refute, ws, crystal_id, body_obj)
-                return
-
             if path in ("/v1/mcp", "/mcp", "/v1/mcp/orchestrator") or path.startswith("/v1/mcp/worker/"):
                 from ..mcp.server import handle_mcp_http_request
 
@@ -671,20 +668,6 @@ def _make_handler(runtime: OpsbDaemonRuntime, stop_event: threading.Event):
                 return
 
             self._send_json(404, {"ok": False, "error": f"not found: {path}"})
-
-        def _memory_response(self, fn, *args, **kwargs) -> None:
-            import sqlite3
-            try:
-                result = fn(*args, **kwargs)
-            except (TypeError, ValueError) as exc:
-                self._send_json(400, {"ok": False, "error": str(exc)})
-            except (OSError, sqlite3.Error) as exc:
-                self._send_json(503, {"ok": False, "error": f"memory store unavailable: {exc}"})
-            else:
-                if result is None:
-                    self._send_json(404, {"ok": False, "error": "crystal not found"})
-                else:
-                    self._send_json(200, result)
 
     return DaemonHandler
 
@@ -745,6 +728,8 @@ def run_daemon_server(workspace: Path, ssh_host: str, preferred_port: int = DEFA
         print(f"device stream start failed: {exc}", file=sys.stderr, flush=True)
     consumer = threading.Thread(target=runtime.consume_queue, args=(stop_event,), name="submission-consumer", daemon=True)
     consumer.start()
+    inbox_tick = threading.Thread(target=runtime.maintain_inboxes, args=(stop_event,), name="inbox-maintenance", daemon=True)
+    inbox_tick.start()
 
     state = {
         "pid": os.getpid(),

@@ -244,7 +244,7 @@ def test_mcp_stdio_handshake_and_error_handling(isolated_mcp_env: Path, tmp_path
     assert init_resp["result"]["capabilities"] == {"tools": {}}
 
     tools = list_resp["result"]["tools"]
-    assert len(tools) == 38  # v5.7.0 adds five tools and opens seat_source to the orchestrator
+    assert len(tools) == 42
     assert {t["name"] for t in tools} == {t["name"] for t in list_tool_schemas()}
 
     assert status_resp["result"]["isError"] is False
@@ -304,9 +304,9 @@ def test_mcp_stdio_polls_hot_reload_when_idle_and_logs_only_to_stderr(tmp_path, 
     assert "hot reload error: poll failed" in stderr.getvalue()
 
 
-TOOL_TABLE_BUDGET = {"orchestrator": 17_500, "worker": 13_500}  # v5.7.0: five new tool schemas
+TOOL_TABLE_BUDGET = {"orchestrator": 18_600, "worker": 13_500}  # v6 adds four schemas and extends wait
 #: 4.3 P26 / 5.0 WP5 worker subroles: their tables are strictly shorter; the budget stays the worker one.
-SUBROLE_TOOL_COUNT = {"recon": 22, "knowledge": 18, "architect": 26, "bench_reviewer": 26}
+SUBROLE_TOOL_COUNT = {"recon": 24, "knowledge": 20, "architect": 28, "bench_reviewer": 28}
 
 
 def test_tool_table_stays_within_the_context_budget() -> None:
@@ -328,8 +328,8 @@ def test_tool_table_stays_within_the_context_budget() -> None:
         assert size < sizes["worker"] <= TOOL_TABLE_BUDGET["worker"], role
         sizes[role] = size
     assert sizes["recon"] < sizes["architect"] < sizes["worker"] and sizes["knowledge"] < sizes["recon"]
-    assert len(list_tool_schemas(role="orchestrator")) == 38
-    assert len(list_tool_schemas(role="worker")) == 28
+    assert len(list_tool_schemas(role="orchestrator")) == 42
+    assert len(list_tool_schemas(role="worker")) == 30
 
 
 def test_mcp_http_handler(isolated_mcp_env: Path, tmp_path: Path) -> None:
@@ -538,13 +538,13 @@ def test_mcp_cli_subcommands(isolated_mcp_env: Path, tmp_path: Path, capsys: pyt
     assert args.func(args) == 0
     tools_out = json.loads(capsys.readouterr().out)
     assert tools_out["role"] == "all"
-    assert len(tools_out["tools"]) == 40
+    assert len(tools_out["tools"]) == 44
 
     args = parser.parse_args(["mcp", "list-tools", "--json", "--role", "orchestrator"])
     assert args.func(args) == 0
     scoped = json.loads(capsys.readouterr().out)
     assert scoped["role"] == "orchestrator"
-    assert len(scoped["tools"]) == 38
+    assert len(scoped["tools"]) == 42
 
     args = parser.parse_args(["mcp", "call", "status", "--args-json", '{"include_npu":false}', "--workspace", str(ws)])
     assert args.func(args) == 0

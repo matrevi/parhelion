@@ -13,6 +13,7 @@ from typing import Any
 
 from .. import config as _cfg
 from ..ledger import auto, budget, digest, model, note, recall, store, view
+from ..memory_v6.notes import read_notes
 from .paging import paginate
 
 _HTTPS_URL_RE = re.compile(r"https://[^\s)\]>\"']+")
@@ -66,11 +67,11 @@ def owned_ledger(args: dict[str, Any], workspace: Path, *, write: bool) -> tuple
     asked = str(args.get("worker") or "").strip()
     if role == "worker":
         mine = problem_of(workspace, agent_id)
-        if not agent_id:
-            raise PermissionError("A bound worker identity is required")
-        if problem and mine and problem.lower() != mine.lower():
+        if not mine:
+            raise PermissionError("A worker needs an assigned problem")
+        if problem and problem.lower() != mine.lower():
             raise PermissionError(f"You are staffed on {mine}; a worker cannot use another problem's ledger")
-        problem = problem or mine  # 4.3.1: a bound worker need not name its own problem
+        problem = mine
         owner = agent_id
     else:
         if not problem:
@@ -225,13 +226,10 @@ def tool_note(args: dict[str, Any], workspace: Path) -> dict[str, Any]:
                 ),
             }
     try:
+        # The ledger writer also mirrors new model notes into the seat's L2 file.
         row = note.write(led, {"type": entry_type, **fields}, source="worker")
     except model.LedgerError as exc:
         return {"ok": False, "error": str(exc), "written": False}
-    if not row.get("duplicate") and entry_type in ("insight", "constraint", "failure"):
-        from ..memory import async_distiller
-        auto.guard(async_distiller.submit_hook, async_distiller.enqueue_ledger_row,
-                   Path(workspace), problem, row, agent_id=owner)
     return {"ok": True, "problem": problem, "worker": owner, "id": row["id"], "ref": view.ref(row),
             "type": row.get("type"), "status": row.get("status"), "confidence": row.get("confidence"),
             "line": row_line(row, owner), "written": not row.get("duplicate"),
@@ -239,40 +237,25 @@ def tool_note(args: dict[str, Any], workspace: Path) -> dict[str, Any]:
 
 
 def tool_recall(args: dict[str, Any], workspace: Path) -> dict[str, Any]:
-    """Search the ledger, handoffs, session log, or collective ThoughtCrystal mesh (scope='collective')."""
+    """Search the problem's ledger, handoffs, session log and seat notes."""
     role, agent_id = _caller(args)
-    recall_scope = str(args.get("scope") or "local").strip().lower()
-    if recall_scope == "collective":
-        from ..memory.projection import recall_collective
-        problem = str(args.get("problem") or "").strip()
-        if role == "worker" and not problem:
-            problem = problem_of(Path(workspace), agent_id)
-        ids_raw = args.get("ids")
-        ids = [str(x).strip() for x in ids_raw if str(x).strip()] if isinstance(ids_raw, list) else None
-        query = str(args.get("query") or "").strip()
-        return recall_collective(
-            Path(workspace),
-            query=query,
-            ids=ids,
-            problem=problem,
-            kind=str(args.get("kind") or "").strip(),
-            include_refuted=bool(args.get("include_refuted", False)),
-            limit=int(args.get("limit") or recall.RESULTS_DEFAULT),
-        )
-    problem = str(args.get("problem") or "").strip()
-    if role == "worker":
-        problem = problem or problem_of(Path(workspace), agent_id)
-        if problem and problem_of(Path(workspace), agent_id) and \
-                problem.lower() != problem_of(Path(workspace), agent_id).lower():
-            raise PermissionError("A worker recalls its own problem's records only")
-    if not problem:
-        raise ValueError("'problem' is required for the orchestrator")
+    problem, owner = owned_ledger(args, Path(workspace), write=False)
     query = str(args.get("query") or "").strip()
     if not query:
         raise ValueError("'query' is required")
-    scope = agent_id if role == "worker" or not str(args.get("worker") or "").strip() else str(args["worker"]).strip()
-    hits = recall.search(Path(workspace), problem, scope, query, limit=args.get("limit") or recall.RESULTS_DEFAULT,
+    scope = agent_id if role == "worker" or not args.get("worker") else owner
+    limit = max(1, min(recall.RESULTS_MAX, int(args.get("limit") or recall.RESULTS_DEFAULT)))
+    hits = recall.search(Path(workspace), problem, scope, query, limit=limit,
                          refresh=bool(args.get("refresh", False)))
+    terms = set(recall.tokens_of(query))
+    for record in read_notes(workspace, problem):
+        for line in record["text"].splitlines():
+            matched = sorted(terms.intersection(recall.tokens_of(line)))
+            if matched:
+                hits.append({"source": record["path"], "kind": "note", "seat": record["seat"],
+                             "text": line[:recall.SNIPPET_CHARS], "matched": matched})
+    hits.sort(key=lambda hit: len(hit["matched"]), reverse=True)
+    hits = hits[:limit]
     rows = store.Ledger(Path(workspace), problem, scope or auto.PLATFORM_WORKER).rows()
     return {"ok": True, "problem": problem, "worker": scope, "query": query, "results": hits,
             "count": len(hits), "index": str(recall.cache_dir(Path(workspace))),

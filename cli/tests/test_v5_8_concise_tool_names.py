@@ -20,7 +20,8 @@ from opsb_core.replay import actions, cost, loader, probes, seeds, sources, spri
 from opsb_core.replay import ledger_seed
 
 NAMES = frozenset("""
-    board_post board_read board_wait reviewer_gate suite_update seat_source inspect status report spill_read
+    board_post board_read board_wait reviewer_gate outbox approval war_room timer
+    suite_update seat_source inspect status report spill_read
     bench_diagnose pmu_card elf_cold3_check kb_query kb_record kb_feedback test test_wait test_cancel test_plan
     suite_propose submit_gate escape_status escape_rebind escape_reproducer note ledger recall harness_pool
     sprint_start agent_spawn agent_send agent_wait wait agent_peek agent_messages agent_stop agent_report squad
@@ -35,7 +36,7 @@ def _request(name: str, args: dict) -> dict:
 
 
 def test_catalog_and_handlers_use_concise_names() -> None:
-    assert len(NAMES) == len(tools.TOOL_HANDLERS) == 40
+    assert len(NAMES) == len(tools.TOOL_HANDLERS) == 44
     assert set(tools.TOOL_HANDLERS) == NAMES
     assert loader.PLATFORM_TOOLS == NAMES
     published = set()
