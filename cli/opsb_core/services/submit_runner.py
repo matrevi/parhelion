@@ -1,10 +1,8 @@
 """Single-shot jump-queue submission worker & live in-flight detector."""
 from __future__ import annotations
 
-import datetime
 import fcntl
 import json
-import math
 import os
 import pathlib
 import re
@@ -20,157 +18,28 @@ from typing import Any
 class _CooldownReservationCancelled(BaseException):
     """Raised when a sleeping `waiting_cooldown` worker is cleanly replaced by another jump-submit."""
 
-from ..config import CLI_DIR, CONFIG_DIR, DEFAULT_CONFIG, LOGS_DIR, ConfigRepository, _resolve_parhelion_home, invalidate_ttl_cache, parse_iso, read_json, read_jsonl, resolve_python_exe, utc_now
+from ..config import CLI_DIR, LOGS_DIR, ConfigRepository, _resolve_parhelion_home, invalidate_ttl_cache, parse_iso, read_json, read_jsonl, resolve_python_exe, utc_now
 from ..device_env import device_text
+from ..process_io import pid_alive as _pid_alive
 from .auth_service import list_judge_accounts
 from .inflight_io import (
-    inflight_pid,
-    read_inflight,
-    reap_inflight_if_stale,
+    inflight_file_for,
     write_inflight_atomic,
 )
-from .judge_score_fetch import TERMINAL_JUDGE_STATUSES, ingest_failed_receipt, normalize_receipt
+from .judge_quota import judge_cooldown_remaining, set_judge_cooldown
+from .judge_score_fetch import TERMINAL_JUDGE_STATUSES, TERMINAL_OUTCOME_STATUSES, ingest_failed_receipt, normalize_receipt
 from . import failure_text
-from .judge_sync import INFLIGHT_FILE, TERMINAL_OUTCOME_STATUSES
+from .quota_helpers import compute_account_slots
 from .sync_reconciler import collapse_reconciled_outcomes, has_pending_sync_error_for_commit
 
-MIN_RATE_GAP_SEC = DEFAULT_CONFIG["scheduler"]["rate_limit_gap_sec"]
 JUDGE_SUBMIT_GAP_SEC = 0
 POLL_TIMEOUT_SEC = 1800
 _LOCAL_ACTIVE_PHASES = ("waiting_cooldown", "packaging", "preparing", "uploading")
 
 
-def inflight_file_for(account_id: str) -> Path:
-    base = _resolve_parhelion_home()
-    if base == CONFIG_DIR and account_id == "primary":
-        return INFLIGHT_FILE
-    return base / ("inflight_submit.json" if account_id == "primary" else f"inflight-{account_id}.json")
-
-
 def lock_file_for(workspace: Path, account_id: str) -> Path:
     res = workspace / "results"
     return (res / ".submit-queue.lock") if account_id == "primary" else (res / f".submit-queue-{account_id}.lock")
-
-
-def account_cooldown(now, last_submit, gap, judge_wait):
-    end = max(last_submit + gap if last_submit else 0, now + judge_wait if judge_wait else 0)
-    return end, max(0, math.ceil(end - now))
-
-
-def compute_account_slots(
-    workspace: Path,
-    outcome_rows: list[dict[str, Any]] | None = None,
-    gap_sec: int | None = None,
-    daily_limit: int = 50,
-) -> list[dict[str, Any]]:
-    """Compute per-teammate-account independent 190s cooldown, Beijing-day quota & live worker status."""
-    import datetime as _dt
-
-    results_dir = workspace / "results"
-    if gap_sec is None:
-        gap_sec = int(ConfigRepository.load().get("scheduler", {}).get("rate_limit_gap_sec", MIN_RATE_GAP_SEC))
-    if outcome_rows is None:
-        outcome_rows = read_jsonl(results_dir / "submit-queue-outcome.jsonl")
-    outcome_rows = collapse_reconciled_outcomes(outcome_rows)
-    try:
-        from .judge_quota import read_quota  # type: ignore
-
-        _quota = read_quota(results_dir.parent)
-    except Exception:
-        _quota = None
-    accounts = list_judge_accounts()
-    uid_to_aid = {str(a.get("user_id")): str(a["id"]) for a in accounts if a.get("user_id")}
-
-    bj_tz = _dt.timezone(_dt.timedelta(hours=8))
-    bj_now = utc_now().astimezone(bj_tz)
-    bj_day_start_ep = bj_now.replace(hour=0, minute=0, second=0, microsecond=0).timestamp()
-
-    last_epoch_by_aid: dict[str, float] = {str(a["id"]): 0.0 for a in accounts}
-    today_sids_by_aid: dict[str, set[str]] = {str(a["id"]): set() for a in accounts}
-    receipt_ids = set()
-
-    for r_file in results_dir.glob("*/*/submission-receipt.json"):
-        rd = read_json(r_file, {})
-        sid = str(rd.get("submission_id") or "")
-        dt = parse_iso(rd.get("submitted_at"))
-        if not dt or not sid:
-            continue
-        aid = str(rd.get("account_id") or "")
-        if not aid or aid not in last_epoch_by_aid:
-            aid = uid_to_aid.get(str(rd.get("user_id") or ""), "primary")
-        if aid in last_epoch_by_aid:
-            ts = dt.timestamp()
-            last_epoch_by_aid[aid] = max(last_epoch_by_aid[aid], ts)
-            receipt_ids.add(sid)
-            if sid and ts >= bj_day_start_ep:
-                today_sids_by_aid[aid].add(sid)
-
-    for o in outcome_rows:
-        if str(o.get("submission_id") or "") in receipt_ids:
-            continue
-        if o.get("status") not in ("rejected", "skipped", "duplicate") and o.get("submission_id"):
-            dt = parse_iso(o.get("submitted_at") or o.get("finished_at"))
-            if not dt:
-                continue
-            aid = str(o.get("account_id") or "primary")
-            if aid not in last_epoch_by_aid:
-                aid = "primary"
-            ts = dt.timestamp()
-            last_epoch_by_aid[aid] = max(last_epoch_by_aid[aid], ts)
-            sid = str(o.get("submission_id") or "")
-            if sid and ts >= bj_day_start_ep:
-                today_sids_by_aid[aid].add(sid)
-
-    now_ep = utc_now().timestamp()
-    observed_wait = judge_cooldown_remaining(workspace)
-    slots: list[dict[str, Any]] = []
-    for a in accounts:
-        aid = str(a["id"])
-        last_ep = last_epoch_by_aid.get(aid, 0.0)
-        ends_ep, rem = account_cooldown(now_ep, last_ep, gap_sec, observed_wait)
-        inf_path = inflight_file_for(aid)
-        phase = "idle"
-        active_title = None
-        active_sha = None
-        worker_pid = 0
-        if inf_path.is_file():
-            inf = read_inflight(inf_path)
-            pid = inflight_pid(inf)
-            if inf is not None and pid > 0 and _pid_alive(pid):
-                phase = str(inf.get("phase") or "packaging")
-                active_title = inf.get("title")
-                active_sha = inf.get("sha")
-                worker_pid = pid
-            else:
-                # Never unlink on a torn/unreadable read; only reap a provably dead, unchanged tracker.
-                reap_inflight_if_stale(inf_path, inf)
-        used_today = len(today_sids_by_aid.get(aid, set()))
-        # The judge's own count wins: receipts only cover submissions our queue sent.
-        if _quota and aid == "primary":
-            used_today = max(used_today, int(_quota.get("used") or 0))
-        rem_today = max(0, daily_limit - used_today)
-        slots.append(
-            {
-                "id": aid,
-                "label": str(a.get("label") or aid),
-                "account_hint": str(a.get("account_hint") or ""),
-                "user_id": a.get("user_id"),
-                "session_file": str(a.get("session_file") or ""),
-                "logged_in": bool(a.get("logged_in")),
-                "enabled": bool(a.get("enabled", True)),
-                "cooldown_ends_epoch": round(ends_ep, 2),
-                "cooldown_remaining_sec": rem,
-                "used_today": used_today,
-                "daily_limit": daily_limit,
-                "remaining_today": rem_today,
-                "quota_exhausted": rem_today <= 0,
-                "phase": phase,
-                "active_title": active_title,
-                "active_sha": active_sha,
-                "worker_pid": worker_pid,
-            }
-        )
-    return slots
 
 
 def _slot_balance_key(slot: dict[str, Any]) -> tuple[int, int, str, str]:
@@ -247,16 +116,6 @@ def select_best_account_slot(
 
     # Tier 3: Fallback among non-exhausted slots
     return sorted(available, key=_slot_balance_key)[0], None
-
-
-def _pid_alive(pid: int) -> bool:
-    if pid <= 0:
-        return False
-    try:
-        os.kill(pid, 0)
-        return True
-    except OSError:
-        return False
 
 
 def inflight_titles_from_pipeline(pipeline: dict[str, Any] | None) -> set[str]:
@@ -988,10 +847,6 @@ class _RestoreAwaitingReceipt(RuntimeError):
 
 
 
-def _judge_cooldown_path(workspace: Path) -> Path:
-    return workspace / "results" / ".judge-cooldown.json"
-
-
 def submissions_frozen(workspace: Path) -> bool:
     """Operator freeze: results/.submit-freeze exists -> nothing is dispatched.
 
@@ -999,36 +854,6 @@ def submissions_frozen(workspace: Path) -> bool:
     """
     return (workspace / "results" / ".submit-freeze").is_file()
 
-
-def judge_cooldown_remaining(workspace: Path) -> int:
-    """Seconds left on the *judge-wide* submission cooldown (0 = free to attempt).
-
-    The judge rate-limits the account, not the title: with several problems queued,
-    per-title pacing let every worker race for the same slot and all of them got 429.
-    """
-    try:
-        doc = read_json(_judge_cooldown_path(workspace), {})
-        not_before = float(doc.get("not_before_epoch") or 0.0)
-        return max(0, int(round(not_before - utc_now().timestamp())))
-    except Exception:
-        return 0
-
-
-def set_judge_cooldown(workspace: Path, seconds: float, reason: str = "") -> None:
-    try:
-        epoch = utc_now().timestamp() + max(0.0, float(seconds))
-        path = _judge_cooldown_path(workspace)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = path.with_suffix(".tmp")
-        tmp.write_text(json.dumps({
-            "not_before_epoch": epoch,
-            "not_before": datetime.datetime.fromtimestamp(epoch, datetime.timezone.utc).isoformat(),
-            "reason": reason,
-            "updated_at": utc_now().isoformat(),
-        }, ensure_ascii=False), encoding="utf-8")
-        tmp.replace(path)
-    except Exception:
-        pass
 
 def _submit_via_worktree(
     workspace: Path,

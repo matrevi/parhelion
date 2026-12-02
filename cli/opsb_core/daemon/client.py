@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import json
-import os
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -10,16 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from ..config import DAEMON_STATE_PATH
-
-
-def pid_alive(pid: int) -> bool:
-    if pid <= 0:
-        return False
-    try:
-        os.kill(pid, 0)
-        return True
-    except OSError:
-        return False
+from ..process_io import pid_alive
 
 
 def read_daemon_state(path: Path | None = None) -> dict[str, Any] | None:

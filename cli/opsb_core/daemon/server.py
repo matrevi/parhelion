@@ -35,7 +35,7 @@ from ..agents.manager import AgentMeshManager
 from ..mcp.handlers_agents import bind_daemon_agent_manager, process_pending_inboxes
 from . import client, dispatch as _dispatch
 from .agent_routes import handle_agent_get, handle_agent_post
-from .client import pid_alive as _pid_alive
+from ..process_io import pid_alive as _pid_alive
 from .hot_reload import daemon_reloader
 from .npu_stream import NpuStreamManager
 from .. import device_hosts

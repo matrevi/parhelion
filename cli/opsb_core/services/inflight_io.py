@@ -17,17 +17,15 @@ import time
 from pathlib import Path
 from typing import Any
 
+from ..config import _resolve_parhelion_home
+from ..process_io import pid_alive
+
 STALE_GARBAGE_AGE_SEC = 30.0
 
 
-def _pid_alive(pid: int) -> bool:
-    if pid <= 0:
-        return False
-    try:
-        os.kill(pid, 0)
-        return True
-    except OSError:
-        return False
+def inflight_file_for(account_id: str) -> Path:
+    name = "inflight_submit.json" if account_id == "primary" else f"inflight-{account_id}.json"
+    return _resolve_parhelion_home() / name
 
 
 def read_inflight(path: Path) -> dict[str, Any] | None:
@@ -92,7 +90,7 @@ def reap_inflight_if_stale(path: Path, observed: dict[str, Any] | None) -> bool:
     if pid != inflight_pid(observed) or cur.get("started_at") != observed.get("started_at"):
         return False
     if pid > 0:
-        if _pid_alive(pid):
+        if pid_alive(pid):
             return False
     else:
         try:
@@ -112,7 +110,7 @@ def live_inflight(path: Path) -> dict[str, Any] | None:
     if data is None:
         return None
     pid = inflight_pid(data)
-    if pid > 0 and _pid_alive(pid):
+    if pid > 0 and pid_alive(pid):
         return data
     reap_inflight_if_stale(path, data)
     return None

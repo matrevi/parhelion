@@ -21,21 +21,18 @@ from ..services.auth_service import get_auth_status, list_judge_accounts
 from ..services.backfill_status_service import probe_backfill_compact
 from ..services.board_refresh_service import refresh_if_stale_async
 from ..services.contest_service import resolve_workspace_meta
-from ..services.inflight_io import inflight_pid, read_inflight, reap_inflight_if_stale
+from ..services.judge_score_fetch import TERMINAL_JUDGE_STATUSES, TERMINAL_OUTCOME_STATUSES
 from ..services.judge_sync import (
-    TERMINAL_JUDGE_STATUSES,
-    TERMINAL_OUTCOME_STATUSES,
     _classify_remote_phase,
     _inspect_local_worker,
-    _pid_alive,
     _query_remote_submission_cached,
     project_submission_pipeline,
 )
 from ..services.queue_service import _probe_queue_lock, compute_workspace_snapshot
-from ..services.quota_helpers import compute_effective_closing_reserve
+from ..services.quota_helpers import (
+    MIN_RATE_GAP_SEC, compute_effective_closing_reserve, project_account_slots, read_submission_receipt, receipt_account,
+)
 from ..services.skills_service import get_skills_status
-from ..services.submit_runner import MIN_RATE_GAP_SEC, account_cooldown, inflight_file_for, judge_cooldown_remaining
-from ..services.judge_quota import read_quota
 from ..services.sync_reconciler import collapse_reconciled_outcomes, reconcile_sync_errors_async
 
 
@@ -460,21 +457,9 @@ class _WorkspaceStateEntry:
                     if cached is not None and cached[0] == sig:
                         parsed = cached[1]
                     else:
-                        data = read_json(rec_path)
-                        if not isinstance(data, dict) or not data.get("submission_id"):
+                        parsed = read_submission_receipt(rec_path)
+                        if parsed is None:
                             continue
-                        dt = parse_iso(data.get("submitted_at"))
-                        if not dt:
-                            continue
-                        parsed = {
-                            "title": title,
-                            "sha": data.get("validated_commit") or sha,
-                            "submission_id": str(data["submission_id"]),
-                            "account_id": str(data.get("account_id") or "primary"),
-                            "user_id": str(data.get("user_id") or ""),
-                            "submitted_dt": dt,
-                            "submitted_epoch": dt.timestamp(),
-                        }
                     new_cache[path_key] = (sig, parsed)
                     receipts.append(parsed)
             except (FileNotFoundError, NotADirectoryError):
@@ -521,8 +506,6 @@ class _WorkspaceStateEntry:
         self, *, receipt_trigger: _ReceiptTrigger | None = None
     ) -> tuple[dict[str, Any], dict[str, Any]]:
         """Build `pipeline` + `scheduler_hot` in < 1.5 ms without blocking on network/subprocesses."""
-        import datetime as _dt
-
         cfg = ConfigRepository.load()
         sched_cfg = cfg.get("scheduler", DEFAULT_CONFIG["scheduler"])
         gap_sec = int(sched_cfg.get("rate_limit_gap_sec", MIN_RATE_GAP_SEC))
@@ -538,93 +521,10 @@ class _WorkspaceStateEntry:
         if receipt_trigger is None:
             receipt_trigger = self._receipt_trigger_sig()
         receipts = self._get_receipts_cached(receipt_trigger)
-        accounts = list_judge_accounts()
-        uid_to_aid = {str(a.get("user_id")): str(a["id"]) for a in accounts if a.get("user_id")}
-
-        bj_tz = _dt.timezone(_dt.timedelta(hours=8))
-        bj_day_start_ep = now.astimezone(bj_tz).replace(hour=0, minute=0, second=0, microsecond=0).timestamp()
-        cutoff_24h = now_epoch - 86400
-
-        last_epoch_by_aid: dict[str, float] = {str(a["id"]): 0.0 for a in accounts}
-        today_sids_by_aid: dict[str, set[str]] = {str(a["id"]): set() for a in accounts}
-        latest_sub_epoch = 0.0
-
-        for r in receipts:
-            ts = float(r["submitted_epoch"])
-            latest_sub_epoch = max(latest_sub_epoch, ts)
-            aid = str(r.get("account_id") or "")
-            if not aid or aid not in last_epoch_by_aid:
-                aid = uid_to_aid.get(str(r.get("user_id") or ""), "primary")
-            if aid in last_epoch_by_aid:
-                last_epoch_by_aid[aid] = max(last_epoch_by_aid[aid], ts)
-                sid = str(r.get("submission_id") or "")
-                if sid and ts >= bj_day_start_ep:
-                    today_sids_by_aid[aid].add(sid)
-
-        used_24h_fallback = 0
-        receipt_ids = {r["submission_id"] for r in receipts}
-        for o in outcome_rows:
-            if o.get("status") not in ("rejected", "skipped", "duplicate") and o.get("submission_id"):
-                dt = parse_iso(o.get("submitted_at") or o.get("finished_at"))
-                if not dt:
-                    continue
-                ts = dt.timestamp()
-                if ts >= cutoff_24h:
-                    used_24h_fallback += 1
-                if str(o["submission_id"]) in receipt_ids:
-                    continue
-                latest_sub_epoch = max(latest_sub_epoch, ts)
-                aid = str(o.get("account_id") or "primary")
-                if aid not in last_epoch_by_aid:
-                    aid = "primary"
-                last_epoch_by_aid[aid] = max(last_epoch_by_aid[aid], ts)
-                sid = str(o.get("submission_id") or "")
-                if sid and ts >= bj_day_start_ep:
-                    today_sids_by_aid[aid].add(sid)
-
-        observed_wait = judge_cooldown_remaining(self.workspace)
-        judge_quota = read_quota(self.workspace) or {}
-        account_slots: list[dict[str, Any]] = []
-        for a in accounts:
-            aid = str(a["id"])
-            last_ep = last_epoch_by_aid.get(aid, 0.0)
-            ends_ep, rem = account_cooldown(now_epoch, last_ep, gap_sec, observed_wait)
-            inf_path = inflight_file_for(aid)
-            phase = "idle"
-            active_title = None
-            active_sha = None
-            if inf_path.is_file():
-                inf = read_inflight(inf_path)
-                pid = inflight_pid(inf)
-                if inf is not None and pid > 0 and _pid_alive(pid):
-                    phase = str(inf.get("phase") or "packaging")
-                    active_title = inf.get("title")
-                    active_sha = inf.get("sha")
-                else:
-                    reap_inflight_if_stale(inf_path, inf)
-            used_today = len(today_sids_by_aid.get(aid, set()))
-            if aid == "primary":
-                used_today = max(used_today, int(judge_quota.get("used") or 0))
-            rem_today = max(0, daily_limit - used_today)
-            account_slots.append(
-                {
-                    "id": aid,
-                    "label": str(a.get("label") or aid),
-                    "user_id": a.get("user_id"),
-                    "session_file": str(a.get("session_file") or ""),
-                    "logged_in": bool(a.get("logged_in")),
-                    "enabled": bool(a.get("enabled", True)),
-                    "cooldown_ends_epoch": round(ends_ep, 2),
-                    "cooldown_remaining_sec": rem,
-                    "used_today": used_today,
-                    "daily_limit": daily_limit,
-                    "remaining_today": rem_today,
-                    "quota_exhausted": rem_today <= 0,
-                    "phase": phase,
-                    "active_title": active_title,
-                    "active_sha": active_sha,
-                }
-            )
+        account_slots, latest_sub_epoch, used_24h_fallback = project_account_slots(
+            self.workspace, list_judge_accounts(), receipts, outcome_rows,
+            now=now, gap_sec=gap_sec, daily_limit=daily_limit,
+        )
 
         slot_by_id = {str(s["id"]): s for s in account_slots}
         slot_by_uid = {str(s.get("user_id")): s for s in account_slots if s.get("user_id")}
@@ -637,7 +537,7 @@ class _WorkspaceStateEntry:
             if age_sec > 2100:
                 break
             if r["submission_id"] not in outcome_sids:
-                r_slot = slot_by_id.get(r.get("account_id") or "") or slot_by_uid.get(r.get("user_id") or "") or slot_by_id.get("primary") or {}
+                r_slot = receipt_account(r, slot_by_id, slot_by_uid)
                 r_sf = str(r_slot.get("session_file") or "")
                 r_aid = str(r_slot.get("id") or r.get("account_id") or "primary")
                 r_lbl = str(r_slot.get("label") or ("主账号" if r_aid == "primary" else r_aid))

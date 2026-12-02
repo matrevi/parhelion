@@ -51,3 +51,9 @@ def test_prompt_inputs_do_not_import_the_driver_brief():
     ):
         assert "opsb_core.drivers.brief" not in reachable(graph, module), module
     assert "opsb_core.services.state_card" not in reachable(graph, "opsb_core.services.state_card_ext")
+
+
+def test_account_projection_does_not_import_submission_dispatch():
+    graph = import_edges()
+    for module in ("opsb_core.services.quota_helpers", "opsb_core.services.judge_sync"):
+        assert "opsb_core.services.submit_runner" not in reachable(graph, module), module

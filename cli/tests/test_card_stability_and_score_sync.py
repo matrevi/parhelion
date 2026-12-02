@@ -395,7 +395,7 @@ def test_quota_exhausted_badge_bridge_sync_and_deterministic_sort(iso_env: Path,
     fake_slots = [
         {"id": "primary", "label": "主账号", "logged_in": True, "enabled": True, "cooldown_remaining_sec": 0, "cooldown_ends_epoch": 0.0, "used_today": 50, "daily_limit": 50, "remaining_today": 0, "quota_exhausted": True, "phase": "idle", "active_title": None},
     ]
-    with mock.patch("opsb_core.services.submit_runner.compute_account_slots", return_value=fake_slots):
+    with mock.patch("opsb_core.services.judge_sync.compute_account_slots", return_value=fake_slots):
         pipe = compute_synchronized_pipeline(ws, outcome_rows=[], queue_lock_held=False)
     assert pipe["phase"] == "idle"
     assert pipe["can_submit"] is False

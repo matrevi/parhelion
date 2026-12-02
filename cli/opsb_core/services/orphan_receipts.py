@@ -6,7 +6,7 @@ from typing import Any
 
 from ..config import parse_iso, read_json, read_jsonl, utc_now
 from .auth_service import read_cookie_session
-from .judge_score_fetch import TERMINAL_JUDGE_STATUSES
+from .judge_score_fetch import TERMINAL_OUTCOME_STATUSES
 
 
 def _account_labels_map() -> dict[str, str]:
@@ -149,11 +149,10 @@ def collect_recent_unreconciled_receipt_pairs(
     results_dir = workspace / "results"
     if not results_dir.is_dir():
         return set()
-    terminal_statuses = TERMINAL_JUDGE_STATUSES | {"rejected", "skipped", "duplicate", "sync_error"}
     terminal_sids = {
         str(o.get("submission_id") or "").strip()
         for o in collapsed_outcomes
-        if o.get("submission_id") and str(o.get("status") or "").strip() in terminal_statuses
+        if o.get("submission_id") and str(o.get("status") or "").strip() in TERMINAL_OUTCOME_STATUSES
     }
     now_ep = utc_now().timestamp()
     pairs: set[tuple[str, str]] = set()

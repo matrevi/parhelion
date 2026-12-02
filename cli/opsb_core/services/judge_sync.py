@@ -12,7 +12,6 @@ Explicit non-terminal pipeline phases:
 """
 from __future__ import annotations
 
-import email.utils
 import json
 import os
 import re
@@ -21,8 +20,6 @@ from pathlib import Path
 from typing import Any
 
 from ..config import (
-    CONFIG_DIR,
-    _resolve_parhelion_home,
     parse_iso,
     read_json,
     read_ttl_cache,
@@ -30,62 +27,9 @@ from ..config import (
     utc_now,
     write_ttl_cache,
 )
-from .inflight_io import inflight_pid, read_inflight, reap_inflight_if_stale
-
-INFLIGHT_FILE = CONFIG_DIR / "inflight_submit.json"
-
-
-def _active_inflight_file() -> Path:
-    home = _resolve_parhelion_home()
-    return INFLIGHT_FILE if home == CONFIG_DIR else (home / "inflight_submit.json")
-
-TERMINAL_JUDGE_STATUSES = {
-    "Pass",
-    "Accepted",
-    "Fail",
-    "Wrong Answer",
-    "Compile Error",
-    "Runtime Error",
-    "Time Limit Exceeded",
-    "Memory Limit Exceeded",
-    "System Error",
-}
-
-TERMINAL_OUTCOME_STATUSES = TERMINAL_JUDGE_STATUSES | {"rejected", "skipped", "duplicate", "sync_error"}
-
-
-def _pid_alive(pid: int) -> bool:
-    if pid <= 0:
-        return False
-    try:
-        os.kill(pid, 0)
-        return True
-    except OSError:
-        return False
-
-
-def _scan_all_receipts(workspace: Path) -> list[dict[str, Any]]:
-    receipts: list[dict[str, Any]] = []
-    results_dir = workspace / "results"
-    if not results_dir.is_dir():
-        return receipts
-    for r_path in results_dir.glob("*/*/submission-receipt.json"):
-        data = read_json(r_path)
-        if isinstance(data, dict) and data.get("submission_id") and data.get("submitted_at"):
-            dt = parse_iso(data["submitted_at"])
-            if dt:
-                receipts.append(
-                    {
-                        "title": r_path.parents[1].name,
-                        "sha": data.get("validated_commit") or r_path.parent.name,
-                        "submission_id": str(data["submission_id"]),
-                        "account_id": str(data.get("account_id") or "primary"),
-                        "user_id": str(data.get("user_id") or ""),
-                        "submitted_dt": dt,
-                    }
-                )
-    receipts.sort(key=lambda x: x["submitted_dt"], reverse=True)
-    return receipts
+from .inflight_io import inflight_file_for, live_inflight
+from .judge_score_fetch import TERMINAL_JUDGE_STATUSES, TERMINAL_OUTCOME_STATUSES
+from .quota_helpers import compute_account_slots, receipt_account, scan_submission_receipts
 
 
 def _query_remote_submission_cached(workspace: Path, submission_id: str, session_file: str = "") -> dict[str, Any] | None:
@@ -152,20 +96,15 @@ def _classify_remote_phase(remote_status: str) -> str:
 
 
 def _inspect_local_worker(queue_lock_held: bool) -> dict[str, Any] | None:
-    inf_file = _active_inflight_file()
-    if inf_file.is_file():
-        d = read_inflight(inf_file)
-        pid = inflight_pid(d)
-        if d is not None and pid and _pid_alive(pid):
-            st_dt = parse_iso(d.get("started_at"))
-            return {
-                "title": d.get("title") or "",
-                "sha": d.get("sha") or "",
-                "phase": d.get("phase") or "packaging",
-                "started_epoch": st_dt.timestamp() if st_dt else utc_now().timestamp(),
-            }
-        # Never unlink on a torn/unreadable read; only reap a provably dead, unchanged tracker.
-        reap_inflight_if_stale(inf_file, d)
+    inflight = live_inflight(inflight_file_for("primary"))
+    if inflight is not None:
+        started = parse_iso(inflight.get("started_at"))
+        return {
+            "title": inflight.get("title") or "",
+            "sha": inflight.get("sha") or "",
+            "phase": inflight.get("phase") or "packaging",
+            "started_epoch": started.timestamp() if started else utc_now().timestamp(),
+        }
 
     if not queue_lock_held:
         return None
@@ -199,12 +138,12 @@ def compute_synchronized_pipeline(
     first_pending: tuple[str, str] | None = None,
 ) -> dict[str, Any]:
     now_epoch = utc_now().timestamp()
-    receipts = _scan_all_receipts(workspace)
+    receipts = sorted(scan_submission_receipts(workspace), key=lambda row: row["submitted_epoch"], reverse=True)
 
     # 1. Ground-truth latest POST /submit timestamp across BOTH receipts & outcomes
     latest_sub_epoch = 0.0
     for r in receipts:
-        latest_sub_epoch = max(latest_sub_epoch, r["submitted_dt"].timestamp())
+        latest_sub_epoch = max(latest_sub_epoch, r["submitted_epoch"])
     for o in outcome_rows:
         if o.get("status") not in ("rejected", "skipped", "duplicate") and o.get("submission_id"):
             dt = parse_iso(o.get("submitted_at") or o.get("finished_at"))
@@ -214,9 +153,7 @@ def compute_synchronized_pipeline(
     # Multi-teammate submitter slots: each enabled logged-in account obeys its OWN 190s cooldown!
     account_slots: list[dict[str, Any]] = []
     try:
-        from .submit_runner import compute_account_slots
-
-        account_slots = compute_account_slots(workspace, outcome_rows=outcome_rows, gap_sec=gap_sec)
+        account_slots = compute_account_slots(workspace, outcome_rows=outcome_rows, gap_sec=gap_sec, receipts=receipts)
     except Exception:
         account_slots = []
     slot_by_id = {str(s["id"]): s for s in account_slots}
@@ -229,11 +166,11 @@ def compute_synchronized_pipeline(
     server_offset_sec = 0.0
 
     for r in receipts:
-        age_sec = now_epoch - r["submitted_dt"].timestamp()
+        age_sec = now_epoch - r["submitted_epoch"]
         if age_sec > 2100:
             break
         if r["submission_id"] not in outcome_sids:
-            r_slot = slot_by_id.get(r.get("account_id") or "") or slot_by_uid.get(r.get("user_id") or "") or slot_by_id.get("primary") or {}
+            r_slot = receipt_account(r, slot_by_id, slot_by_uid)
             r_sf = str(r_slot.get("session_file") or "")
             r_aid = str(r_slot.get("id") or r.get("account_id") or "primary")
             r_lbl = str(r_slot.get("label") or ("主账号" if r_aid == "primary" else r_aid))
@@ -241,7 +178,7 @@ def compute_synchronized_pipeline(
             if remote_info:
                 server_offset_sec = float(remote_info.get("server_offset_sec") or 0.0)
                 srv_create_dt = parse_iso(remote_info.get("create_time"))
-                adj_create_epoch = (srv_create_dt.timestamp() - server_offset_sec) if srv_create_dt else r["submitted_dt"].timestamp()
+                adj_create_epoch = (srv_create_dt.timestamp() - server_offset_sec) if srv_create_dt else r["submitted_epoch"]
                 latest_sub_epoch = max(latest_sub_epoch, adj_create_epoch)
 
                 r_status = str(remote_info.get("status") or "Running")
@@ -281,7 +218,7 @@ def compute_synchronized_pipeline(
                         }
                     )
             else:
-                sub_ep = r["submitted_dt"].timestamp()
+                sub_ep = r["submitted_epoch"]
                 active_remotes.append(
                     {
                         "id": f"remote-{r['submission_id']}",

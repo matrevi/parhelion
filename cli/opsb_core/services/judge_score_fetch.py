@@ -12,7 +12,7 @@ import urllib.request
 from pathlib import Path
 from typing import Any, Callable
 
-from ..config import ensure_scheduler_path
+from ..config import ensure_scheduler_path, read_json
 
 NON_TERMINAL_JUDGE_STATUSES = {
     "Running",
@@ -39,6 +39,8 @@ TERMINAL_JUDGE_STATUSES = {
     "System Error",
 }
 
+TERMINAL_OUTCOME_STATUSES = TERMINAL_JUDGE_STATUSES | {"rejected", "skipped", "duplicate", "sync_error"}
+
 DEFAULT_RANKING_RETRY_DELAYS: tuple[float, ...] = (2.0, 3.0, 4.0, 5.0)
 
 
@@ -49,15 +51,6 @@ def _parse_iso(ts: str | None) -> datetime.datetime | None:
         return datetime.datetime.fromisoformat(str(ts).replace("Z", "+00:00"))
     except Exception:
         return None
-
-
-def _read_json(path: Path, default: Any = None) -> Any:
-    if not path.is_file():
-        return default
-    try:
-        return json.loads(path.read_text(encoding="utf-8"))
-    except Exception:
-        return default
 
 
 def atomic_write_json(path: Path, data: Any) -> None:
@@ -460,7 +453,7 @@ def update_score_snapshot(
         return False
     with (snap_path.parent / ".score-snapshot.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        snap = _read_json(snap_path, {})
+        snap = read_json(snap_path, {})
         if not isinstance(snap, dict):
             return False
         prev = snap.get(title) if isinstance(snap.get(title), dict) else {}

@@ -1,13 +1,166 @@
-"""Shared quota/reserve unification & inflight queue item helpers (V3-002, V3-010, V3-012)."""
+"""Account quota, cooldown and inflight projections for status and submission dispatch."""
 from __future__ import annotations
 
 import datetime as _dt
+import math
 from pathlib import Path
 from typing import Any
 
-from ..config import DEFAULT_DIFFICULTIES, read_json
+from ..config import (
+    DEFAULT_CONFIG, DEFAULT_DIFFICULTIES, ConfigRepository, parse_iso, read_json, read_jsonl, utc_now,
+)
 from .auth_service import list_judge_accounts
-from .judge_sync import _classify_remote_phase
+from .inflight_io import inflight_file_for, inflight_pid, live_inflight
+from .judge_quota import BEIJING_TZ, judge_cooldown_remaining, read_quota
+from .sync_reconciler import collapse_reconciled_outcomes
+
+MIN_RATE_GAP_SEC = DEFAULT_CONFIG["scheduler"]["rate_limit_gap_sec"]
+
+
+def read_submission_receipt(path: Path) -> dict[str, Any] | None:
+    data = read_json(path)
+    if not isinstance(data, dict) or not data.get("submission_id"):
+        return None
+    submitted = parse_iso(data.get("submitted_at"))
+    if submitted is None:
+        return None
+    return {
+        "title": path.parents[1].name,
+        "sha": data.get("validated_commit") or path.parent.name,
+        "submission_id": str(data["submission_id"]),
+        "account_id": str(data.get("account_id") or ""),
+        "user_id": str(data.get("user_id") or ""),
+        "submitted_epoch": submitted.timestamp(),
+    }
+
+
+def scan_submission_receipts(workspace: Path) -> list[dict[str, Any]]:
+    return [
+        receipt
+        for path in (workspace / "results").glob("*/*/submission-receipt.json")
+        if (receipt := read_submission_receipt(path)) is not None
+    ]
+
+
+def receipt_account(receipt: dict[str, Any], by_id: dict[str, dict[str, Any]],
+                    by_uid: dict[str, dict[str, Any]]) -> dict[str, Any]:
+    """Match a registered account, then its Judge user ID, then the primary slot."""
+    return (by_id.get(receipt.get("account_id") or "") or by_uid.get(receipt.get("user_id") or "")
+            or by_id.get("primary") or {})
+
+
+def account_cooldown(now: float, last_submit: float, gap: int, judge_wait: int) -> tuple[float, int]:
+    end = max(last_submit + gap if last_submit else 0, now + judge_wait if judge_wait else 0)
+    return end, max(0, math.ceil(end - now))
+
+
+def project_account_slots(
+    workspace: Path,
+    accounts: list[dict[str, Any]],
+    receipts: list[dict[str, Any]],
+    outcomes: list[dict[str, Any]],
+    *,
+    now: _dt.datetime,
+    gap_sec: int,
+    daily_limit: int,
+    detailed: bool = False,
+) -> tuple[list[dict[str, Any]], float, int]:
+    """Return account slots, latest upload epoch and the rolling 24h fallback count."""
+    by_id = {str(a["id"]): a for a in accounts}
+    by_uid = {str(a["user_id"]): a for a in accounts if a.get("user_id")}
+    last_upload = dict.fromkeys(by_id, 0.0)
+    today: dict[str, set[str]] = {aid: set() for aid in by_id}
+    day_start = now.astimezone(BEIJING_TZ).replace(hour=0, minute=0, second=0, microsecond=0).timestamp()
+    now_epoch = now.timestamp()
+    latest = 0.0
+    receipt_ids = set()
+    for receipt in receipts:
+        aid = str(receipt_account(receipt, by_id, by_uid).get("id") or "primary")
+        epoch = float(receipt["submitted_epoch"])
+        sid = str(receipt["submission_id"])
+        receipt_ids.add(sid)
+        latest = max(latest, epoch)
+        if aid in last_upload:
+            last_upload[aid] = max(last_upload[aid], epoch)
+            if epoch >= day_start:
+                today[aid].add(sid)
+
+    rolling_used = 0
+    for row in outcomes:
+        sid = str(row.get("submission_id") or "")
+        if not sid or row.get("status") in ("rejected", "skipped", "duplicate"):
+            continue
+        submitted = parse_iso(row.get("submitted_at") or row.get("finished_at"))
+        if submitted is None:
+            continue
+        epoch = submitted.timestamp()
+        rolling_used += epoch >= now_epoch - 86400
+        if sid in receipt_ids:
+            continue
+        latest = max(latest, epoch)
+        aid = str(row.get("account_id") or "primary")
+        if aid not in by_id:
+            aid = "primary"
+        if aid in last_upload:
+            last_upload[aid] = max(last_upload[aid], epoch)
+            if epoch >= day_start:
+                today[aid].add(sid)
+
+    observed_wait = judge_cooldown_remaining(workspace)
+    observed_quota = read_quota(workspace) or {}
+    slots = []
+    for account in accounts:
+        aid = str(account["id"])
+        ends, remaining_wait = account_cooldown(now_epoch, last_upload[aid], gap_sec, observed_wait)
+        inflight = live_inflight(inflight_file_for(aid))
+        used = len(today[aid])
+        if aid == "primary":
+            used = max(used, int(observed_quota.get("used") or 0))
+        remaining = max(0, daily_limit - used)
+        slot = {
+            "id": aid,
+            "label": str(account.get("label") or aid),
+            "user_id": account.get("user_id"),
+            "session_file": str(account.get("session_file") or ""),
+            "logged_in": bool(account.get("logged_in")),
+            "enabled": bool(account.get("enabled", True)),
+            "cooldown_ends_epoch": round(ends, 2),
+            "cooldown_remaining_sec": remaining_wait,
+            "used_today": used,
+            "daily_limit": daily_limit,
+            "remaining_today": remaining,
+            "quota_exhausted": remaining <= 0,
+            "phase": str(inflight.get("phase") or "packaging") if inflight else "idle",
+            "active_title": inflight.get("title") if inflight else None,
+            "active_sha": inflight.get("sha") if inflight else None,
+        }
+        if detailed:
+            slot.update(account_hint=str(account.get("account_hint") or ""), worker_pid=inflight_pid(inflight))
+        slots.append(slot)
+
+    return slots, latest, rolling_used
+
+
+def compute_account_slots(
+    workspace: Path,
+    outcome_rows: list[dict[str, Any]] | None = None,
+    gap_sec: int | None = None,
+    daily_limit: int = 50,
+    *,
+    receipts: list[dict[str, Any]] | None = None,
+) -> list[dict[str, Any]]:
+    """Read the current account state for dispatch or a cold snapshot."""
+    if gap_sec is None:
+        gap_sec = int(ConfigRepository.load().get("scheduler", {}).get("rate_limit_gap_sec", MIN_RATE_GAP_SEC))
+    if outcome_rows is None:
+        outcome_rows = read_jsonl(workspace / "results" / "submit-queue-outcome.jsonl")
+    if receipts is None:
+        receipts = scan_submission_receipts(workspace)
+    slots, _, _ = project_account_slots(
+        workspace, list_judge_accounts(), receipts, collapse_reconciled_outcomes(outcome_rows),
+        now=utc_now(), gap_sec=gap_sec, daily_limit=daily_limit, detailed=True,
+    )
+    return slots
 
 
 def compute_effective_closing_reserve(
@@ -122,12 +275,3 @@ def build_inflight_queue_items(
             }
         )
     return out
-
-
-def active_eligible_account_count() -> int:
-    try:
-        accounts = list_judge_accounts()
-        eligible = [a for a in accounts if a.get("enabled", True) and a.get("logged_in")]
-        return max(1, len(eligible))
-    except Exception:
-        return 1
