@@ -47,7 +47,7 @@ flowchart LR
 | 估分与提交 | [estimator](../../scheduler/estimator.py)、[gate](../../scheduler/gate.py)、[receipts](../../scheduler/receipts.py) 提供估分、准入、回放，[queue_service](../../cli/opsb_core/services/queue_service.py)、[dispatch](../../cli/opsb_core/daemon/dispatch.py)、[submit_runner](../../cli/opsb_core/services/submit_runner.py) 持久化和派发 | best/latest、exploit/probe/restore、开局豁免、逃逸锁、在途互斥与按提交 ID 去重 |
 | 席位与权限 | [agents](../../cli/opsb_core/agents)、[drivers](../../cli/opsb_core/drivers) 管工作树、Harness 生命周期、消息与回执投递，[worker_access](../../cli/opsb_core/worker_access.py) 和 [worker_sandbox](../../cli/opsb_core/worker_sandbox.py) 管路由和隔离 | 五种 Harness 与只读席位的能力真实有别。访问角色必须由认证或平台登记给出 |
 | 主机与账号 | [device_hosts](../../cli/opsb_core/device_hosts.py) 维护 CPU/NPU 池，[auth_service](../../cli/opsb_core/services/auth_service.py) 管 Judge/GitCode 账号与会话，`cannlab_*` 管云环境 | Keychain、SSH、CANNLab 进程及 Judge HTTP 分属外部适配。凭据经受限存储或 stdin 传递 |
-| 遥测与日志 | [probe](../../cli/opsb_core/probe) 只读采样远端状态，[npu_stream](../../cli/opsb_core/daemon/npu_stream.py) 管连接，[state_cache](../../cli/opsb_core/daemon/state_cache.py) 组合冷热投影，[metrics](../../cli/opsb_core/metrics) 对工具和模型用量计量 | 采样不得抢设备锁。热流可合并，高频数据不应触发冷快照重写。既有日志供回放工具读取 |
+| 遥测与日志 | [probe](../../cli/opsb_core/probe) 采样远端状态，[npu_probe](../../cli/opsb_core/probe/npu_probe.py) 负责共用卡片和占用率，[npu_stream](../../cli/opsb_core/daemon/npu_stream.py) 管连接，[state_cache](../../cli/opsb_core/daemon/state_cache.py) 组装状态，[metrics](../../cli/opsb_core/metrics) 记录用量 | 采样不得抢设备锁。单次探针维护本地主机采样历史，流式探针持有内存环。高频数据可合并，已有日志可回放 |
 | 经验与指导 | [ledger](../../cli/opsb_core/ledger) 是实验记录，[knowledge](../../cli/opsb_core/knowledge) 是审核过的五元知识与进化记录，[memory](../../cli/opsb_core/memory) 管晶体和低语，[guidance](../../cli/opsb_core/guidance) 管题内诊断与建议 | 本地、配对、线上三档证据以 [evidence](../../cli/opsb_core/evidence.py) 为权威词表。题内失败和未证实推断留在相应证据层 |
 | 工具链 | [replay](../../cli/opsb_core/replay) 在只读输入或隔离副本上重放，`Package.swift` 管 SwiftPM，[scripts](../../scripts) 管发布，[tools](../../tools) 管隔离席位镜像 | Python 全量、Swift 单测和离线交付链是基础验证，默认发现和导入路径来自 [pytest.ini](../../pytest.ini)，[GitHub CI](../../.github/workflows/verify.yml) 在 macOS 运行两套测试。真机和判题联网验收按改动领域单独安排 |
 
@@ -61,7 +61,7 @@ flowchart LR
 | 账号及令牌 | 鉴权服务管理会话和账号登记，`judge_credentials` 管 Keychain，CANNLab 按账号隔离配置 | Swift 与状态接口只消费脱敏字段；结束会话不等于删除账号 |
 | 套件和运行 | `suite` 管套件版本，`test_runs` 管请求、进度与终态，运行器写不可变的逐例报告 | 热流和测试等待是投影，进度和耗时不做验收事实替代 |
 | 设备占用 | 设备主机的 broker 持锁，写票据和运行进度 | `npu_probe` 与流式探针只读推断，本地界面按主机与任务标识合并 |
-| 候选与在途提交 | 队列服务在 `.submit-queue-io.lock` 下改写候选，`inflight_io` 管每账号在途文件 | daemon 可缓存就绪视图。预测和门禁消息可派生，账号在途所有权需要文件级互斥 |
+| 候选与在途提交 | 队列服务在 `.submit-queue-io.lock` 下改写候选，`inflight_io` 管每账号在途文件，[judge_sync](../../cli/opsb_core/services/judge_sync.py) 负责冷热路径共用的账号槽、在途卡和状态优先级 | 数据采集由各入口完成，热路径后台补齐远端判题。预测和门禁消息可派生，账号在途所有权需要文件级互斥 |
 | 官方回执与榜单 | 判题结果为业务权威，上传轮询、对账和历史补全向 `<比赛>/results/submit-queue-outcome.jsonl` 追加 | `receipts` 去重及判分，榜单快照和同代估分都有观察时间及来源 |
 | 席位与消息 | `AgentBusStore` 写 `<状态>/agent_bus.db`，`AgentMeshManager` 拥有本进程执行器与租约 | 用户浏览、主控收件箱、worker 收件箱各有进度；热图只读特定投影 |
 | 实验账本 | `ledger/store.py` 按题及席位追加 JSONL | 摘要、压缩交接及回放折叠 supersedes，保留原记录 |
