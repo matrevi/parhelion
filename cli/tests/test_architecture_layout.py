@@ -114,6 +114,18 @@ def test_driver_session_store_does_not_import_the_launcher(import_graph):
     assert "opsb_core.drivers.base" not in reachable(import_graph, "opsb_core.drivers.session_store")
 
 
+def test_ledger_note_does_not_import_automatic_recording(import_graph):
+    assert "opsb_core.ledger.auto" not in reachable(import_graph, "opsb_core.ledger.note")
+
+
+def test_run_registry_does_not_import_ledger_retest_presentation(import_graph):
+    assert "opsb_core.ledger.retest" not in reachable(import_graph, "opsb_core.services.test_runs")
+
+
+def test_cannlab_status_does_not_import_the_poll_worker(import_graph):
+    assert "opsb_core.services.cannlab_poll" not in reachable(import_graph, "opsb_core.services.cannlab_service")
+
+
 def test_opsb_pmu_entrypoint_does_not_load_gate_execution(tmp_path):
     entrypoint = Path(__file__).resolve().parents[1] / "opsb"
     run = """
