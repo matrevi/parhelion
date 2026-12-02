@@ -7,6 +7,8 @@ AGENTS.md[SG9S]: F:规定平台目标、主控与worker分工、冲刺席位模�
 Package.swift[FV7T]: F:SwiftPM清单，声明Parhelion可执行产品、macOS 14平台、executableTarget与ParhelionTests测试目标 | R:code:Tests/ParhelionTests/SprintSquadTests.swift | A:Package,executableTarget,testTarget | S:ParhelionTests依赖Parhelion可执行模块，swift test与swift build均可用
 README.md[SG8S]: F:面向用户与开发者的入口，说明仓库和运行数据布局、协作与验证、比赛脚手架、开发测试与发布，并链接当前架构及迁移记录 | R:code:AGENTS.md,code:docs/architecture/README.md,code:Package.swift | A:- | S:~/.parhelion子目录是运维约定，调整运行数据布局时须同步本文
 conftest.py[TQ7T]: F:测试会话默认值：把PARHELION_HOME指到临时目录并在import期生效 | R:code:cli/opsb_core/config.py,code:cli/opsb_core/device_env.py | A:- | S:必须在被测模块import前设PARHELION_HOME；放到fixture里已太晚，config那时已把路径读成常量
+pytest.ini[FQ7T]: F:pytest的默认套件目录及CLI与仓库根导入路径，供单文件、全量和CI复用 | R:code:conftest.py,code:.github/workflows/verify.yml,code:requirements-test.txt | A:- | S:pythonpath只配置当前pytest进程的import路径；隔离CLI与远端脚本仍按真实入口验证
+requirements-test.txt[FQ6T]: F:固定Python测试框架、并行插件和判题HTTP测试所需的直接依赖版本，供本地环境及CI安装 | R:code:.github/workflows/verify.yml,code:README.md,code:pytest.ini | A:- | S:-
 
 ===/Users/winbeau/Developer/personal/parhelion/Sources/Parhelion/App/===
 AppRouterView.swift[EU8M]: F:主窗口路由：五页侧边栏、工作区切换器、工具栏语言/轮询/刷新与900x600设置弹层，按快照状态决定空态，徽标与页脚委派AppRouterControls | R:code:Sources/Parhelion/App/ParhelionApp.swift,code:Sources/Parhelion/App/AppRouterControls.swift,code:Sources/Parhelion/Core/Localization.swift,code:Sources/Parhelion/Features/Contest/HotTelemetryStore.swift | A:NavigationRoute,AppRouterView,routeBadge | S:快照为空且工作区列表已加载但未选中时必须落到工作区管理页，否则用户看到的是永远转圈的空界面
@@ -647,5 +649,8 @@ DevicePoolDecodingTests.swift[TQ5T]: F:Swift单元测试：校验热帧host_role
 ===/Users/winbeau/Developer/personal/parhelion/docs/architecture/===
 README.md[SG8T]: F:记录题组交付、评估、派发与反馈的域级架构、运行协议、状态所有者、当前依赖环及并行改动边界 | R:code:AGENTS.md,code:docs/architecture/decisions.md,code:docs/architecture/backlog.md,code:docs/architecture/progress.md,code:scripts/architecture_audit.py | A:- | S:静态图会归并两种CLI导入名，不能用该视图判断运行时状态是否只有一份；跨进程及跨语言契约以行为验证补齐
 backlog.md[SG7T]: F:按调用证据和价值排列架构债务，记录各治理领域的现状、独立验收及需要产品或生产迁移决定的事项 | R:code:docs/architecture/README.md,code:docs/architecture/decisions.md,code:docs/architecture/progress.md | A:- | S:-
-decisions.md[SG7T]: F:保留架构治理批次的选型理由与兼容约束，覆盖回执、探针、超时测试、回放依赖、调度器配置与工作区发现及未定的Python导入身份 | R:code:docs/architecture/README.md,code:docs/architecture/backlog.md,code:scheduler/receipts.py,code:scheduler/parhelion_paths.py | A:- | S:-
+decisions.md[SG7T]: F:记录治理批次的选型、兼容责任和验证契约，覆盖回执、探针、超时测试、回放依赖、调度器路径、pytest与CI，跟踪导入标识待决项 | R:code:docs/architecture/README.md,code:docs/architecture/backlog.md,code:scheduler/receipts.py,code:scheduler/parhelion_paths.py,code:pytest.ini | A:- | S:-
 progress.md[SG7T]: F:记录隔离分支的治理批次、提交、行为和测试结果，提供定向与全量验证入口及尚待推进的任务来源 | R:code:docs/architecture/README.md,code:docs/architecture/decisions.md,code:docs/architecture/backlog.md | A:- | S:-
+
+===/Users/winbeau/Developer/personal/parhelion/.github/workflows/===
+verify.yml[OV7T]: F:在macOS托管runner上验证主分支推送和拉取请求，安装固定测试依赖、并行跑Python回归及运行Swift测试 | R:code:requirements-test.txt,code:pytest.ini,code:Package.swift,code:conftest.py | A:- | S:checkout固定提交且不保存凭证，workflow只授予contents读取权限；不依赖真实设备或比赛凭据
