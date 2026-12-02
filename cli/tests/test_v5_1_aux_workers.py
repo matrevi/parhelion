@@ -3,7 +3,7 @@
 - WP-1: Per-role model routing, `opsb driver role-model`, per-(driver, model) quota circuit breaker,
   heterogeneous self-driver aux spawns, bus_store.model migration, hot-mesh model field, bench_calibrator sprint role.
 - WP-2: OS Seatbelt read-only file-write* rules, driver read-only flags, WORKER_SUBROLES & SUBROLE_DENIED hardening.
-- WP-3: `parhelion_suite_propose` append-only/oracle/cap gate, KB anti-poisoning gate, doc_scout citation & daily cap,
+- WP-3: `suite_propose` append-only/oracle/cap gate, KB anti-poisoning gate, doc_scout citation & daily cap,
   aux concurrency cap (`max_aux_workers`), idle TTL reaper, and `guidance.calibrator` trigger helper.
 - WP-4: Dedicated seat branch validation (`codex-architect-*`) and `wa_repro` 2/2 auto-cold & retest-bypass fix.
 """
@@ -330,20 +330,20 @@ def test_wp2_subrole_permissions_and_aliases(isolated_env: Path, tmp_path: Path)
     ws, _, _ = _make_workspace(tmp_path)
     assert "bench_calibrator" in WORKER_SUBROLES
     # bench_calibrator denied submit/escape mutations, allowed diagnose/test/suite_propose
-    assert {"parhelion_submit_gate", "parhelion_escape_rebind", "parhelion_escape_reproducer"} <= SUBROLE_DENIED["bench_calibrator"]
-    assert tool_allowed("parhelion_suite_propose", "bench_calibrator") is True
-    assert tool_allowed("parhelion_suite_propose", "orchestrator") is True
-    assert tool_allowed("parhelion_suite_propose", "worker") is False
-    assert tool_allowed("parhelion_suite_propose", "scout") is False
-    assert tool_allowed("parhelion_suite_propose", "knowledge") is False
-    assert tool_allowed("parhelion_submit_gate", "bench_calibrator") is False
-    assert tool_allowed("parhelion_bench_diagnose", "bench_calibrator") is True
-    assert tool_allowed("parhelion_test", "bench_calibrator") is True
+    assert {"submit_gate", "escape_rebind", "escape_reproducer"} <= SUBROLE_DENIED["bench_calibrator"]
+    assert tool_allowed("suite_propose", "bench_calibrator") is True
+    assert tool_allowed("suite_propose", "orchestrator") is True
+    assert tool_allowed("suite_propose", "worker") is False
+    assert tool_allowed("suite_propose", "scout") is False
+    assert tool_allowed("suite_propose", "knowledge") is False
+    assert tool_allowed("submit_gate", "bench_calibrator") is False
+    assert tool_allowed("bench_diagnose", "bench_calibrator") is True
+    assert tool_allowed("test", "bench_calibrator") is True
 
     # scout denied kb_record, test, submit_gate, suite_propose
-    assert {"parhelion_kb_record", "parhelion_test", "parhelion_submit_gate", "parhelion_suite_propose"} <= SUBROLE_DENIED["scout"]
-    assert tool_allowed("parhelion_note", "scout") is True
-    assert tool_allowed("parhelion_kb_query", "scout") is True
+    assert {"kb_record", "test", "submit_gate", "suite_propose"} <= SUBROLE_DENIED["scout"]
+    assert tool_allowed("note", "scout") is True
+    assert tool_allowed("kb_query", "scout") is True
 
     # legacy bench-author & calibration bus records map to bench_calibrator subrole
     store = AgentBusStore(ws)
@@ -364,7 +364,7 @@ def test_wp3_suite_propose_gates_caps_and_oracle_check(isolated_env: Path, tmp_p
 
     # 1. Valid append-only local/* proposal passes oracle sanity check & stamps provenance
     res = call_tool(
-        "parhelion_suite_propose",
+        "suite_propose",
         {
             "problem": "DemoOp",
             "rationale": "Add medium shape to close calibration coverage gap",
@@ -388,7 +388,7 @@ def test_wp3_suite_propose_gates_caps_and_oracle_check(isolated_env: Path, tmp_p
     # 2. Rejects non-local/* ID
     with pytest.raises(ValueError, match="local/"):
         call_tool(
-            "parhelion_suite_propose",
+            "suite_propose",
             {"problem": "DemoOp", "rationale": "bad id", "variants": [{"id": "01", "base": "01"}]},
             ws, role="bench_calibrator", agent_id="dsh-cal1",
         )
@@ -396,7 +396,7 @@ def test_wp3_suite_propose_gates_caps_and_oracle_check(isolated_env: Path, tmp_p
     # 3. Rejects suite mutation fields (weights / repeats)
     with pytest.raises(ValueError, match="Append-only gate"):
         call_tool(
-            "parhelion_suite_propose",
+            "suite_propose",
             {"problem": "DemoOp", "rationale": "hack weights",
              "variants": [{"id": "local/cal-bad", "base": "01", "weights": {"01": 99.0}}]},
             ws, role="bench_calibrator", agent_id="dsh-cal1",
@@ -405,7 +405,7 @@ def test_wp3_suite_propose_gates_caps_and_oracle_check(isolated_env: Path, tmp_p
     # 4. Rejects >4 variants per call
     with pytest.raises(ValueError, match="At most 4"):
         call_tool(
-            "parhelion_suite_propose",
+            "suite_propose",
             {"problem": "DemoOp", "rationale": "too many",
              "variants": [{"id": f"local/many-{i}", "base": "01", "params": {"n": 16 + i}} for i in range(5)]},
             ws, role="bench_calibrator", agent_id="dsh-cal1",
@@ -414,7 +414,7 @@ def test_wp3_suite_propose_gates_caps_and_oracle_check(isolated_env: Path, tmp_p
     # 5. Rejects perf=True without residual justification
     with pytest.raises(ValueError, match="residual"):
         call_tool(
-            "parhelion_suite_propose",
+            "suite_propose",
             {"problem": "DemoOp", "rationale": "just checking",
              "variants": [{"id": "local/cal-perf", "base": "01", "params": {"n": 24}, "perf": True}]},
             ws, role="bench_calibrator", agent_id="dsh-cal1",
@@ -424,7 +424,7 @@ def test_wp3_suite_propose_gates_caps_and_oracle_check(isolated_env: Path, tmp_p
     ver_before = suites.load_suite(ws, "DemoOp")["suite_version"]
     with pytest.raises(ValueError, match="Oracle sanity check"):
         call_tool(
-            "parhelion_suite_propose",
+            "suite_propose",
             {"problem": "DemoOp", "rationale": "bad param",
              "variants": [{"id": "local/cal-oom", "base": "01", "params": {"n": -5}}]},
             ws, role="bench_calibrator", agent_id="dsh-cal1",
@@ -434,7 +434,7 @@ def test_wp3_suite_propose_gates_caps_and_oracle_check(isolated_env: Path, tmp_p
     # 7. Enforces per-problem <=20 total local/* cap
     for batch in range(4):
         call_tool(
-            "parhelion_suite_propose",
+            "suite_propose",
             {"problem": "DemoOp", "rationale": f"batch {batch}",
              "variants": [{"id": f"local/cap-{batch}-{i}", "base": "01", "params": {"n": 100 + batch * 4 + i}} for i in range(4)]},
             ws, role="bench_calibrator", agent_id="dsh-cal1",
@@ -442,7 +442,7 @@ def test_wp3_suite_propose_gates_caps_and_oracle_check(isolated_env: Path, tmp_p
     # Now 2 + 16 = 18 local variants exist; proposing 3 more (>20) must fail
     with pytest.raises(ValueError, match="cap exceeded"):
         call_tool(
-            "parhelion_suite_propose",
+            "suite_propose",
             {"problem": "DemoOp", "rationale": "over 20",
              "variants": [{"id": f"local/over-{i}", "base": "01", "params": {"n": 80 + i}} for i in range(3)]},
             ws, role="bench_calibrator", agent_id="dsh-cal1",
@@ -463,7 +463,7 @@ def test_wp3_suite_propose_cap_excludes_other_origins(isolated_env: Path, tmp_pa
 
     for start in range(0, 20, 4):
         result = call_tool(
-            "parhelion_suite_propose",
+            "suite_propose",
             {"problem": "DemoOp", "rationale": "Expand calibration coverage", "variants": proposed[start:start + 4]},
             ws, role="bench_calibrator", agent_id="dsh-cal1",
         )
@@ -471,7 +471,7 @@ def test_wp3_suite_propose_cap_excludes_other_origins(isolated_env: Path, tmp_pa
 
     with pytest.raises(ValueError, match=r"20 existing \+ 1 proposed > 20"):
         call_tool(
-            "parhelion_suite_propose",
+            "suite_propose",
             {"problem": "DemoOp", "rationale": "Expand calibration coverage", "variants": proposed[20:]},
             ws, role="bench_calibrator", agent_id="dsh-cal1",
         )
@@ -491,7 +491,7 @@ def test_wp3_kb_anti_poisoning_quarantine_and_promotion_block(isolated_env: Path
     # 1. Fabricated SHA is rejected for knowledge harvester
     with pytest.raises(ValueError, match="anti-poisoning gate"):
         call_tool(
-            "parhelion_kb_record",
+            "kb_record",
             {
                 "pillar": "community", "title": "Fake Win", "summary": "Hallucinated speedup",
                 "problem": "DemoOp", "sha": "deadbeef1234567", "verdict": "win", "delta_raw": 12.0,
@@ -502,7 +502,7 @@ def test_wp3_kb_anti_poisoning_quarantine_and_promotion_block(isolated_env: Path
     # 2. Claimed online_receipt not present in submit-queue-outcome.jsonl is rejected even if git SHA exists
     with pytest.raises(ValueError, match="online_receipt"):
         call_tool(
-            "parhelion_kb_record",
+            "kb_record",
             {
                 "pillar": "hardware", "title": "Fake Receipt Law", "summary": "Not in outcome ledger",
                 "problem": "DemoOp", "sha": real_sha, "verdict": "win", "delta_raw": 8.0,
@@ -513,7 +513,7 @@ def test_wp3_kb_anti_poisoning_quarantine_and_promotion_block(isolated_env: Path
 
     # 3. Real git SHA succeeds, forced to status="unverified", stamped with author_role/author_model
     rec = call_tool(
-        "parhelion_kb_record",
+        "kb_record",
         {
             "pillar": "community", "title": "Verified Real Draft", "summary": "Extracted from real commit",
             "problem": "DemoOp", "sha": real_sha, "verdict": "win", "delta_raw": 9.5,
@@ -528,10 +528,10 @@ def test_wp3_kb_anti_poisoning_quarantine_and_promotion_block(isolated_env: Path
     # Never citable in guide cards while unverified
     assert dossier.citable(entry) is False
 
-    # 4. Knowledge worker is BLOCKED from promoting unverified -> verified via parhelion_kb_feedback
+    # 4. Knowledge worker is BLOCKED from promoting unverified -> verified via kb_feedback
     with pytest.raises(PermissionError, match="cannot promote"):
         call_tool(
-            "parhelion_kb_feedback",
+            "kb_feedback",
             {
                 "entry_id": entry["id"], "problem": "DemoOp", "sha": real_sha,
                 "verdict": "win", "delta_raw": 6.0,
@@ -541,7 +541,7 @@ def test_wp3_kb_anti_poisoning_quarantine_and_promotion_block(isolated_env: Path
 
     # 5. Orchestrator CAN promote it to verified
     promoted = call_tool(
-        "parhelion_kb_feedback",
+        "kb_feedback",
         {
             "entry_id": entry["id"], "problem": "DemoOp", "sha": real_sha,
             "verdict": "win", "delta_raw": 6.0,
@@ -558,7 +558,7 @@ def test_wp3_doc_scout_citation_gate_and_daily_cap(isolated_env: Path, tmp_path:
 
     # 1. Missing citation rejected
     bad_cite = call_tool(
-        "parhelion_note",
+        "note",
         {"type": "insight", "claim": "Use DataCopyPad", "why": "general memory", "actionable_next": "try 32B align"},
         ws, role="scout", agent_id="dsh-sc1",
     )
@@ -566,7 +566,7 @@ def test_wp3_doc_scout_citation_gate_and_daily_cap(isolated_env: Path, tmp_path:
 
     # 2. Missing actionable_next rejected
     bad_next = call_tool(
-        "parhelion_note",
+        "note",
         {"type": "insight", "claim": "Use DataCopyPad", "why": "https://www.hiascend.com/doc/datacopypad"},
         ws, role="scout", agent_id="dsh-sc1",
     )
@@ -574,7 +574,7 @@ def test_wp3_doc_scout_citation_gate_and_daily_cap(isolated_env: Path, tmp_path:
 
     # 3. Verifiable https:// URL accepted
     ok_url = call_tool(
-        "parhelion_note",
+        "note",
         {
             "type": "insight", "claim": "DataCopyPad supports non-32B tail",
             "why": "Official guide https://www.hiascend.com/doc/datacopypad section 2.1",
@@ -588,7 +588,7 @@ def test_wp3_doc_scout_citation_gate_and_daily_cap(isolated_env: Path, tmp_path:
     doc_file = repo / "ascend_guide.md"
     doc_file.write_text("# guide\n", encoding="utf-8")
     ok_file = call_tool(
-        "parhelion_note",
+        "note",
         {
             "type": "insight", "claim": "Static UB avoids TPipe overhead",
             "why": f"See {doc_file}:1",
@@ -641,6 +641,11 @@ def test_wp3_aux_concurrency_cap_idle_reaper_and_calibrator_trigger(isolated_env
 
         # Idle TTL reaper stops idle scout past 10m TTL, leaving fresh calibrator alive
         store = mgr._store(ws)
+        ids = [r["agent"]["agent_id"] for r in (r1, r2)]
+        deadline = time.monotonic() + 3
+        while any(store.get_agent(agent)["status"] != "idle" for agent in ids) and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert all(store.get_agent(agent)["status"] == "idle" for agent in ids)
         now = time.time()
         store.update_agent(r1["agent"]["agent_id"], status="idle", last_active_epoch=now - 700)
         store.update_agent(r2["agent"]["agent_id"], status="idle", last_active_epoch=now - 60)

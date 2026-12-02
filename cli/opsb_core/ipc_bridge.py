@@ -120,6 +120,10 @@ def merge_bridge_enrichment(payload: dict[str, Any], bridge: dict[str, Any]) -> 
     b_quota = bridge.get("quota") or {}
     b_cfg = bridge.get("config") or {}
     sched = payload["scheduler"]
+    sched["submit_mode"] = b_cfg.get("submit_mode", sched.get("submit_mode", "stats_gate"))
+    if "problem_budgets" in b_cfg:
+        sched["problem_budgets"] = b_cfg["problem_budgets"]
+    reviewer_gate = sched["submit_mode"] == "reviewer_gate"
 
     active_slots = [
         s for s in ((sched.get("pipeline") or {}).get("account_slots") or [])
@@ -156,7 +160,7 @@ def merge_bridge_enrichment(payload: dict[str, Any], bridge: dict[str, Any]) -> 
     if "noise_floor_pts" in b_cfg:
         sched["noise_floor_delta"] = float(b_cfg["noise_floor_pts"])
     # The gate switches the app's gate popover edits (`opsb queue config --gate name=value`).
-    switches = {k: b_cfg[k] for k in ("approve_low_gain_positive", "low_gain_min_prob") if k in b_cfg}
+    switches = {k: b_cfg[k] for k in ("approve_low_gain_positive", "low_gain_min_prob", "submit_mode") if k in b_cfg}
     if switches:
         sched["gate_switches"] = switches
 
@@ -254,9 +258,13 @@ def merge_bridge_enrichment(payload: dict[str, Any], bridge: dict[str, Any]) -> 
     held = {(sq["title"], sq["sha"]): sq for sq in bridge.get("submit_queue") or []
             if sq.get("queue_state") == "HELD"}
     candidates = [uc for uc in bridge.get("unsubmitted_candidates") or []
-                  if (uc.get("title"), uc.get("sha")) not in held]
+                  if (uc.get("title"), uc.get("sha")) not in held
+                  and (not reviewer_gate or uc.get("is_critical_restore") or uc.get("forced")
+                       or uc.get("status_tag") in {"CRITICAL_RESTORE", "FORCED_APPROVAL"})]
     for sq in bridge.get("submit_queue") or []:
-        if sq.get("queue_state") == "HELD" and (sq["title"], sq["sha"]) not in existing:
+        if (sq.get("queue_state") == "HELD" and (sq["title"], sq["sha"]) not in existing
+                and (not reviewer_gate or sq.get("is_critical_restore") or sq.get("forced")
+                     or sq.get("status_tag") == "CRITICAL_RESTORE")):
             candidates.append({**sq, "approved": bool(sq.get("stages")) and all(st["passed"] for st in sq["stages"]),
                                "estimate": sq})
     for uc in candidates:

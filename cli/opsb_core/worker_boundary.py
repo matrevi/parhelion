@@ -25,6 +25,7 @@ from pathlib import Path
 from typing import Any, Iterable
 
 from . import config as _cfg
+from .tool_names import unwrap_parhelion_tool
 from .worker_sandbox import parhelion_home, platform_source_dirs
 
 #: Most severe first: a command that both imports platform code and reads sessions is one
@@ -89,7 +90,7 @@ def _resolved(raw: str, *, parhelion: Path, home: Path) -> Path | None:
 
 
 def short_tool(name: Any) -> str:
-    text = str(name or "").strip()
+    text = unwrap_parhelion_tool(str(name or "").strip())
     if "__" in text:
         text = text.split("__")[-1]
     return text.removeprefix("parhelion_")
@@ -138,6 +139,8 @@ def _category_of_path(path: Path, ph: Path, home: Path) -> str:
             return "platform_state"
     if _under(path, ph / "hardware") or _under(path, ph / "cache"):
         return "platform_state"
+    if _under(path, ph / "docs-mirror"):
+        return ""
     if any(_under(path, root) for root in platform_source_dirs()):
         return "platform_import"
     return ""
@@ -221,7 +224,7 @@ def classify_dsh_event(event: Any, *, worktree: Path | str | None = None,
 
 def _alert_body(worker: str, category: str, ts: str) -> str:
     return (f"[Worker boundary] {worker} 触到平台边界（类别 {category}：{CATEGORY_LABELS[category]}，"
-            f"时间 {ts[:19]}Z）。平台数据请走 parhelion_report 的 board/history/per_case/env 视图；"
+            f"时间 {ts[:19]}Z）。平台数据请走 report 的 board/history/per_case/env 视图；"
             f"是否停止该 worker 由管理员决定，平台不自动停止。")
 
 
@@ -287,7 +290,7 @@ def report(store: Any, workspace: Path | str, agent_id: str, categories: Any, *,
                 row = Ledger(workspace, title, agent_id).append(
                     "constraint", {"claim": f"worker boundary: {category}",
                                    "text": f"{agent_id} reached the {CATEGORY_LABELS[category]} at {stamp[:19]}Z; "
-                                           "platform data goes through parhelion_report (board/history/per_case/env)",
+                                           "platform data goes through report (board/history/per_case/env)",
                                    "rule_source": "4.2 K worker boundary (P15)"},
                     source="platform", ekey=f"boundary:{category}")
                 if not row.get("duplicate"):

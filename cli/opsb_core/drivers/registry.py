@@ -41,6 +41,7 @@ VALID_DRIVERS: tuple[str, ...] = tuple(DRIVER_CLASSES.keys())
 DEFAULT_ACTIVE_DRIVER = "antigravity"
 WORKER_MODELS = {"deepseek": "DeepSeek V4.1 Flash", "codex": "gpt-6.2-astra", "antigravity": "gemini-4-neon-high"}
 ROLE_MODEL_ALIASES: dict[str, str] = {
+    "bench-reviewer": "bench_reviewer",
     "bench-author": "bench_calibrator",
     "bench_author": "bench_calibrator",
     "calibration": "bench_calibrator",

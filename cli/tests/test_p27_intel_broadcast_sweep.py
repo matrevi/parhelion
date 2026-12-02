@@ -4,11 +4,11 @@ Covered here in the plan's order:
 
 1. the intel block: leader and weighted space, the last three shots, the stop condition, the rule
    line, its byte budget, and the pack/MCP-meter wiring;
-2. ``parhelion_squad(to="all")``: every running seat except the sender, the worker rate limit, the
+2. ``squad(to="all")``: every running seat except the sender, the worker rate limit, the
    orchestrator exemption, and the recipient ledger row;
 3. evidence classes: the required ``{class, ref}``, the ``待验证`` mark, the bus row's class, and an
    old envelope without evidence reading as ``local``;
-4. ``parhelion_report(view=sweep)``: fields per metric, the orchestrator-only rule and the 4KB cap;
+4. ``report(view=sweep)``: fields per metric, the orchestrator-only rule and the 4KB cap;
 5. the two sprint metrics over mesh logs.
 """
 from __future__ import annotations
@@ -165,7 +165,7 @@ def test_intel_without_data_degrades_and_never_raises(home, monkeypatch):
 def test_intel_is_a_bounded_section_of_the_startup_pack(home, monkeypatch):
     ws = home
     _intel_workspace(ws)
-    contract = "# Op · worker\nGoal: raise the score.\n" + "\n".join(["Loop: parhelion_test ..."] * 20)
+    contract = "# Op · worker\nGoal: raise the score.\n" + "\n".join(["Loop: test ..."] * 20)
     pack = sp.build(ws, "Op", contract=contract, worktree=ws / "Op", branch="sprint-solo", driver="deepseek")
     ledger_part = pack["sections"]["Problem ledger"]["text"]
     assert "INTEL Op (weight x3)" in ledger_part
@@ -335,8 +335,8 @@ def test_an_old_envelope_without_evidence_reads_as_local(mesh):
 def test_the_squad_schema_carries_the_evidence_object_and_both_roles():
     orchestrator = {tool["name"]: tool for tool in list_tool_schemas("orchestrator")}
     worker = {tool["name"]: tool for tool in list_tool_schemas("worker")}
-    assert "parhelion_squad" in orchestrator and "parhelion_squad" in worker
-    schema = orchestrator["parhelion_squad"]["inputSchema"]
+    assert "squad" in orchestrator and "squad" in worker
+    schema = orchestrator["squad"]["inputSchema"]
     evidence_schema = schema["properties"]["evidence"]
     assert evidence_schema["type"] == "object"
     assert evidence_schema["required"] == ["class", "ref"]
@@ -353,7 +353,7 @@ def test_the_mcp_handler_and_route_sign_the_orchestrator(monkeypatch, mesh):
 
     monkeypatch.setattr(handlers_agents, "_ACTIVE_DAEMON_MANAGER", mgr)
     mate = _spawn(mgr, ws, axis="dataflow")
-    out = call_tool("parhelion_squad", {"to": "all", "claim": "from the orchestrator",
+    out = call_tool("squad", {"to": "all", "claim": "from the orchestrator",
                                         "evidence": {"class": "paired", "ref": "pair-1"}},
                     ws, role="orchestrator")
     assert out["ok"] is True and out["recipients"] == [mate]
@@ -407,7 +407,7 @@ def _sweep_workspace(ws: Path, *, count: int = 2) -> None:
 def test_sweep_rows_carry_board_sha_run_sha_metric_and_public_times(home):
     ws = home
     _sweep_workspace(ws)
-    size = call_tool("parhelion_report", {"view": "sweep", "metric": "size"}, ws, role="orchestrator")
+    size = call_tool("report", {"view": "sweep", "metric": "size"}, ws, role="orchestrator")
     assert size["view"] == "sweep" and size["metric"] == "size"
     assert size["columns"] == ["title", "board_sha", "board_score", "run_sha", "basis", "size_bytes",
                                "public_us"]
@@ -419,7 +419,7 @@ def test_sweep_rows_carry_board_sha_run_sha_metric_and_public_times(home):
     assert row["public_us"] == [1.5, 2.5, 3.5]
     assert "no device run" in size["source"]
 
-    compile_ = call_tool("parhelion_report", {"view": "sweep", "metric": "compile"}, ws, role="orchestrator")
+    compile_ = call_tool("report", {"view": "sweep", "metric": "compile"}, ws, role="orchestrator")
     assert compile_["columns"][5] == "compile_sec"
     assert dict(zip(compile_["columns"], compile_["problems"][0]))["compile_sec"] == 12.5
 
@@ -437,9 +437,9 @@ def test_sweep_extracts_cold_and_pmu_from_the_card(home, monkeypatch):
                 "dominant_bottleneck": "mte2-bound"}
 
     monkeypatch.setattr(pmu_torch_card, "build_pmu_torch_card", fake_card)
-    cold = call_tool("parhelion_report", {"view": "sweep", "metric": "cold"}, ws, role="orchestrator")
+    cold = call_tool("report", {"view": "sweep", "metric": "cold"}, ws, role="orchestrator")
     assert dict(zip(cold["columns"], cold["problems"][0]))["cold_tax_us"] == 0.42
-    pmu = call_tool("parhelion_report", {"view": "sweep", "metric": "pmu"}, ws, role="orchestrator")
+    pmu = call_tool("report", {"view": "sweep", "metric": "pmu"}, ws, role="orchestrator")
     assert dict(zip(pmu["columns"], pmu["problems"][0]))["pmu"] == "mte2-bound 87.0%"
 
 
@@ -451,19 +451,19 @@ def test_sweep_is_orchestrator_only(home):
     with pytest.raises(PermissionError, match="orchestrator only"):
         _sweep(ws, {"metric": "size"}, "worker")
     with pytest.raises(PermissionError):
-        call_tool("parhelion_report", {"view": "sweep"}, ws, role="worker", agent_id="dee-x")
+        call_tool("report", {"view": "sweep"}, ws, role="worker", agent_id="dee-x")
     with pytest.raises(ValueError, match="metric must be one of"):
-        call_tool("parhelion_report", {"view": "sweep", "metric": "fps"}, ws, role="orchestrator")
+        call_tool("report", {"view": "sweep", "metric": "fps"}, ws, role="orchestrator")
     # every documented view name is still discoverable from the tool description
     orchestrator = {tool["name"]: tool for tool in list_tool_schemas("orchestrator")}
     for view in handlers_report.VIEWS:
-        assert view in orchestrator["parhelion_report"]["description"]
+        assert view in orchestrator["report"]["description"]
 
 
 def test_sweep_reply_stays_inside_four_kilobytes(home):
     ws = home
     _sweep_workspace(ws, count=120)
-    out = call_tool("parhelion_report", {"view": "sweep", "metric": "size"}, ws, role="orchestrator")
+    out = call_tool("report", {"view": "sweep", "metric": "size"}, ws, role="orchestrator")
     assert len(_text(out).encode("utf-8")) <= SWEEP_BYTES
     assert out.get("truncated") is True and len(out["problems"]) < 120
 
@@ -480,10 +480,10 @@ def test_comms_metrics_count_broadcasts_and_evidence_classes(tmp_path):
 
     turn = Turn(index=0, seq=1, ts="2026-11-26T00:00:00Z", session_id="s", prompt="p", kind="brief")
     turn.tools = [
-        call("parhelion_squad", {"to": "all", "evidence": {"class": "local", "ref": "run-1"}}),
-        call("parhelion_squad", {"recipient": "dee-2", "evidence": {"class": "online_receipt", "ref": "sub-1"}}),
-        call("parhelion_squad", {"to": "all", "evidence": "legacy/path#a"}),  # a pre-P27 envelope
-        call("parhelion_squad", {}),  # a listing call, not a message
+        call("squad", {"to": "all", "evidence": {"class": "local", "ref": "run-1"}}),
+        call("squad", {"recipient": "dee-2", "evidence": {"class": "online_receipt", "ref": "sub-1"}}),
+        call("squad", {"to": "all", "evidence": "legacy/path#a"}),  # a pre-P27 envelope
+        call("squad", {}),  # a listing call, not a message
     ]
     log = AgentLog(agent_id="dee-1", path="", turns=[turn], usage=[], sessions=[], cuts=[])
     out = sprint_metrics.comms_metrics([log], 2.0)

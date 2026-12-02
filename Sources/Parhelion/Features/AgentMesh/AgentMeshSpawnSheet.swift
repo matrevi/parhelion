@@ -112,7 +112,8 @@ struct SpawnExternalWorkerSheet: View {
                 }
                 .buttonStyle(.borderedProminent)
                 .disabled(driver.isEmpty || (squad ? !problems.contains(problem)
-                                             : taskPrompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty))
+                                             : taskPrompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                                               || (roleLabel == "bench_reviewer" && !problems.contains(problem))))
             }
         }
         .padding(16)
@@ -156,21 +157,28 @@ struct SpawnExternalWorkerSheet: View {
 
         HStack(spacing: 6) {
             Text(lang.tr("快捷角色", "Role Presets")).font(.system(size: 10.5, weight: .semibold)).foregroundStyle(.secondary)
-            ForEach(["impl", "architect", "recon", "knowledge", "integrator", "bench_calibrator"], id: \.self) { preset in
-                let active = roleLabel.lowercased() == preset
-                let chipColor: Color = preset == "architect" ? Color(red: 0.62, green: 0.34, blue: 0.94) : .accentColor
-                Button(preset) {
-                    roleLabel = preset
-                    if preset == "architect" { collabMode = "explore" }
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 6) {
+                    ForEach(["impl", "architect", "recon", "knowledge", "integrator", "bench_reviewer", "bench_calibrator"],
+                            id: \.self) { preset in
+                        let active = roleLabel.lowercased() == preset
+                        let chipColor: Color = preset == "architect" ? .purple
+                            : (preset.hasPrefix("bench_") ? .teal : .accentColor)
+                        Button(preset) {
+                            roleLabel = preset
+                            if preset == "architect" { collabMode = "explore" }
+                            worktreeMode = preset.hasPrefix("bench_") || preset == "recon" || preset == "knowledge"
+                                ? "readonly" : "isolated"
+                        }
+                        .buttonStyle(.plain)
+                        .font(.system(size: 10, weight: active ? .bold : .medium, design: .monospaced))
+                        .foregroundStyle(active ? .white : chipColor)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 2)
+                        .background(Capsule().fill(active ? chipColor : chipColor.opacity(0.12)))
+                    }
                 }
-                .buttonStyle(.plain)
-                .font(.system(size: 10, weight: active ? .bold : .medium, design: .monospaced))
-                .foregroundStyle(active ? .white : chipColor)
-                .padding(.horizontal, 7)
-                .padding(.vertical, 2)
-                .background(Capsule().fill(active ? chipColor : chipColor.opacity(0.12)))
             }
-            Spacer()
         }
 
         HStack(spacing: 10) {
@@ -181,6 +189,7 @@ struct SpawnExternalWorkerSheet: View {
             }
             .pickerStyle(.segmented)
             .frame(width: 160)
+            .disabled(roleLabel == "bench_reviewer")
             Spacer()
         }
 

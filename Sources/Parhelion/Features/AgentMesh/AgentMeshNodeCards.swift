@@ -160,7 +160,10 @@ struct AgentExternalWorkerCard: View {
             || worker.axis.lowercased().hasPrefix("architect")
             || worker.collabMode.lowercased() == "explore"
         let archColor = Color(red: 0.62, green: 0.34, blue: 0.94)
-        let badgeAccent = isArchitect ? archColor : style.accent
+        let isReviewer = ["bench_reviewer", "bench-reviewer", "bench_calibrator", "bench-author",
+                          "bench_author", "harness", "calibration"].contains(worker.roleLabel.lowercased())
+        let reviewerColor = Color(red: 0.06, green: 0.62, blue: 0.52)
+        let badgeAccent = isReviewer ? reviewerColor : (isArchitect ? archColor : style.accent)
         let stateColor: Color = {
             switch worker.status {
             case "working", "spawning": return badgeAccent
@@ -183,7 +186,16 @@ struct AgentExternalWorkerCard: View {
                     Text(showProblemTitle ? worker.problem : worker.roleLabel)
                         .font(.system(size: 11.5, weight: .semibold))
                         .lineLimit(1)
-                    if isArchitect {
+                    if isReviewer {
+                        Label("REVIEWER", systemImage: "shield.lefthalf.filled")
+                            .font(.system(size: 8.5, weight: .heavy, design: .monospaced))
+                            .foregroundStyle(reviewerColor)
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 2)
+                            .background(reviewerColor.opacity(0.14), in: Capsule())
+                            .fixedSize()
+                            .help(lang.tr("赛题评审与套件校准", "Problem review and suite calibration"))
+                    } else if isArchitect {
                         Text("ARCH")
                             .font(.system(size: 8.5, weight: .heavy, design: .monospaced))
                             .foregroundStyle(.white)
@@ -287,7 +299,7 @@ struct AgentExternalWorkerCard: View {
 
     private func cleanToolLabel(_ raw: String) -> String {
         raw.replacingOccurrences(
-            of: #"^(?:Run\s+)?mcp_+([A-Za-z0-9-]+)_+(?=\1_)"#,
+            of: #"^(?:(?:Run\s+)?(?:mcp__parhelion__|mcp_parhelion_|parhelion__)(?:parhelion_)?|parhelion_|(?:Run\s+)?mcp_+([A-Za-z0-9-]+)_+(?=\1_))"#,
             with: "",
             options: [.regularExpression, .caseInsensitive]
         )

@@ -80,12 +80,12 @@ def worker(ws: Path, problem: str, rows: list[dict[str, Any]], receipts: list[di
 def session_counts(doc: dict[str, Any], path: Path, step: float) -> None:
     """Aggregate tool-call counts of one worker's mesh log inside its stuck episodes (no content kept).
 
-    Per episode: calls, ``parhelion_kb_query`` calls, ``parhelion_test_wait`` calls, and the minutes from the
+    Per episode: calls, ``kb_query`` calls, ``test_wait`` calls, and the minutes from the
     episode start to the first ``test_wait`` (when a card riding on that reply would have arrived).
     """
     from .loader import load_agent
     try:
-        calls = [(stuck.parse_ts(c.ts), c.name) for c in load_agent(path).tool_calls()]
+        calls = [(stuck.parse_ts(c.ts), c.short_name) for c in load_agent(path).tool_calls()]
     except Exception:
         return
     calls = [(ts, name) for ts, name in calls if ts]
@@ -93,8 +93,8 @@ def session_counts(doc: dict[str, Any], path: Path, step: float) -> None:
         lo = stuck.parse_ts(ep["from"])
         hi = stuck.parse_ts(ep["until"]) + datetime.timedelta(minutes=step)
         inside = [(ts, name) for ts, name in calls if lo <= ts <= hi]
-        waits = [ts for ts, name in inside if name.endswith("test_wait")]
-        ep["calls"] = {"total": len(inside), "kb_query": sum(1 for _, n in inside if n.endswith("kb_query")),
+        waits = [ts for ts, name in inside if name == "test_wait"]
+        ep["calls"] = {"total": len(inside), "kb_query": sum(1 for _, n in inside if n == "kb_query"),
                        "test_wait": len(waits),
                        "first_test_wait_min": round((waits[0] - lo).total_seconds() / 60.0, 1) if waits else None}
 

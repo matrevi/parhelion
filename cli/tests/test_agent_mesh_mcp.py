@@ -53,7 +53,7 @@ class _FakeAdapter(BaseWorkerAdapter):
 class AgentMeshAndMcpTests(unittest.TestCase):
     def test_restart_and_stop_close_worker_pipes(self):
         with tempfile.TemporaryDirectory() as tmp, mock.patch(
-            "opsb_core.agents.adapters.prepare_worker_command", side_effect=lambda cmd, *_: cmd
+            "opsb_core.agents.adapters.prepare_worker_command", side_effect=lambda cmd, *args, **kwargs: cmd
         ):
             ws = Path(tmp)
             adapter = BaseWorkerAdapter(ws, ws, "deepseek", "test-restart", ws / "log")
@@ -80,7 +80,7 @@ class AgentMeshAndMcpTests(unittest.TestCase):
                 raise RuntimeError("provider balance exhausted")
         with tempfile.TemporaryDirectory() as tmp, mock.patch(
             "opsb_core.agents.bus_store.agent_bus_db_path", return_value=Path(tmp) / "test.db"
-        ), mock.patch("opsb_core.agents.adapters.prepare_worker_command", side_effect=lambda cmd, *_: cmd):
+        ), mock.patch("opsb_core.agents.adapters.prepare_worker_command", side_effect=lambda cmd, *args, **kwargs: cmd):
             ws = Path(tmp)
             aid = "test-seat-" + str(os.getpid())
             store = AgentBusStore(ws)
@@ -118,10 +118,10 @@ class AgentMeshAndMcpTests(unittest.TestCase):
             parsed = tomllib.loads(render_codex_config_toml(root, role="worker", host_config=config))
             self.assertEqual(parsed["model_providers"][parsed["model_provider"]]["base_url"], "http://localhost:1234/v1")
             self.assertEqual(set(parsed["mcp_servers"]), {"parhelion"})
-            self.assertIn("parhelion_agent_report", parsed["mcp_servers"]["parhelion"]["tools"])
+            self.assertIn("agent_report", parsed["mcp_servers"]["parhelion"]["tools"])
             worker_tools = parsed["mcp_servers"]["parhelion"]["tools"]
-            self.assertEqual(worker_tools["parhelion_submit_gate"]["approval_mode"], "approve")
-            self.assertNotIn("parhelion_agent_spawn", worker_tools)
+            self.assertEqual(worker_tools["submit_gate"]["approval_mode"], "approve")
+            self.assertNotIn("agent_spawn", worker_tools)
 
     def test_compaction_completed_before_ack(self):
         events = [
@@ -218,26 +218,26 @@ class AgentMeshAndMcpTests(unittest.TestCase):
         orch_tools = {t["name"]: t for t in list_tool_schemas(role="orchestrator")}
         worker_tools = {t["name"] for t in list_tool_schemas(role="worker")}
 
-        self.assertIn("parhelion_agent_spawn", orch_tools)
-        self.assertIn("parhelion_agent_wait", orch_tools)
-        self.assertIn("parhelion_submit_gate", orch_tools)
-        self.assertNotIn("parhelion_agent_report", orch_tools)
-        self.assertTrue(orch_tools["parhelion_harness_pool"]["annotations"]["readOnlyHint"])
-        self.assertFalse(orch_tools["parhelion_sprint_start"].get("annotations", {}).get("readOnlyHint"))
+        self.assertIn("agent_spawn", orch_tools)
+        self.assertIn("agent_wait", orch_tools)
+        self.assertIn("submit_gate", orch_tools)
+        self.assertNotIn("agent_report", orch_tools)
+        self.assertTrue(orch_tools["harness_pool"]["annotations"]["readOnlyHint"])
+        self.assertFalse(orch_tools["sprint_start"].get("annotations", {}).get("readOnlyHint"))
 
-        self.assertIn("parhelion_agent_report", worker_tools)
-        self.assertIn("parhelion_agent_inbox", worker_tools)
-        self.assertIn("parhelion_kb_query", worker_tools)
-        self.assertIn("parhelion_submit_gate", worker_tools)
-        self.assertNotIn("parhelion_agent_spawn", worker_tools)
-        self.assertNotIn("parhelion_agent_stop", worker_tools)
+        self.assertIn("agent_report", worker_tools)
+        self.assertIn("agent_inbox", worker_tools)
+        self.assertIn("kb_query", worker_tools)
+        self.assertIn("submit_gate", worker_tools)
+        self.assertNotIn("agent_spawn", worker_tools)
+        self.assertNotIn("agent_stop", worker_tools)
 
         with tempfile.TemporaryDirectory() as td:
             ws = Path(td)
             code, resp = handle_mcp_http_request(
                 json.dumps({
                     "jsonrpc": "2.0", "id": 1, "method": "tools/call",
-                    "params": {"name": "parhelion_agent_spawn", "arguments": {"driver": "claude", "task": "hi"}},
+                    "params": {"name": "agent_spawn", "arguments": {"driver": "claude", "task": "hi"}},
                 }).encode("utf-8"),
                 workspace=ws,
                 role="worker",
@@ -328,12 +328,12 @@ class AgentMeshAndMcpTests(unittest.TestCase):
                 try:
                     # 1. Self-dispatch of active orchestrator ('codex') MUST be blocked
                     with self.assertRaises(ValueError) as ctx:
-                        call_tool("parhelion_agent_spawn", {"driver": "codex", "task": "recurse"}, ws, role="orchestrator")
+                        call_tool("agent_spawn", {"driver": "codex", "task": "recurse"}, ws, role="orchestrator")
                     self.assertIn("Self-dispatch blocked", str(ctx.exception))
 
                     # 2. Spawn external 'deepseek' worker in orthogonal squad -> returns immediately & finishes turn
                     spawned = call_tool(
-                        "parhelion_agent_spawn",
+                        "agent_spawn",
                         {
                             "driver": "deepseek", "role_label": "audit", "problem": "PadV3Grad",
                             "collab_mode": "orthogonal", "axis": "L1I-pack",
@@ -346,7 +346,7 @@ class AgentMeshAndMcpTests(unittest.TestCase):
                     aid = spawned["agent"]["agent_id"]
 
                     # 3. Wait wakes immediately when worker turn posts result
-                    waited = call_tool("parhelion_agent_wait", {"since_seq": 0, "agent_ids": [aid], "strategic_only": False, "timeout_sec": 3.0}, ws, role="orchestrator")
+                    waited = call_tool("agent_wait", {"since_seq": 0, "agent_ids": [aid], "strategic_only": False, "timeout_sec": 3.0}, ws, role="orchestrator")
                     self.assertFalse(waited["timed_out"])
                     self.assertGreaterEqual(len(waited["messages"]), 1)
                     self.assertIn("completed turn #1", waited["messages"][-1]["body"])
@@ -354,7 +354,7 @@ class AgentMeshAndMcpTests(unittest.TestCase):
 
                     # Local iterations do not count as paid judge receipts.
                     rep = call_tool(
-                        "parhelion_agent_report",
+                        "agent_report",
                         {"kind": "progress", "no_gain_streak": 6, "summary": "6 tries stuck at +0.1"},
                         ws,
                         role="worker",
@@ -371,13 +371,13 @@ class AgentMeshAndMcpTests(unittest.TestCase):
 
                     # 5. Orchestrator sends follow-up with interrupt, then reads & acks messages
                     sent = call_tool(
-                        "parhelion_agent_send",
+                        "agent_send",
                         {"agent_id": aid, "message": "Switch to Arena axis", "delivery": "interrupt"},
                         ws,
                         role="orchestrator",
                     )
                     self.assertTrue(sent["ok"])
-                    w2 = call_tool("parhelion_agent_wait", {"since_seq": adm["message"]["seq"], "agent_ids": [aid], "strategic_only": False, "timeout_sec": 3.0}, ws, role="orchestrator")
+                    w2 = call_tool("agent_wait", {"since_seq": adm["message"]["seq"], "agent_ids": [aid], "strategic_only": False, "timeout_sec": 3.0}, ws, role="orchestrator")
                     self.assertFalse(w2["timed_out"])
                     self.assertIn("completed turn #2", w2["messages"][-1]["body"])
 
@@ -391,7 +391,7 @@ class AgentMeshAndMcpTests(unittest.TestCase):
                     self.assertTrue(any(a["kind"] == "directive" for a in hot["strategic_alerts"]))
 
                     # 7. Stop worker cleanly
-                    stopped = call_tool("parhelion_agent_stop", {"agent_id": aid}, ws, role="orchestrator")
+                    stopped = call_tool("agent_stop", {"agent_id": aid}, ws, role="orchestrator")
                     self.assertEqual(stopped["agent"]["status"], "stopped")
                 finally:
                     mgr.stop_all()

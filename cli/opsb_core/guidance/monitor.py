@@ -586,7 +586,7 @@ def _agent_context_for_whisper(ws: Path | str, agent_id: str, reply: dict[str, A
 
 
 def attach(reply: Any, ws: Path | str, agent_id: str | None) -> Any:
-    """Add the worker's undelivered guide card and/or CTMM WhisperCard to a ``parhelion_test_wait`` reply."""
+    """Add the worker's undelivered guide card and/or CTMM WhisperCard to a ``test_wait`` reply."""
     if not agent_id or not isinstance(reply, dict):
         return reply
     out = reply

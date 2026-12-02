@@ -14,8 +14,9 @@ from typing import Any
 
 from ..drivers.base import resolve_workspace_state_dir
 from ..metrics import usage
+from .loader import PLATFORM_TOOL_PREFIX, normalize_tool
 
-#: Orchestrator polling as counted in the 4.2 baseline; ``wait`` (``parhelion_wait``, 4.2 B) replaces it.
+#: Orchestrator polling as counted in the 4.2 baseline, plus its successor ``wait``.
 POLL_TOOLS = ("agent_wait", "test_wait", "agent_send", "status", "wait")
 #: Worker-side waiting calls (workers never call agent_wait or agent_send).
 WORKER_POLL_TOOLS = ("test_wait", "status", "agent_inbox", "wait")
@@ -49,8 +50,8 @@ def orchestrator_sessions(workspace: Path, since: str | None, until: str | None,
         for ev in events:
             if ev.get("type") != "tool/call" or not _in(usage.iso_from_ms(ev.get("time")), since, until):
                 continue
-            name = str((ev.get("data") or {}).get("name") or "")
-            counts[name.split("__")[-1].removeprefix("parhelion_") if "parhelion_" in name else name] += 1
+            name = normalize_tool((ev.get("data") or {}).get("name"))
+            counts[name.removeprefix(PLATFORM_TOOL_PREFIX)] += 1
         if not any(k in counts for k in POLL_TOOLS):
             continue
         sid = Path(p).parent.name

@@ -1,4 +1,4 @@
-"""Dossier collective.md projection, Startup Pack Collective Seeds, and parhelion_recall(scope='collective')."""
+"""Dossier collective.md projection, Startup Pack Collective Seeds, and recall(scope='collective')."""
 from __future__ import annotations
 
 import datetime
@@ -41,7 +41,7 @@ def render_collective_md(
     header = [
         f"# Collective Thought Mesh · {problem}",
         f"sig: `{sig.compact_label()}` · active crystals: {len(crystals)} · drill-down: "
-        '`parhelion_recall(scope="collective", ids=["TC-..."])`',
+        '`recall(scope="collective", ids=["TC-..."])`',
         "",
     ]
     if not crystals:
@@ -133,7 +133,7 @@ def recall_collective(
     limit: int = 12,
     now: datetime.datetime | None = None,
 ) -> dict[str, Any]:
-    """Full crystal drill-down for ``parhelion_recall(scope="collective")``."""
+    """Full crystal drill-down for ``recall(scope="collective")``."""
     all_crystals = load_crystals(ws, include_cold=True)
     by_id = {c.crystal_id.lower(): c for c in all_crystals}
     cap = max(1, min(40, int(limit or 12)))

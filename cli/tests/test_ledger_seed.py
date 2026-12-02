@@ -74,7 +74,7 @@ def test_seed_sections_come_in_order_and_end_with_the_action(contest):
     assert "Never ssh to the device host." in text  # the contest rules section verbatim
     assert state_card.RULES_LINE in text  # the platform rules line
     assert "L-0001 [open p1]" in text and "L-0004 cases 01" in text
-    assert "Recent dead ends" in text and "parhelion_ledger(view=failures)" not in text.split("Recent dead ends")[0]
+    assert "Recent dead ends" in text and "ledger(view=failures)" not in text.split("Recent dead ends")[0]
     assert "double-buffer 2" in text  # newest dead end first
     assert "Latest test" in text and "noise" in text
     assert "git status" not in text  # a clean worktree prints nothing
@@ -365,8 +365,8 @@ def test_status_detail_adds_the_per_case_table(contest):
             "submission_queue": []}
     with mock.patch.object(handlers_bench, "compute_workspace_snapshot", return_value=snap), \
          mock.patch.object(handlers_bench, "invoke_bridge", return_value={}):
-        plain = handlers_bench.tool_parhelion_status({"problem": "Op00"}, ws)
-        detail = handlers_bench.tool_parhelion_status({"problem": "Op00", "detail": True}, ws)
+        plain = handlers_bench.tool_status({"problem": "Op00"}, ws)
+        detail = handlers_bench.tool_status({"problem": "Op00", "detail": True}, ws)
     assert "case_detail" not in plain and plain["rev"]
     (item,) = detail["case_detail"]
     assert item["title"] == "Op00" and item["card"].startswith("EXT Op00")

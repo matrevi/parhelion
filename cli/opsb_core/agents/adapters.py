@@ -14,7 +14,7 @@ from typing import IO, Any, Callable
 
 from .. import config as _cfg
 from .. import worker_boundary, worker_sandbox
-from ..worker_access import prepare_worker_command
+from ..worker_access import READONLY_ROLES, prepare_worker_command
 from ..drivers.antigravity_acp import AcpSessionClient, build_acp_mcp_servers
 from ..drivers.base import resolve_parhelion_home, resolve_workspace_state_dir
 from ..drivers.brief import _local_commit_sha, resolve_board_champion_sha
@@ -25,6 +25,7 @@ from ..drivers.registry import get_driver, worker_model
 from ..ledger import checkpoint as ledger_checkpoint, seed as ledger_seed, seed_min
 from ..ledger.handoff import HANDOFF_PROMPT
 from ..process_io import close_process_pipes, close_stream
+from ..tool_names import unwrap_parhelion_tool
 from .ownership import owned_groups, reap_groups
 from .seat_environment import SeatEnvironment, mapped_worktree
 
@@ -41,11 +42,10 @@ _ACP_SESSION_NOT_FOUND = re.compile(r"not_found \(code 404\)|requested entity wa
 
 
 def _clean_tool_label(raw: Any) -> str:
-    """Strip redundant ACP/MCP wrapper prefixes like `Run mcp_parhelion_parhelion_report` -> `parhelion_report`."""
+    """Display concise Parhelion names and remove repeated MCP server wrappers."""
     text = str(raw or "").strip()
-    if not text:
-        return ""
-    return _MCP_DUP_PREFIX_RE.sub("", text)
+    label = unwrap_parhelion_tool(text)
+    return _MCP_DUP_PREFIX_RE.sub("", label).removeprefix("parhelion_")
 
 
 def emit_context(used: Any, size: Any, callback: EventCallback) -> None:
@@ -105,9 +105,6 @@ def worker_runtime_dir(workspace: Path, agent_id: str) -> Path:
 def _daemon_worker_mcp_url(agent_id: str) -> str | None:
     # Prefer stdio `opsb mcp serve --role worker --agent-id <id>` (proxying to daemon) for universal compatibility
     return None
-
-
-READONLY_ROLES = frozenset({"scout", "bench_calibrator", "bench-author", "knowledge"})
 
 
 class BaseWorkerAdapter:
@@ -183,6 +180,10 @@ class BaseWorkerAdapter:
     def is_readonly(self) -> bool:
         return self.worktree_mode == "readonly" or self.role_label in READONLY_ROLES
 
+    @property
+    def problem_repo(self) -> Path:
+        return self.worktree.parent.parent if self.worktree.parent.name == ".worktrees" else self.worktree
+
     def _launch(self, cmd: list[str], env: dict[str, str]) -> subprocess.Popen[str]:
         self.log_path.parent.mkdir(parents=True, exist_ok=True)
         child_env = worker_sandbox.worker_env(os.environ, {**env, "PARHELION_AGENT_ID": self.agent_id})
@@ -191,15 +192,13 @@ class BaseWorkerAdapter:
             # Use the worker account's normal Git configuration and credential store.
             child_env = {k: v for k, v in child_env.items() if k != "GIT_CONFIG_COUNT"
                          and not k.startswith(("GIT_CONFIG_KEY_", "GIT_CONFIG_VALUE_"))}
-        try:
-            wrapped_cmd = prepare_worker_command(
-                cmd, child_env, self.workspace, self.agent_id,
-                worktree_mode=self.worktree_mode,
-                role_label=self.role_label,
-                repo_dir=self.worktree,
-            )
-        except TypeError:
-            wrapped_cmd = prepare_worker_command(cmd, child_env, self.workspace, self.agent_id)
+        wrapped_cmd = prepare_worker_command(
+            cmd, child_env, self.workspace, self.agent_id,
+            worktree_mode=self.worktree_mode,
+            role_label=self.role_label,
+            repo_dir=self.problem_repo,
+            runtime_dir=self.runtime_dir,
+        )
         proc = subprocess.Popen(
             wrapped_cmd,
             cwd=str(self.worktree),
@@ -476,9 +475,14 @@ class CodexWorkerAdapter(BaseWorkerAdapter):
         toml_path = c_home / "config.toml"
         toml_path.touch(mode=0o600, exist_ok=True)
         toml_path.chmod(0o600)
+        readable_dirs = None
+        if self.is_readonly:
+            readable_dirs = [self.problem_repo, self.problem_repo / ".worktrees",
+                             _cfg.workspace_data_dir(self.workspace) / "bench-specs"]
         toml_path.write_text(
             render_codex_config_toml(self.workspace, role="worker", agent_id=self.agent_id,
-                                     host_config=host_home / "config.toml", worktree=self.worktree),
+                                     host_config=host_home / "config.toml", worktree=self.worktree,
+                                     readonly=self.is_readonly, readable_dirs=readable_dirs),
             encoding="utf-8",
         )
         host_auth = host_home / "auth.json"
@@ -569,7 +573,7 @@ class CodexWorkerAdapter(BaseWorkerAdapter):
             self.stop()
             raise
         if self._seat:
-            prompt = ("Your private checkout is /workspace. Commit there and call parhelion_test with the full "
+            prompt = ("Your private checkout is /workspace. Commit there and call test with the full "
                       "commit SHA. The platform publishes that SHA to your seat branch before testing it. "
                       "Use worker MCP for evidence, gate previews, queueing and official receipts.\n" + prompt)
         res = client.start_turn(self.native_session_id, prompt, approval_policy="never", sandbox=self._codex_sandbox)

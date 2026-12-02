@@ -72,7 +72,7 @@ struct AgentMeshView: View {
                     onJumpWorker: { jumpToWorker($0) },
                     onSelect: { selection = $0 }
                 )
-                .frame(width: 326)
+                .frame(width: 360)
             }
         }
         .task(id: "\(store.selectedWorkspace)::\(selectionKey)::\(activeMesh.latestSeq)") {
@@ -158,6 +158,14 @@ struct AgentMeshView: View {
                     .font(.system(size: 10, weight: .bold, design: .monospaced))
                     .foregroundStyle(.secondary)
             }
+
+            Label("#\(activeMesh.boardLatestSeq ?? 0)", systemImage: "rectangle.stack")
+                .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                .foregroundStyle(Color.teal)
+                .padding(.horizontal, 7)
+                .padding(.vertical, 4)
+                .background(Color.teal.opacity(0.10), in: Capsule())
+                .help(lang.tr("最新黑板序号", "Latest blackboard sequence"))
 
             Spacer()
 

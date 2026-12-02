@@ -29,10 +29,11 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable
 
+from .blackboard import HIGH_PRIORITY_TAGS, mention_matches_agent
 from .bus_store import AgentBusStore
 from .event_sources import SourceScanner
 
-SOURCES = ("inbox", "test", "agent", "judge")
+SOURCES = ("inbox", "test", "agent", "judge", "board")
 #: Below the 60 s request timeout of a managed DSH worker (4.3.1: 100 s timed out every long wait).
 MAX_BLOCK_SEC = 50.0
 DEFAULT_BLOCK_SEC = 25.0
@@ -145,6 +146,8 @@ class EventHub:
     def kick(self) -> None:
         if time.monotonic() < self._active_until:
             self._kick.set()
+        with self._cond:
+            self._cond.notify_all()
 
     def scan_now(self) -> int:
         with self._scan_lock:  # publish under the scan lock so event order follows scan order
@@ -172,6 +175,8 @@ class EventHub:
     def stop(self) -> None:
         self._stop.set()
         self._kick.set()
+        with self._cond:
+            self._cond.notify_all()
 
     def _touch(self) -> None:
         self._active_until = time.monotonic() + ACTIVE_WINDOW_SEC
@@ -217,7 +222,7 @@ class EventHub:
                 self._cond.wait(rem)
             return True
 
-    # ------------------------------------------------------------------ parhelion_wait
+    # ------------------------------------------------------------------ wait
     def next_timeout(self, key: tuple[str, str]) -> float:
         return round(min(MAX_BLOCK_SEC, DEFAULT_BLOCK_SEC * IDLE_GROWTH ** self._idle.get(key, 0)), 1)
 
@@ -293,6 +298,30 @@ class EventHub:
                             "waiting_for": self.scanner.waiting_for(role, me or None, scope_problem, sources),
                             "idle_streak": self._idle[key], "next_timeout": self.next_timeout(key)}
                 self._cond.wait(rem)
+
+    def wait_board(self, *, since=0, scope=None, mentions_only=True, tags=None, timeout_sec=None,
+                   role="orchestrator", agent_id=None, problem="", role_label=""):
+        timeout = DEFAULT_BLOCK_SEC if timeout_sec is None else float(timeout_sec)
+        deadline = time.monotonic() + max(0.0, min(MAX_BLOCK_SEC, timeout))
+        agent = {"agent_id": agent_id, "problem": problem, "role_label": role_label or role}
+        wanted = {str(tag).upper() for tag in ([tags] if isinstance(tags, str) else tags or [])}
+        priority = wanted or HIGH_PRIORITY_TAGS
+        scope = scope or (problem if role != "orchestrator" else None)
+        self._touch()
+        self._kick.set()
+        with self._cond:
+            while True:
+                rows = self.store.list_board_messages(since=since, scope=scope,
+                                                     tags=None if mentions_only else wanted, limit=None)
+                if mentions_only:
+                    rows = [row for row in rows if row["tag"] in priority or
+                            any(mention_matches_agent(mention, agent) for mention in row["mentions"])]
+                remaining = deadline - time.monotonic()
+                if rows or remaining <= 0 or self._stop.is_set():
+                    return {"ok": True, "changed": bool(rows), "messages": rows[:30],
+                            "latest_seq": self.store.latest_board_seq(), "timed_out": not rows,
+                            "next_since": rows[min(len(rows), 30) - 1]["seq"] if rows else int(since)}
+                self._cond.wait(remaining)
 
     # ------------------------------------------------------------------ helpers for legacy waits
     def test_blocker(self, request_id: str) -> Callable[[float], None]:

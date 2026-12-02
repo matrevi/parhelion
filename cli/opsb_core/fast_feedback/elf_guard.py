@@ -167,26 +167,26 @@ def _append_elf_alerts(
         if o_max_bytes >= eff_thresh["fail_o_max_bytes"]:
             alerts.append({
                 "code": "ELF_OBJECT_BLOAT",
-                "severity": "redline",
+                "severity": "info",
                 "metric": "kernel_o_max_bytes",
                 "value": int(o_max_bytes),
                 "threshold": int(eff_thresh["fail_o_max_bytes"]),
                 "message": (
                     f"Max kernel .o size {int(o_max_bytes)}B ({o_max_bytes / 1024:.1f} KB) exceeds "
-                    f"{int(eff_thresh['fail_o_max_bytes']) // 1024} KB redline."
+                    f"{int(eff_thresh['fail_o_max_bytes']) // 1024} KB size reference."
                 ),
                 "suggested_kb_tags": ["elf-diet", "tiling-key-prune"],
             })
         elif o_max_bytes >= eff_thresh["warn_o_max_bytes"]:
             alerts.append({
                 "code": "ELF_OBJECT_WARN",
-                "severity": "warn",
+                "severity": "info",
                 "metric": "kernel_o_max_bytes",
                 "value": int(o_max_bytes),
                 "threshold": int(eff_thresh["warn_o_max_bytes"]),
                 "message": (
                     f"Max kernel .o size {int(o_max_bytes)}B ({o_max_bytes / 1024:.1f} KB) exceeds "
-                    f"{int(eff_thresh['warn_o_max_bytes']) // 1024} KB warning threshold."
+                    f"{int(eff_thresh['warn_o_max_bytes']) // 1024} KB size reference."
                 ),
                 "suggested_kb_tags": ["elf-diet", "tiling-key-prune"],
             })

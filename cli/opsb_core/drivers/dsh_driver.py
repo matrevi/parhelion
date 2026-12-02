@@ -250,7 +250,7 @@ def ensure_parhelion_mcp_plugin(
     """Install the per-Agent Parhelion MCP mount into a DSH profile.
 
     DSH Desktop conversations only see MCP servers that the profile mounts; registering a
-    contest folder as a DSH workspace does not give its conversations the `parhelion_*`
+    contest folder as a DSH workspace does not give its conversations the Parhelion MCP
     tools. The plugin mounts one server per Agent whose cwd is inside a contest workspace,
     scoped by Agent type (4.1 #15): the contest root is the orchestrator, `.worktrees/*` and
     native subagents are workers, and an unclassified Agent defaults to worker. The block is

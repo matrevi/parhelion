@@ -45,9 +45,10 @@ from ..ledger.handoff import HandoffSession
 from ..metrics.store import UsageMonitor, orchestrator_target, worker_target
 from ..services.git_fast import read_head_fast
 from .adapters import BaseWorkerAdapter, create_worker_adapter, worker_runtime_dir
+from . import blackboard
 from .bus_store import AgentBusStore
 from .event_hub import EventHub, inbox_predicate
-from .judge_feedback import calibration_evidence, epoch_gains, judge_feedback, receipt_stamp
+from .judge_feedback import build_receipt_board_payload, calibration_evidence, epoch_gains, judge_feedback, receipt_stamp
 from .ownership import claim_runner, owned_groups, reap_groups
 from . import peer
 
@@ -56,8 +57,11 @@ MAX_WAIT_SEC = 45.0
 DEFAULT_WAIT_SEC = 25.0
 STAGNATION_STREAK_THRESHOLD = 6
 STRATEGIC_KINDS = frozenset({"breakthrough", "stagnation", "escape_zero", "directive", "question", "error"})
-AUX_ROLES = frozenset({"scout", "bench_calibrator", "bench-author", "knowledge"})
-BENCH_CALIBRATOR_ROLES = frozenset({"bench_calibrator", "bench-author"})
+BENCH_CALIBRATOR_ROLES = blackboard.REVIEWER_ROLES
+AUX_ROLES = BENCH_CALIBRATOR_ROLES | {"scout", "knowledge"}
+REVIEWER_BRIEF = ("Read the problem blackboard for SUBMIT_REQ and RECEIPT cards. Inspect sibling seats and "
+                  "compare the committed SHA's formal test evidence. Use reviewer_gate to approve "
+                  "or request revisions, and suite_update to publish validated suite changes.")
 MAX_BACKFILL_CALIBRATION = 3
 MAX_STOPPED_SEATS_PER_PROBLEM = 2
 AUTH_BILLING_FAULT = re.compile(
@@ -164,6 +168,7 @@ class _WorkerRunner:
         self.adapter = adapter
         self._on_notify = on_notify
         self._queue: queue.Queue[tuple[str, bool] | None] = queue.Queue()
+        self._board_wake_lock = threading.Lock()
         self.squad_turn = False
         self._stop_flag = threading.Event()
         self._context_percent: int | None = None
@@ -314,9 +319,23 @@ class _WorkerRunner:
             finally:
                 self.lease.close()
 
+    def wake_for_board(self) -> bool:
+        with self._board_wake_lock:
+            if self.busy or self._stop_flag.is_set() or not self._queue.empty() or not self.store.get_agent(self.agent_id):
+                return False
+            cursor = self.store.get_board_cursor(self.agent_id)
+            if cursor["pending_wake_seq"] <= cursor["last_read_seq"]:
+                return False
+            self.enqueue(blackboard.BOARD_SYNC_PROMPT)
+            return True
+
     def _run_turns(self) -> None:
         while not self._stop_flag.is_set():
-            item = self._queue.get()
+            try:
+                item = self._queue.get(timeout=1.0)
+            except queue.Empty:
+                self.wake_for_board()
+                continue
             if item is None or self._stop_flag.is_set():
                 break
             prompt, self.squad_turn = item
@@ -328,7 +347,16 @@ class _WorkerRunner:
             self._stage_result = ""
             self._on_notify()
             try:
+                updates, seq = blackboard.build_unread_injection(self.store, self.agent_id, consume=False)
+                if updates:
+                    prompt = f"{updates}\n\n{prompt}"
+                elif prompt == blackboard.BOARD_SYNC_PROMPT:
+                    self.store.mark_board_read(self.agent_id, seq)
+                    self.store.update_agent(self.agent_id, status="idle")
+                    continue
                 reply = self.adapter.send_turn(prompt, on_event=self._on_tool_event)
+                if seq:
+                    self.store.mark_board_read(self.agent_id, seq)
                 self._tools_running = 0  # the turn is over: no tool call is in progress any more
                 branch, sha7 = _git_branch_and_sha(self.adapter.worktree)
                 self.store.update_agent(
@@ -371,6 +399,7 @@ class _WorkerRunner:
             finally:
                 self.busy = False
                 self.squad_turn = False
+                self.wake_for_board()
                 self._on_notify()
 
 
@@ -416,6 +445,23 @@ class AgentMeshManager:
             if hub is None:
                 hub = self._hubs[key] = EventHub(Path(key), store)
             return hub
+
+    def board_post(self, ws: Path, **message) -> dict[str, Any]:
+        def wake(target_ids, row):
+            with self._lock:
+                runners = [self._runners.get(agent_id) for agent_id in target_ids]
+            woken = [runner.agent_id for runner in runners
+                     if runner and runner.store.workspace == ws.resolve() and runner.wake_for_board()]
+            self._notify()
+            return woken
+
+        return blackboard.post_board_message(self._store(ws), wake_callback=wake, **message)
+
+    def board_read(self, ws: Path, **filters) -> dict[str, Any]:
+        return blackboard.read_board_messages(self._store(ws), **filters)
+
+    def board_wait(self, ws: Path, **filters) -> dict[str, Any]:
+        return self.event_hub(ws).wait_board(**filters)
 
     # ---- provider fault circuit breaker -------------------------------------------------
     @staticmethod
@@ -642,7 +688,7 @@ class AgentMeshManager:
         if fresh:
             store.append_message(
                 "platform", "worker_to_orch", "error",
-                f"驱动 {target_label} 因供应商故障暂停：{entry['reason']}。恢复后用 parhelion_sprint_start 或 parhelion_agent_spawn 重新派发。",
+                f"驱动 {target_label} 因供应商故障暂停：{entry['reason']}。恢复后用 sprint_start 或 agent_spawn 重新派发。",
                 priority="strategic", event_key=f"suspend:{key}:{str(entry['since'])[:13]}")
         with self._lock:
             runners = [
@@ -706,7 +752,7 @@ class AgentMeshManager:
                 rec = store.get_agent(agent_id)
                 if rec and rec.get("status") == "idle":
                     try:
-                        self._enqueue_to_worker(ws, rec, f"{line} Full digest: parhelion_test_wait request_id={request_id}")
+                        self._enqueue_to_worker(ws, rec, f"{line} Full digest: test_wait request_id={request_id}")
                     except Exception:
                         pass
             test_runs.mark_delivered(ws, request_id)
@@ -760,6 +806,16 @@ class AgentMeshManager:
                         self._ledger_receipts.add((title, sid))
                 body = f"{title} {sha[:7]} · {row['status']} · score {row.get('score')} · submission {sid}"
                 revision = ":unscored" if row["status"] == "Pass" and row.get("score") is None else ""
+                board_key = f"board:receipt:{sid}{revision}"
+                if not store.has_board_message(board_key):
+                    try:
+                        board_body, meta = build_receipt_board_payload(ws, row)
+                    except (OSError, TypeError, KeyError, ValueError):
+                        board_body, meta = body, {"submission_id": sid, "sha": sha, "status": row["status"],
+                                                  "score": row.get("score"), "per_case": [], "drift_alerts": []}
+                    self.board_post(ws, scope=title, author_id="platform", author_role="platform",
+                                    tag="RECEIPT", body=board_body, meta=meta, event_key=board_key,
+                                    mentions=[f"@{title}:reviewer", f"@{title}:architects", "@orchestrator"])
                 if author and i >= calibration_start:
                     key = f"calibration:{sid}:{sha}:{author}{revision}"
                     if not store.has_message(key):
@@ -796,7 +852,7 @@ class AgentMeshManager:
                         "Use the linked reports to assess coverage, then send actionable findings to your teammates.")
                 author_rec = store.get_agent(author)
                 if author_rec:
-                    self._enqueue_to_worker(ws, author_rec, note, squad=True)
+                    self._enqueue_to_worker(ws, author_rec, note, squad=True, spawn_runner=False)
                 self._notify()
         self._feedback_versions[ws] = version
 
@@ -807,7 +863,7 @@ class AgentMeshManager:
         if norm == "scout":
             section = guidance.get("scout") if isinstance(guidance.get("scout"), dict) else {}
             return float(section.get("idle_ttl_minutes", 20))
-        if norm == "bench_calibrator":
+        if norm in {"bench_calibrator", "bench_reviewer"}:
             section = guidance.get("calibrator") if isinstance(guidance.get("calibrator"), dict) else {}
             return float(section.get("idle_ttl_minutes", 30))
         if norm == "knowledge":
@@ -1126,7 +1182,9 @@ class AgentMeshManager:
         _sprint: bool = False,
     ) -> dict[str, Any]:
         ws = workspace.expanduser().resolve()
-        safe_role = re.sub(r"[^A-Za-z0-9._-]+", "-", (role_label or "worker").strip()).strip("-")[:20] or "worker"
+        safe_role = re.sub(r"[^A-Za-z0-9._-]+", "-", (role_label or "worker").strip().lower()).strip("-")[:20] or "worker"
+        if safe_role == "bench-reviewer":
+            safe_role = "bench_reviewer"
         raw_driver = str(driver or "").strip().lower()
         raw_model = str(model or "").strip()
         if raw_driver and raw_driver not in VALID_DRIVERS:
@@ -1197,11 +1255,17 @@ class AgentMeshManager:
 
         agent_id = f"{drv_kind[:3]}-{uuid.uuid4().hex[:6]}"
         mode = worktree_mode if worktree_mode in ("isolated", "readonly", "shared") else "isolated"
+        if safe_role == "bench_reviewer":
+            mode = "readonly"
         c_mode = collab_mode if collab_mode in ("orthogonal", "pipeline", "solo") else "solo"
         clean_axis = str(axis or "").strip()[:28]
         prob_title = problem.strip()
+        if safe_role == "bench_reviewer" and not prob_title:
+            raise ValueError("bench_reviewer requires an assigned problem")
         if prob_title:
-            resolved_title, repo_dir, _ = resolve_problem_repo(ws, prob_title)
+            resolved_title, repo_dir, known = resolve_problem_repo(ws, prob_title)
+            if safe_role == "bench_reviewer" and not known:
+                raise ValueError(f"Unknown problem: {prob_title}")
             prob_title = resolved_title
             if mode == "isolated":
                 wt = prepare_session_worktree(ws, resolved_title, track_name=track or f"{drv_kind}-{safe_role}-{agent_id[-4:]}",
@@ -1216,7 +1280,7 @@ class AgentMeshManager:
         branch, sha7 = _git_branch_and_sha(wt)
         worker_prompt = (
             f"{prob_title or ws.name} · {safe_role}\n{task.strip()}\n\n"
-            "Use Parhelion for tests and candidate submissions. Use parhelion_squad to share findings with teammates."
+            "Use Parhelion for tests and candidate submissions. Use squad to share findings with teammates."
         )
         if safe_role in SEAT_CONTRACTS and (prob_title or safe_role == "knowledge"):
             # 4.3 P26 item 8: race/recon/integrator/knowledge seats get their own contract under the same
@@ -1225,6 +1289,8 @@ class AgentMeshManager:
                                                   goal=task.strip())
         elif safe_role in BENCH_CALIBRATOR_ROLES and prob_title:
             worker_prompt = compose_bench_author_brief(ws, prob_title) + "\n\n" + task.strip()
+            if safe_role == "bench_reviewer":
+                worker_prompt += "\n\n" + REVIEWER_BRIEF
         elif prob_title:
             try:
                 worker_prompt = compose_session_brief(ws, prob_title, goal=task.strip(), worktree=wt, branch=branch,
@@ -1341,12 +1407,14 @@ class AgentMeshManager:
             brief = compose_seat_contract(ws, role, problem=problem, worktree=wt, branch=branch, goal=task)
         elif role in BENCH_CALIBRATOR_ROLES:
             brief = compose_bench_author_brief(ws, problem) + "\n\n" + task
+            if role == "bench_reviewer":
+                brief += "\n\n" + REVIEWER_BRIEF
         else:
             brief = compose_session_brief(ws, problem, goal=task, worktree=wt, branch=branch, role=role,
                                           agent_id=agent_id, include_startup_pack=True, driver=str(rec.get("driver") or ""))
         return ("Your previous conversation ended (platform restart) and could not be reloaded, so this is "
                 "your seat brief again. Your worktree, branch, ledger and inbox are unchanged: read git log, "
-                "your ledger and parhelion_inbox before you continue.\n\n" + brief)
+                "your ledger and agent_inbox before you continue.\n\n" + brief)
 
     @staticmethod
     def _squad_targets(mates: dict[str, dict[str, Any]], recipient: str) -> list[str]:
@@ -1911,5 +1979,6 @@ class AgentMeshManager:
             "pulses": pulses,
             "suspensions": self.suspension_rows(ws, all_workers),
             "latest_seq": store.latest_seq(),
+            "board_latest_seq": store.latest_board_seq(),
             "ts": now,
         }

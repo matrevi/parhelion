@@ -184,14 +184,14 @@ def test_status_if_rev_answers_not_modified() -> None:
     payload = {"sampled_at": "t1", "contest": {"weighted_score": 1.0},
                "scheduler": {"rate_ready": True, "cooldown_remaining_sec": 30}, "problems": {"rows": []}}
     with mock.patch.object(handlers_bench, "_status_payload", side_effect=lambda a, w: json.loads(json.dumps(payload))):
-        first = handlers_bench.tool_parhelion_status({}, Path("/tmp"))
+        first = handlers_bench.tool_status({}, Path("/tmp"))
         assert first["rev"].startswith("s1:") and first["contest"] == {"weighted_score": 1.0}
         payload.update(sampled_at="t2", scheduler={"rate_ready": True, "cooldown_remaining_sec": 12})
-        assert handlers_bench.tool_parhelion_status({"if_rev": first["rev"]}, Path("/tmp")) == {
+        assert handlers_bench.tool_status({"if_rev": first["rev"]}, Path("/tmp")) == {
             "not_modified": True, "rev": first["rev"]}
-        assert handlers_bench.tool_parhelion_status({"if_rev": first["rev"], "problem": "P1"}, Path("/tmp")).get("rev")
+        assert handlers_bench.tool_status({"if_rev": first["rev"], "problem": "P1"}, Path("/tmp")).get("rev")
         payload["contest"] = {"weighted_score": 2.0}
-        changed = handlers_bench.tool_parhelion_status({"if_rev": first["rev"]}, Path("/tmp"))
+        changed = handlers_bench.tool_status({"if_rev": first["rev"]}, Path("/tmp"))
     assert "not_modified" not in changed and changed["rev"] != first["rev"]
 
 
@@ -200,14 +200,14 @@ AGENT_WAIT_KEYS = {"ok", "timed_out", "next_seq", "strategic_only", "messages", 
 
 def test_agent_wait_shape_is_unchanged_on_the_hub(env) -> None:
     ws, mgr, store = env
-    local = call_tool("parhelion_agent_wait", {"timeout_sec": 0.5}, ws, role="orchestrator")
+    local = call_tool("agent_wait", {"timeout_sec": 0.5}, ws, role="orchestrator")
     bind_daemon_agent_manager(mgr)
     assert mgr.hub_enabled
     timer = threading.Timer(0.3, lambda: (store.append_message("dee-aaaaaa", "worker_to_orch", "question", "need a decision"),
                                           mgr._notify()))
     timer.start()
     t0 = time.monotonic()
-    hubbed = call_tool("parhelion_agent_wait", {"timeout_sec": 10}, ws, role="orchestrator")
+    hubbed = call_tool("agent_wait", {"timeout_sec": 10}, ws, role="orchestrator")
     assert time.monotonic() - t0 < 2.0
     assert set(local) == set(hubbed) == AGENT_WAIT_KEYS
     assert hubbed["timed_out"] is False and hubbed["messages"][0]["body"] == "need a decision"
@@ -221,7 +221,7 @@ def test_test_wait_shape_and_wakeup_on_the_hub(env) -> None:
     hub = mgr.event_hub(ws)
     threading.Timer(0.3, lambda: _record(ws, "finished", request_id=rid)).start()
     t0 = time.monotonic()
-    view = call_tool("parhelion_test_wait", {"request_id": rid, "wait_sec": 20}, ws, role="worker", agent_id="dee-aaaaaa")
+    view = call_tool("test_wait", {"request_id": rid, "wait_sec": 20}, ws, role="worker", agent_id="dee-aaaaaa")
     assert view["status"] == "finished" and time.monotonic() - t0 < 3.0
     assert set(view) == set(test_runs.public_view({}))
     assert test_runs._read(ws, rid)["observed"] is True
@@ -232,16 +232,16 @@ def test_without_daemon_waits_fall_back_locally(env) -> None:
     ws, _, store = env
     rid = _record(ws, "finished")
     with mock.patch.object(test_runs, "wait", wraps=test_runs.wait) as spy:
-        view = call_tool("parhelion_test_wait", {"request_id": rid}, ws, role="orchestrator")
+        view = call_tool("test_wait", {"request_id": rid}, ws, role="orchestrator")
     assert view["status"] == "finished" and spy.call_args.kwargs.get("block") is None
-    res = call_tool("parhelion_wait", {"timeout": 0.2}, ws, role="orchestrator")
+    res = call_tool("wait", {"timeout": 0.2}, ws, role="orchestrator")
     assert res["changed"] is False and res["rev"].endswith(":0")
-    w = call_tool("parhelion_wait", {"timeout": 0.1, "until": ["test"]}, ws, role="worker", agent_id="dee-aaaaaa")
+    w = call_tool("wait", {"timeout": 0.1, "until": ["test"]}, ws, role="worker", agent_id="dee-aaaaaa")
     assert w["changed"] is False and "waiting_for" in w
 
 
 def test_event_to_return_latency(env) -> None:
-    """Event (bus write + manager notify) to parhelion_wait return, with the 250 ms coalescing window."""
+    """Event (bus write + manager notify) to wait return, with the 250 ms coalescing window."""
     ws, mgr, store = env
     hub = mgr.event_hub(ws)
     lat = []
@@ -301,7 +301,7 @@ def test_daemon_http_routes_and_proxy_fallback(env) -> None:
             with mock.patch.dict(os.environ, {"PARHELION_DISABLE_DAEMON_PROXY": "0"}), \
                     mock.patch("opsb_core.daemon.server.read_daemon_state", return_value=state), \
                     mock.patch("opsb_core.daemon.server.probe_daemon_health", return_value={"ok": True}):
-                proxied = call_tool("parhelion_wait", {"timeout": 0.1}, ws, role="orchestrator")
+                proxied = call_tool("wait", {"timeout": 0.1}, ws, role="orchestrator")
                 assert proxied["rev"].split(":")[0] == mgr.event_hub(ws).boot_id
                 assert handlers_agents._proxy_daemon("POST", "/v1/events/absent", ws, {}, missing_ok=True) is None
         finally:

@@ -15,7 +15,7 @@ from opsb_core.mcp import handlers_bench  # noqa: E402
 
 def test_submit_gate_schema_carries_the_intent_enum() -> None:
     schemas = {t["name"]: t for t in list_tool_schemas(role="worker")}
-    gate = schemas["parhelion_submit_gate"]
+    gate = schemas["submit_gate"]
     intent = gate["inputSchema"]["properties"]["intent"]
     assert intent == {"type": "string", "enum": ["exploit", "probe", "restore"]}
     assert "force" in gate["inputSchema"]["properties"]  # the 4.2.1 bypass stays declared
@@ -42,7 +42,7 @@ def test_submit_gate_passes_the_intent_to_the_bridge(tmp_path: Path, monkeypatch
 
     monkeypatch.setattr(handlers_bench, "invoke_bridge", fake_bridge)
     monkeypatch.setattr(handlers_bench, "_problem_commit", lambda ws, problem, sha: ("Op", "a" * 40))
-    result = handlers_bench.tool_parhelion_submit_gate(
+    result = handlers_bench.tool_submit_gate(
         {"problem": "Op", "sha": "HEAD", "intent": "probe", "enqueue": False}, tmp_path)
     assert seen[0][0] == "evaluate"
     assert seen[0][-2:] == ["--intent", "probe"]
@@ -53,7 +53,7 @@ def test_submit_gate_passes_the_intent_to_the_bridge(tmp_path: Path, monkeypatch
 
 def test_an_unknown_intent_is_rejected_before_the_gate(tmp_path: Path) -> None:
     with pytest.raises(ValueError, match="intent must be one of"):
-        handlers_bench.tool_parhelion_submit_gate(
+        handlers_bench.tool_submit_gate(
             {"problem": "Op", "sha": "HEAD", "intent": "yolo"}, tmp_path)
 
 
@@ -175,14 +175,14 @@ def test_opsb_cli_and_config_expose_scheduler_without_pythonpath(tmp_path: Path)
     clean_env["PARHELION_HOME"] = str(tmp_path / "home")
     clean_env["OPSB_VENV_BOOTSTRAPPED"] = "1"
 
-    # 1. `cli/opsb mcp call parhelion_submit_gate` reaches `scheduler.submit_intent` cleanly.
+    # 1. `cli/opsb mcp call submit_gate` reaches `scheduler.submit_intent` cleanly.
     proc = subprocess.run(
         [
             sys.executable,
             str(CLI_DIR / "opsb"),
             "mcp",
             "call",
-            "parhelion_submit_gate",
+            "submit_gate",
             "--workspace",
             str(tmp_path),
             "--args-json",

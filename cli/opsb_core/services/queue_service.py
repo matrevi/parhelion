@@ -557,6 +557,8 @@ def compute_workspace_snapshot(workspace: Path, cfg: dict[str, Any]) -> dict[str
             "configured_closing_reserve": closing_reserve,
             "available_normal_shots": avail_shots,
             "noise_floor_delta": noise_floor,
+            "submit_mode": (cfg.get("scheduler") or {}).get("submit_mode", "stats_gate"),
+            "problem_budgets": (cfg.get("scheduler") or {}).get("problem_budgets", {}),
             "breakthrough_threshold": bt_threshold,
             "breakthrough_count": sum(1 for x in done_q if x.get("is_breakthrough")),
             "circuit_breaker_limit": cb_limit,

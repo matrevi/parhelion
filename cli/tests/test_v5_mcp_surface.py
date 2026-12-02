@@ -57,24 +57,26 @@ def isolated_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     return fake_home
 
 
-# 1. parhelion_inspect registration & role scoping --------------------------------------------
+# 1. inspect registration & role scoping --------------------------------------------
 
-def test_parhelion_inspect_registered_for_all_roles_and_subroles() -> None:
-    assert "parhelion_inspect" in TOOL_HANDLERS
-    for role in ("orchestrator", "worker", "recon", "scout", "knowledge", "architect"):
+def test_mcp_inspect_registered_for_all_roles_and_subroles() -> None:
+    assert "inspect" in TOOL_HANDLERS
+    for role in ("orchestrator", "worker", "recon", "scout", "knowledge", "architect", "bench_reviewer"):
         names = {t["name"] for t in list_tool_schemas(role)}
-        assert "parhelion_inspect" in names, role
-        assert tool_allowed("parhelion_inspect", role), role
-    spec = {t["name"]: t for t in list_tool_schemas("worker")}["parhelion_inspect"]
+        assert "inspect" in names, role
+        assert tool_allowed("inspect", role), role
+    spec = {t["name"]: t for t in list_tool_schemas("worker")}["inspect"]
     assert spec["annotations"]["readOnlyHint"] is True
     assert spec["inputSchema"]["required"] == ["kind"]
-    assert spec["inputSchema"]["properties"]["kind"]["enum"] == ["elf", "sdk", "history_diff", "stage_breakdown"]
+    assert spec["inputSchema"]["properties"]["kind"]["enum"] == [
+        "elf", "sdk", "history_diff", "stage_breakdown", "worktree_diff", "suite",
+    ]
     assert {"kind", "problem", "sha", "base_sha", "query", "path", "limit", "offset"} <= set(
         spec["inputSchema"]["properties"]
     )
 
 
-def test_parhelion_inspect_sdk_and_problem_boundary(isolated_env: Path, tmp_path: Path) -> None:
+def test_mcp_inspect_sdk_and_problem_boundary(isolated_env: Path, tmp_path: Path) -> None:
     ws, repo, base_sha = _make_contest(tmp_path)
     (repo / "kernel.asc").write_text("// optimized\n", encoding="utf-8")
     _git(repo, "add", ".")
@@ -87,33 +89,33 @@ def test_parhelion_inspect_sdk_and_problem_boundary(isolated_env: Path, tmp_path
 
     # All subroles can inspect SDK without specifying a problem.
     for role in ("orchestrator", "worker", "recon", "scout", "knowledge", "architect"):
-        out = call_tool("parhelion_inspect", {"kind": "sdk", "query": "DataCopy"}, ws,
+        out = call_tool("inspect", {"kind": "sdk", "query": "DataCopy"}, ws,
                         role=role, agent_id="arch-1" if role != "orchestrator" else None)
         assert out["kind"] == "sdk"
 
     # Architect can inspect history_diff on its own problem.
-    diff = call_tool("parhelion_inspect", {"kind": "history_diff", "base_sha": base_sha, "sha": head_sha}, ws,
+    diff = call_tool("inspect", {"kind": "history_diff", "base_sha": base_sha, "sha": head_sha}, ws,
                      role="architect", agent_id="arch-1")
     assert diff["available"] is True and diff["kind"] == "history_diff" and diff["problem"] == "Op00"
 
     # Cross-problem inspect is blocked for worker/subrole callers.
     with pytest.raises(PermissionError, match="own problem"):
-        call_tool("parhelion_inspect", {"kind": "history_diff", "problem": "OtherOp"}, ws,
+        call_tool("inspect", {"kind": "history_diff", "problem": "OtherOp"}, ws,
                   role="architect", agent_id="arch-1")
 
 
-# 2. Hidden deprecated parhelion_test_plan ----------------------------------------------------
+# 2. Hidden deprecated test_plan ----------------------------------------------------
 
-def test_parhelion_test_plan_hidden_from_worker_schema_but_still_callable(isolated_env: Path, tmp_path: Path) -> None:
+def test_mcp_test_plan_hidden_from_worker_schema_but_still_callable(isolated_env: Path, tmp_path: Path) -> None:
     ws, _, _ = _make_contest(tmp_path)
-    assert "parhelion_test_plan" not in {t["name"] for t in list_tool_schemas("worker")}
+    assert "test_plan" not in {t["name"] for t in list_tool_schemas("worker")}
     for subrole in WORKER_SUBROLES:
-        assert "parhelion_test_plan" not in {t["name"] for t in list_tool_schemas(subrole)}
-    assert "parhelion_test_plan" in {t["name"] for t in list_tool_schemas("orchestrator")}
-    assert tool_allowed("parhelion_test_plan", "worker") is True
+        assert "test_plan" not in {t["name"] for t in list_tool_schemas(subrole)}
+    assert "test_plan" in {t["name"] for t in list_tool_schemas("orchestrator")}
+    assert tool_allowed("test_plan", "worker") is True
 
     # Direct legacy call by worker still succeeds.
-    plan = call_tool("parhelion_test_plan", {"problem": "Op00", "level": "probe", "cases": ["01"]}, ws, role="worker")
+    plan = call_tool("test_plan", {"problem": "Op00", "level": "probe", "cases": ["01"]}, ws, role="worker")
     assert plan["ok"] is True and plan["executed"] is False and plan["level"] == "probe"
 
 
@@ -122,23 +124,23 @@ def test_parhelion_test_plan_hidden_from_worker_schema_but_still_callable(isolat
 def test_architect_subrole_permissions_and_test_level_guard(isolated_env: Path, tmp_path: Path) -> None:
     ws, _, sha = _make_contest(tmp_path)
     assert "architect" in WORKER_SUBROLES
-    assert SUBROLE_PREVIEW_ONLY["architect"] == ("parhelion_submit_gate",)
-    assert {"parhelion_escape_rebind", "parhelion_escape_reproducer", "parhelion_test_plan"} <= SUBROLE_DENIED["architect"]
+    assert SUBROLE_PREVIEW_ONLY["architect"] == ("submit_gate",)
+    assert {"escape_rebind", "escape_reproducer", "test_plan"} <= SUBROLE_DENIED["architect"]
 
-    for denied in ("parhelion_escape_rebind", "parhelion_escape_reproducer", "parhelion_test_plan"):
+    for denied in ("escape_rebind", "escape_reproducer", "test_plan"):
         with pytest.raises(PermissionError, match="architect"):
             call_tool(denied, {"problem": "Op00", "receipt": "r1", "sha": sha}, ws, role="architect")
 
     # Submit gate: preview allowed, enqueue/force denied.
     with pytest.raises(PermissionError, match="preview"):
-        call_tool("parhelion_submit_gate", {"problem": "Op00", "sha": sha, "enqueue": True}, ws, role="architect")
+        call_tool("submit_gate", {"problem": "Op00", "sha": sha, "enqueue": True}, ws, role="architect")
     with pytest.raises(PermissionError):
-        call_tool("parhelion_submit_gate", {"problem": "Op00", "sha": sha, "force": True}, ws, role="architect")
+        call_tool("submit_gate", {"problem": "Op00", "sha": sha, "force": True}, ws, role="architect")
     with mock.patch.object(handlers_bench, "invoke_bridge", return_value={}):
-        preview = call_tool("parhelion_submit_gate", {"problem": "Op00", "sha": sha}, ws, role="architect")
+        preview = call_tool("submit_gate", {"problem": "Op00", "sha": sha}, ws, role="architect")
         assert preview["enqueued"] is False
 
-    # parhelion_test: probe, smoke, and build_only allowed; standard/final/default denied.
+    # test: probe, smoke, and build_only allowed; standard/final/default denied.
     fake_submit = mock.MagicMock(return_value={"request_id": "a" * 32, "status": "queued"})
     with mock.patch.object(handlers_bench.test_runs, "submit", fake_submit):
         for ok_args in (
@@ -146,7 +148,7 @@ def test_architect_subrole_permissions_and_test_level_guard(isolated_env: Path, 
             {"problem": "Op00", "sha": sha, "level": "smoke"},
             {"problem": "Op00", "sha": sha, "level": "standard", "build_only": True},
         ):
-            res = call_tool("parhelion_test", ok_args, ws, role="architect", agent_id="arch-1")
+            res = call_tool("test", ok_args, ws, role="architect", agent_id="arch-1")
             assert res["request_id"] == "a" * 32
         assert fake_submit.call_count == 3
 
@@ -156,7 +158,7 @@ def test_architect_subrole_permissions_and_test_level_guard(isolated_env: Path, 
             {"problem": "Op00", "sha": sha, "level": "final"},
         ):
             with pytest.raises(PermissionError, match="architect"):
-                call_tool("parhelion_test", bad_args, ws, role="architect", agent_id="arch-1")
+                call_tool("test", bad_args, ws, role="architect", agent_id="arch-1")
         assert fake_submit.call_count == 3
 
     # HTTP tools/list resolves architect subrole from bus record.
@@ -168,8 +170,8 @@ def test_architect_subrole_permissions_and_test_level_guard(isolated_env: Path, 
     )
     assert code == 200
     listed = {t["name"] for t in resp["result"]["tools"]}
-    assert "parhelion_inspect" in listed and "parhelion_test" in listed
-    assert "parhelion_escape_rebind" not in listed and "parhelion_test_plan" not in listed
+    assert "inspect" in listed and "test" in listed
+    assert "escape_rebind" not in listed and "test_plan" not in listed
 
 
 # 4. Schema updates & handlers_agents forwarding ----------------------------------------------
@@ -178,25 +180,25 @@ def test_v5_schemas_and_byte_budget() -> None:
     orch = {t["name"]: t for t in list_tool_schemas("orchestrator")}
     worker = {t["name"]: t for t in list_tool_schemas("worker")}
 
-    test_props = worker["parhelion_test"]["inputSchema"]["properties"]
+    test_props = worker["test"]["inputSchema"]["properties"]
     assert test_props["level"]["enum"] == ["sim", "probe", "smoke", "standard", "final"]
     assert test_props["wait_sec"]["type"] == "number"
     assert test_props["wait_sec"]["maximum"] == 45
 
-    sprint_props = orch["parhelion_sprint_start"]["inputSchema"]["properties"]
+    sprint_props = orch["sprint_start"]["inputSchema"]["properties"]
     assert "explore" in sprint_props["mode"]["enum"]
     assert "architect" in sprint_props["role"]["enum"]
     assert sprint_props["force_stop"]["type"] == "boolean"
     assert sprint_props["stop_reason"]["type"] == "string"
 
-    squad = worker["parhelion_squad"]
+    squad = worker["squad"]
     assert "required" not in squad["inputSchema"]
     assert "600" in squad["description"] and "2400" in squad["description"]
 
     orch_bytes = len(json.dumps(list_tool_schemas("orchestrator"), ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
     worker_bytes = len(json.dumps(list_tool_schemas("worker"), ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
-    assert orch_bytes <= 14_950
-    assert worker_bytes <= 13_000
+    assert orch_bytes <= 17_500  # v5.7.0: five new tool schemas
+    assert worker_bytes <= 13_500
 
 
 def test_sprint_start_forwards_force_stop_and_stop_reason(isolated_env: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -212,7 +214,7 @@ def test_sprint_start_forwards_force_stop_and_stop_reason(isolated_env: Path, tm
     ]})
     handlers_agents.bind_daemon_agent_manager(mgr)
     try:
-        started = call_tool("parhelion_sprint_start", {"driver": "deepseek", "mode": "explore"}, ws)
+        started = call_tool("sprint_start", {"driver": "deepseek", "mode": "explore"}, ws)
         assert started["ok"] is True
         seats = {(s["seat"], s["role"]) for s in started["assignments"]}
         assert seats == {("solo", "worker"), ("architect", "architect")}
@@ -224,10 +226,10 @@ def test_sprint_start_forwards_force_stop_and_stop_reason(isolated_env: Path, tm
             time.sleep(0.01)
         bus.update_agent(aid, status="compacting")
 
-        protected = call_tool("parhelion_sprint_start", {"driver": "deepseek", "stop": ["Op00/solo"]}, ws)
+        protected = call_tool("sprint_start", {"driver": "deepseek", "stop": ["Op00/solo"]}, ws)
         assert protected["stopped"][0]["state"] == "protected"
 
-        forced = call_tool("parhelion_sprint_start", {
+        forced = call_tool("sprint_start", {
             "driver": "deepseek", "stop": ["Op00/solo"],
             "force_stop": True, "stop_reason": "stalled compaction",
         }, ws)
@@ -247,7 +249,7 @@ def test_sprint_start_forwards_force_stop_and_stop_reason(isolated_env: Path, tm
         return {"ok": True}
 
     monkeypatch.setattr(handlers_agents, "_proxy_daemon", fake_proxy)
-    call_tool("parhelion_sprint_start", {
+    call_tool("sprint_start", {
         "mode": "explore", "role": "architect",
         "stop": ["Op00/solo"], "force_stop": True, "stop_reason": "manual override",
     }, ws)
@@ -271,10 +273,10 @@ def test_squad_call_without_evidence_defaults_to_local_unverified(isolated_env: 
     ]})
     handlers_agents.bind_daemon_agent_manager(mgr)
     try:
-        started = call_tool("parhelion_sprint_start", {"driver": "deepseek", "mode": "explore"}, ws)
+        started = call_tool("sprint_start", {"driver": "deepseek", "mode": "explore"}, ws)
         solo_id = next(s["agent_id"] for s in started["assignments"] if s["seat"] == "solo")
         arch_id = next(s["agent_id"] for s in started["assignments"] if s["seat"] == "architect")
-        res = call_tool("parhelion_squad", {
+        res = call_tool("squad", {
             "to": solo_id,
             "claim": "Zero-TPipe raw UB cuts 1.2us launch overhead on small shapes",
         }, ws, role="architect", agent_id=arch_id)
@@ -292,7 +294,7 @@ def test_note_strips_cross_type_fields_while_preserving_platform_guards(isolated
     worker_id = "dee-v5note"
 
     # Real-world failure mode: insight with hypothesis fields (priority/status/predicted_effect) now succeeds.
-    out = call_tool("parhelion_note", {
+    out = call_tool("note", {
         "problem": "Op00",
         "type": "insight",
         "claim": "Small cases are launch-bound",
@@ -307,7 +309,7 @@ def test_note_strips_cross_type_fields_while_preserving_platform_guards(isolated
     assert not ({"priority", "status", "predicted_effect"} & set(stored))
 
     # Superseding an insight with cross-type fields also succeeds cleanly.
-    upd = call_tool("parhelion_note", {
+    upd = call_tool("note", {
         "problem": "Op00",
         "type": "insight",
         "id": out["id"],
@@ -318,7 +320,7 @@ def test_note_strips_cross_type_fields_while_preserving_platform_guards(isolated
     assert upd["ok"] is True and upd["id"] != out["id"]
 
     # Hypothesis with insight/decision fields succeeds while still validating hypothesis fields.
-    hyp = call_tool("parhelion_note", {
+    hyp = call_tool("note", {
         "problem": "Op00",
         "type": "hypothesis",
         "claim": "Tile K=64 reduces MTE2 stalls",
@@ -327,7 +329,7 @@ def test_note_strips_cross_type_fields_while_preserving_platform_guards(isolated
         "reason": "memory bound",
     }, ws, role="worker", agent_id=worker_id)
     assert hyp["ok"] is True and hyp["type"] == "hypothesis"
-    bad_prio = call_tool("parhelion_note", {
+    bad_prio = call_tool("note", {
         "problem": "Op00", "type": "hypothesis", "claim": "bad", "priority": 9,
     }, ws, role="worker", agent_id=worker_id)
     assert bad_prio["ok"] is False and "priority" in bad_prio["error"]
@@ -344,6 +346,6 @@ def test_note_strips_cross_type_fields_while_preserving_platform_guards(isolated
     for field, value in (("outcome", "better"), ("source", "platform"), ("actual_outcome", {"score": 90})):
         with pytest.raises(note.NoteError, match=field):
             note.write(led, {"type": "experiment", "claim": "x", field: value}, source="worker", tolerant=True)
-        resp = call_tool("parhelion_note", {"problem": "Op00", "type": "experiment", "claim": "x", field: value},
+        resp = call_tool("note", {"problem": "Op00", "type": "experiment", "claim": "x", field: value},
                          ws, role="worker", agent_id=worker_id)
         assert resp["ok"] is False and field in resp["error"]

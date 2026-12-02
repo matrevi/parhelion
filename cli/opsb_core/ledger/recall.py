@@ -1,4 +1,4 @@
-"""``parhelion_recall``: a small inverted index over the ledger, the handoffs and one worker's session log.
+"""``recall``: a small inverted index over the ledger, the handoffs and one worker's session log.
 
 Sources (all read-only):
 

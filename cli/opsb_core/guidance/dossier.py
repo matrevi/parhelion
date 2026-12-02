@@ -227,7 +227,7 @@ def render_hardware(problem: str, ranked: tuple[list[dict[str, Any]], list[dict[
     firm, pending = ranked
     out = [f"# Hardware · {problem}", "Verified laws and anti-patterns first; the bracket gives the status and "
            "the evidence rows by level (only online_receipt is verified online). Full entry: "
-           "parhelion_kb_query with the id.", "", "## Verified and anti-patterns"]
+           "kb_query with the id.", "", "## Verified and anti-patterns"]
     out += _numbered(firm, 1, terms, False) or ["- none"]
     out += ["", "## Pending validation (treat as hypotheses)"]
     out += _numbered(pending, len(firm) + 1, terms, False) or ["- none"]
@@ -238,7 +238,7 @@ def render_prior_art(problem: str, ranked: tuple[list[dict[str, Any]], list[dict
                      terms: dict[str, str] | None = None) -> str:
     own, rest = ranked
     out = [f"# Prior art · {problem}", f"Ranked for the focus tier ({tier or 'unknown'}): category fit, shared "
-           "keywords, evidence, weighted gain. Full entry: parhelion_kb_query with the id.", "",
+           "keywords, evidence, weighted gain. Full entry: kb_query with the id.", "",
            "## This problem's breakthroughs"]
     out += _numbered(own, 1, terms, False) or ["- none yet"]
     out += ["", "## Other problems, community notes and snippets"]
@@ -271,8 +271,8 @@ def render_collective(ws: Path | str, problem: str, *, triage: dict[str, Any] | 
 
 def render_index(problem: str, gap_line: str, built_at: str, mirror: dict[str, Any] | None = None) -> str:
     head = f"# {problem} dossier ({built_at[:16]} UTC; auto-refreshed)"
-    lab = ('Explore freely: parhelion_inspect (elf/sdk/history_diff/stage_breakdown) for X-ray inspection; '
-           'parhelion_test(level="probe") to validate bold ideas fast.')
+    lab = ('Explore freely: inspect (elf/sdk/history_diff/stage_breakdown) for X-ray inspection; '
+           'test(level="probe") to validate bold ideas fast.')
     files = [f"- {name} — {DESCRIBE[name]}" for name in FILES if name in DESCRIBE]
     if mirror and mirror.get("docs_dir"):  # 4.4 P34: the official docs mirror every seat reads and grows
         from ..commands.docs_cmd import SAVE_HINT

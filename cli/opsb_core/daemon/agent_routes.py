@@ -7,6 +7,18 @@ from typing import Any
 
 
 def handle_agent_get(path: str, q: dict[str, str], ws: Path, runtime: Any) -> tuple[int, Any] | None:
+    if path == "/v1/board/messages":
+        from ..mcp.handlers_board import read_filters
+        try:
+            return 200, runtime.agent_mesh.board_read(ws, tail=q.get("tail") == "true",
+                before=int(q["before"]) if q.get("before") else None, **read_filters({
+                **q, "tags": q["tags"].split(",") if q.get("tags") else None,
+                "seqs": q["seqs"].split(",") if q.get("seqs") else None,
+                "include_global": q.get("include_global", "true").lower() not in {"0", "false", "no"},
+            }))
+        except ValueError as exc:
+            return 400, {"ok": False, "error": str(exc)}
+
     if path == "/v1/agents":
         return 200, {"ok": True, "agent_mesh": runtime.agent_mesh.build_hot_mesh(ws)}
 
@@ -39,6 +51,15 @@ def handle_agent_get(path: str, q: dict[str, str], ws: Path, runtime: Any) -> tu
 
 def handle_agent_post(path: str, body_obj: dict[str, Any], ws: Path, runtime: Any) -> tuple[int, Any] | None:
     try:
+        if path == "/v1/board/post":
+            message = {key: body_obj.get(key) for key in ("scope", "tag", "body", "mentions", "meta", "event_key")}
+            message.update(author_id=str(body_obj.get("author_id") or "orchestrator"),
+                           author_role=str(body_obj.get("author_role") or "orchestrator"))
+            return 200, runtime.agent_mesh.board_post(ws, **message)
+        if path == "/v1/board/wait":
+            from ..mcp.handlers_board import wait_filters
+            identity = {key: body_obj[key] for key in ("role", "agent_id", "problem", "role_label") if key in body_obj}
+            return 200, runtime.agent_mesh.board_wait(ws, **wait_filters(body_obj), **identity)
         if path == "/v1/events/wait":
             # Full-token callers only (the orchestrator); workers wait through /v1/mcp/worker/<id>.
             from ..mcp.handlers_agents import wait_body

@@ -10,7 +10,7 @@ from .. import config as _cfg
 from .judge_score_fetch import receipts_module
 
 MAX_CARD_BYTES = 2000
-RULES_LINE = "lab: parhelion_inspect (elf/sdk/diff/stage) · parhelion_test (build_only/probe/smoke/standard/final; sim: TPipe-only CPU debug) · parhelion_submit_gate."
+RULES_LINE = "lab: inspect (elf/sdk/diff/stage) · test (build_only/probe/smoke/standard/final; sim: TPipe-only CPU debug) · submit_gate."
 
 
 def _clip(text: Any, limit: int) -> str:
@@ -192,7 +192,7 @@ def build(ws: Path, title: str, agent_id: str | None = None, extended: bool = Fa
     """Return the plain-text state card for one problem; never raises.
 
     ``extended`` gives the per-case card of ``state_card_ext`` (4.1 #13 #14), used by the compaction
-    seed and by ``parhelion_status(detail=true)``; this simple card keeps its 2000-byte ceiling.
+    seed and by ``status(detail=true)``; this simple card keeps its 2000-byte ceiling.
     """
     if extended:
         from . import state_card_ext

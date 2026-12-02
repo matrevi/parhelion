@@ -1,6 +1,6 @@
 import Foundation
 
-/// One `parhelion_test` registry row from the daemon's hot frame (`test_runs`). Digests are not
+/// One `test` registry row from the daemon's hot frame (`test_runs`). Digests are not
 /// in the hot frame; `TestRunDetailResponse` fetches one on demand. Every field is optional so
 /// older daemons and partial rows decode.
 struct TestRunEntry: Codable, Identifiable, Equatable {

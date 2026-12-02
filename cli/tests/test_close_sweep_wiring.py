@@ -18,7 +18,7 @@ for entry in (str(CLI_DIR), str(ROOT)):
         sys.path.insert(0, entry)
 
 from opsb_core.mcp import list_tool_schemas  # noqa: E402
-from opsb_core.mcp.handlers_report import tool_parhelion_report  # noqa: E402
+from opsb_core.mcp.handlers_report import tool_report  # noqa: E402
 from scheduler.tests.test_close_sweep import TITLE, WORK_PREFIX, _git, _workspace  # noqa: E402
 
 PASS_LOG = "EXTENDED_PASSED 12 cases\nEXTENDED_RC=0\n"
@@ -60,9 +60,9 @@ def _validate(ws: pathlib.Path, sha: str) -> None:
 def test_the_report_schema_declares_the_close_view_three_places() -> None:
     for role in ("orchestrator", "worker"):
         tools = {t["name"]: t for t in list_tool_schemas(role=role)}
-        view = tools["parhelion_report"]["inputSchema"]["properties"]["view"]
+        view = tools["report"]["inputSchema"]["properties"]["view"]
         assert "close" in view["enum"]
-        assert "close" in tools["parhelion_report"]["description"]
+        assert "close" in tools["report"]["description"]
     from opsb_core.mcp.handlers_report import HELP, VIEWS
 
     assert "close" in VIEWS and "close" in HELP["views"]
@@ -72,29 +72,29 @@ def test_the_close_view_serves_every_problem_to_the_orchestrator_and_one_to_a_wo
         tmp_path: pathlib.Path) -> None:
     ws, best, _, _ = _workspace(tmp_path)
     other = _add_second_problem(ws)
-    seen = tool_parhelion_report({"view": "close"}, ws)
+    seen = tool_report({"view": "close"}, ws)
     assert seen["view"] == "close" and len(seen["problems"]) == 2
     assert [r[0] for r in seen["restore"]] == [TITLE, other]
     assert seen["totals"]["restore"] == 2 and seen["totals"]["restore_gap"] == 10.0
     assert seen["columns"][0] == "title" and "sigma_hat" in seen["columns"]
 
     _bind_worker(ws, "dee-w1", TITLE)
-    own = tool_parhelion_report({"_worker_request": True, "_caller_agent_id": "dee-w1",
+    own = tool_report({"_worker_request": True, "_caller_agent_id": "dee-w1",
                                  "problem": TITLE, "view": "close"}, ws)
     assert [row[0] for row in own["problems"]] == [TITLE]
     assert [row[0] for row in own["restore"]] == [TITLE]
     assert own["merge"] == [] and own["totals"]["restore"] == 1
     with pytest.raises(PermissionError):
-        tool_parhelion_report({"_worker_request": True, "_caller_agent_id": "dee-w1",
+        tool_report({"_worker_request": True, "_caller_agent_id": "dee-w1",
                                "problem": other, "view": "close"}, ws)
     _bind_worker(ws, "dee-none", "")
     with pytest.raises(PermissionError):
-        tool_parhelion_report({"_worker_request": True, "_caller_agent_id": "dee-none", "view": "close"}, ws)
+        tool_report({"_worker_request": True, "_caller_agent_id": "dee-none", "view": "close"}, ws)
     assert best  # the fixture really has a best SHA
 
 
 def test_the_close_view_help_documents_the_columns() -> None:
-    doc = tool_parhelion_report({"view": "help"}, pathlib.Path("/tmp"))
+    doc = tool_report({"view": "help"}, pathlib.Path("/tmp"))
     text = doc["views"]["close"]
     for word in ("restore", "merge", "tag", "G5", "3KB"):
         assert word in text
@@ -304,15 +304,12 @@ def test_queued_restore_has_its_own_verdict_and_settlement(tmp_path: pathlib.Pat
 
 def test_the_tool_table_stays_within_the_budget() -> None:
     """The `close` view is an enum value, not a new tool: re-check the byte budget here too."""
-    budget = {"orchestrator": 15_000, "worker": 13_000}
+    budget = {"orchestrator": 17_500, "worker": 13_500}  # v5.7.0 adds five tools
     for role, limit in budget.items():
         size = len(json.dumps(list_tool_schemas(role=role), ensure_ascii=False,
                               separators=(",", ":")).encode("utf-8"))
         assert size <= limit, (role, size)
-        if role == "orchestrator":
-            # `main` itself is 14951 of the 15000 budget (P21/P22/P23/P24/P26/P27/P28 merged), so the
-            # goal is the ceiling plus a little air, not the old 14800 planning number.
-            assert size <= 14_950, "the closing view must not push the orchestrator table to the ceiling"
+
 
 
 def test_the_status_payload_carries_the_slot_rows_and_the_hint(tmp_path: pathlib.Path) -> None:
@@ -325,7 +322,7 @@ def test_the_status_payload_carries_the_slot_rows_and_the_hint(tmp_path: pathlib
     assert isinstance(sched["per_slot"], list) and sched["per_slot"][0]["slot"] == 1
     assert set(sched["per_slot"][0]) == {"slot", "used", "limit", "utilization"}
     assert "slot_hint" in sched and isinstance(sched["day_elapsed_pct"], float)
-    from opsb_core.mcp.handlers_bench import tool_parhelion_status
+    from opsb_core.mcp.handlers_bench import tool_status
 
-    brief = tool_parhelion_status({"format": "brief"}, ws)
+    brief = tool_status({"format": "brief"}, ws)
     assert "slot_hint" in brief["scheduler"]

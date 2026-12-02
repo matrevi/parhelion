@@ -68,8 +68,12 @@ def test_adapter_launch_environment_has_no_platform_source_paths(monkeypatch):
         return _FakeProc()
 
     monkeypatch.setattr("opsb_core.agents.adapters.subprocess.Popen", _fake_popen)
-    monkeypatch.setattr("opsb_core.agents.adapters.prepare_worker_command",
-                        lambda cmd, env, ws, aid: captured.setdefault("prepared_env", dict(env)) and cmd or cmd)
+    def capture_command(cmd, env, ws, aid, **sandbox):
+        captured["prepared_env"] = dict(env)
+        captured["runtime_dir"] = sandbox["runtime_dir"]
+        return cmd
+
+    monkeypatch.setattr("opsb_core.agents.adapters.prepare_worker_command", capture_command)
     monkeypatch.setenv("PYTHONPATH", _platform_pythonpath())
     monkeypatch.setenv("PARHELION_SESSION_ID", "leaked-session")
 
@@ -244,7 +248,7 @@ def test_worker_codex_config_renders_permission_excludes(tmp_path, monkeypatch):
     assert files[str(ph / "sessions")] == "deny"
     assert files[str(Path.home() / ".judge")] == "deny"
     assert files[str(wt)] == "write"
-    assert "parhelion_agent_report" in doc["mcp_servers"]["parhelion"]["tools"]
+    assert "agent_report" in doc["mcp_servers"]["parhelion"]["tools"]
 
 
 def test_a_sandboxed_process_still_loads_the_platform_config(tmp_path):

@@ -240,7 +240,7 @@ def inspect_elf(
                 {"code": a.get("code"), "severity": a.get("severity"), "message": str(a.get("message") or "")[:160]}
                 for a in (guard.get("alerts") or [])[:4]
             ],
-            "suggestion": "No ELF or build artifacts found yet; run parhelion_test with build_only=True or level='probe' first.",
+            "suggestion": "No ELF or build artifacts found yet; run test with build_only=True or level='probe' first.",
         }
         return _enforce_budget(out, list_keys=("alerts",))
 
@@ -490,9 +490,10 @@ def inspect_sdk(
 
 def _git_run(repo: Path, *args: str) -> subprocess.CompletedProcess[bytes]:
     return subprocess.run(
-        ["git", "--no-replace-objects", "-C", str(repo), *args],
+        ["git", "--no-replace-objects", "--literal-pathspecs", "-C", str(repo), *args],
         capture_output=True,
         timeout=10.0,
+        env={**os.environ, "GIT_NO_LAZY_FETCH": "1", "GIT_OPTIONAL_LOCKS": "0"},
     )
 
 
@@ -505,6 +506,80 @@ def _resolve_repo_commit(repo: Path, rev: str) -> str | None:
         return None
     out = proc.stdout.decode("ascii", errors="ignore").strip()
     return out if re.fullmatch(r"[0-9a-f]{40}", out) else None
+
+
+def _text_page(result: dict[str, Any], text: str, offset: int, limit: int) -> dict[str, Any]:
+    if offset > len(text):
+        raise ValueError("Offset past the end of the inspection")
+    start, end = offset, min(len(text), offset + limit)
+    while start < end:
+        mid = (start + end + 1) // 2
+        page = {**result, "text": text[offset:mid], "next_offset": mid}
+        if _json_bytes(page) <= MAX_BYTES:
+            start = mid
+        else:
+            end = mid - 1
+    return {**result, "text": text[offset:end], "next_offset": end if end < len(text) else None}
+
+
+def inspect_suite(workspace: Path, problem: str, *, offset: int, limit: int) -> dict[str, Any]:
+    from scheduler.suite import load_suite
+
+    from ..mcp.seat_source import problem_checkout
+
+    title, _ = problem_checkout(workspace, problem)
+    suite = load_suite(workspace, title)
+    result = {"kind": "suite", "problem": title, "suite_version": suite["suite_version"]}
+    text = json.dumps(suite, ensure_ascii=False, indent=2)
+    if not offset and len(text) <= limit and _json_bytes({**result, "suite": suite}) <= MAX_BYTES:
+        return {**result, "suite": suite, "next_offset": None}
+    return _text_page(result, text, offset, limit)
+
+
+def inspect_worktree_diff(workspace: Path, problem: str, *, seat: str = "", path: str = "",
+                          sha: str = "", base_sha: str = "", offset: int = 0,
+                          limit: int = DIFF_PATCH_LIMIT) -> dict[str, Any]:
+    from ..drivers.brief import resolve_board_champion_sha
+    from ..mcp.seat_source import active_problem_worktrees, problem_checkout
+
+    title, repo = problem_checkout(workspace, problem)
+    if path and not public_file(path):
+        raise ValueError("Choose a public repository-relative source path")
+    rows = active_problem_worktrees(workspace, title, repo, seat)
+    base = base_sha or resolve_board_champion_sha(workspace, title, repo) or _resolve_repo_commit(repo, "HEAD")
+    worktrees, blocks = [], []
+    for row in rows:
+        tree = Path(row["worktree"])
+        if not (tree / ".git").exists():
+            continue
+        head = _resolve_repo_commit(tree, sha or "HEAD")
+        resolved_base = _resolve_repo_commit(tree, base) if base else None
+        descriptor = {"agent_id": row["agent_id"], "seat": row.get("seat") or tree.name,
+                      "branch": row["branch"], "sha": head}
+        worktrees.append(descriptor)
+        label = f"{descriptor['seat']} ({row['agent_id']})"
+        if not head:
+            blocks.append(f"{label}\nRevision unavailable in this worktree.")
+            continue
+        if path and sha:
+            result = _git_run(tree, "cat-file", "blob", f"{head}:{path}")
+        elif resolved_base:
+            names = _git_run(tree, "diff", "--name-only", "-z", resolved_base, head, "--", *([path] if path else []))
+            files = [os.fsdecode(p) for p in names.stdout.split(b"\0") if p and public_file(os.fsdecode(p))]
+            if not files:
+                note = "Diff unavailable." if names.returncode else "No public source changes."
+                blocks.append(f"{label} · {head[:12]}\n{note}")
+                continue
+            result = _git_run(tree, "diff", "--no-ext-diff", "--no-textconv", "--no-color",
+                              resolved_base, head, "--", *files)
+        else:
+            blocks.append(f"{label}\nBase revision unavailable in this worktree.")
+            continue
+        output = result.stdout.decode("utf-8", errors="replace") if result.returncode == 0 else "Source unavailable."
+        blocks.append(f"{label} · {head[:12]}\n{output or 'No public source changes.'}")
+    summary = _enforce_budget({"kind": "worktree_diff", "problem": title, "worktrees": worktrees},
+                              list_keys=("worktrees",), budget=MAX_BYTES // 2)
+    return _text_page(summary, "\n\n".join(blocks), offset, limit)
 
 
 def _resolve_named_base(workspace: Path, title: str, kind: str) -> str:
@@ -896,7 +971,7 @@ def inspect_stage_breakdown(
         "alerts": alerts,
     }
     if not available:
-        out["suggestion"] = "No PMU, cold3, or bench report found yet; run parhelion_test (level='probe' or 'smoke') first."
+        out["suggestion"] = "No PMU, cold3, or bench report found yet; run test (level='probe' or 'smoke') first."
     return _enforce_budget(out, list_keys=("slowest_cases", "alerts"))
 
 

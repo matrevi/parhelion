@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import difflib
 import hashlib
+import json
 import os
 import stat
 from contextlib import ExitStack
@@ -10,6 +11,8 @@ from pathlib import Path
 from typing import Any
 
 from ..drivers.brief import resolve_problem_repo
+from ..agents.bus_store import AgentBusStore
+from .handlers_board import bound_problem
 from .peek import agent_row
 
 
@@ -18,29 +21,80 @@ TEMPLATE_FILES = frozenset({
 })
 MAX_SOURCE_BYTES = 512 * 1024
 PAGE_BYTES = 2800
+REVIEW_SCOPE_ROLES = frozenset({"orchestrator", "bench_reviewer", "bench_calibrator"})
+ACTIVE = frozenset({"working", "idle", "compacting", "spawning", "waiting_input"})
+
+
+def problem_checkout(workspace: Path, problem: str) -> tuple[str, Path]:
+    title, repo, known = resolve_problem_repo(workspace, problem)
+    if not known or not repo.is_relative_to(workspace) or repo == workspace:
+        raise PermissionError("The assigned problem must belong to this contest")
+    return title, repo
+
+
+def active_problem_worktrees(workspace: Path, title: str, repo: Path, seat: str = "") -> list[dict[str, Any]]:
+    parent = repo / ".worktrees"
+    if parent.is_symlink():
+        raise PermissionError("The worktree directory must belong to the problem checkout")
+    rows = []
+    for row in AgentBusStore(workspace).list_agents(include_stopped=False, limit=-1):
+        if (row["problem"].casefold() != title.casefold() or row["status"] not in ACTIVE
+                or Path(row["workspace"]) != workspace or row["worktree_mode"] != "isolated"):
+            continue
+        tree = Path(row["worktree"])
+        if tree.parent != parent or tree.is_symlink() or not tree.is_dir():
+            continue
+        if seat and seat not in (row["agent_id"], row.get("seat"), row["branch"], tree.name):
+            continue
+        rows.append(row)
+    if seat and len(rows) != 1:
+        raise ValueError("Choose one active sibling seat by its agent ID or seat name")
+    return rows
 
 
 def read_seat_source(args: dict[str, Any], workspace: Path) -> dict[str, Any]:
     """Read text only. The authenticated route supplies the seat and the registry supplies its path."""
-    if set(args) - {"_caller_agent_id", "file", "offset", "sha256", "edits"}:
+    if set(args) - {"_caller_agent_id", "_caller_role", "_worker_request", "file", "offset", "sha256",
+                    "edits", "problem", "seat", "agent_id"}:
         raise ValueError("Unsupported source arguments")
     caller = args.get("_caller_agent_id")
-    if not caller:
-        raise PermissionError("An authenticated worker seat is required")
-    row = agent_row(workspace, caller, isolation=True)
-    if not row or row["status"] not in {"working", "idle"} or row["worktree_mode"] != "isolated":
-        raise PermissionError("The seat must be active and isolated")
+    workspace = workspace.expanduser().resolve()
+    read_only = args.get("_caller_role") in REVIEW_SCOPE_ROLES
+    if read_only and "edits" in args:
+        raise PermissionError("This role has read-only seat source access")
+    seat = args.get("seat") or args.get("agent_id")
     file = args.get("file", "kernel.asc")
     offset = args.get("offset", 0)
-    if not isinstance(file, str) or file not in TEMPLATE_FILES or type(offset) is not int or offset < 0:
+    if file not in (*TEMPLATE_FILES, "suite.json") or type(offset) is not int or offset < 0:
         raise ValueError("Expected a template filename and a nonnegative character offset")
-    if Path(row["workspace"]) != workspace or not row["problem"]:
-        raise PermissionError("Seat workspace or problem mismatch")
-    _, repo, problem = resolve_problem_repo(workspace, row["problem"])
-    tree = Path(row["worktree"])
-    if not problem or not repo.is_relative_to(workspace) or repo == workspace:
-        raise PermissionError("The assigned problem must belong to this contest")
-    if tree.parent != repo / ".worktrees" or not tree.name or tree.name in {".", ".."}:
+    if read_only:
+        problem, own = bound_problem(args, workspace, args.get("problem"))
+        if not problem and seat and args.get("_caller_role") == "orchestrator":
+            problem = (agent_row(workspace, seat) or {}).get("problem", "")
+        if not problem:
+            raise ValueError("Specify a problem or an active agent ID")
+        title, repo = problem_checkout(workspace, problem)
+        if file == "suite.json":
+            from scheduler.suite import load_suite
+
+            data = json.dumps(load_suite(workspace, title), ensure_ascii=False, indent=2).encode()
+            return _source_page(args, title, file, data)
+        if seat:
+            row, = active_problem_worktrees(workspace, title, repo, str(seat))
+            tree = Path(row["worktree"])
+        else:
+            tree = Path(own["worktree"]) if own else repo
+    else:
+        if not caller or seat or "problem" in args or file == "suite.json":
+            raise PermissionError("An authenticated worker may read its own isolated seat")
+        row = agent_row(workspace, caller, isolation=True)
+        if not row or row["status"] not in ACTIVE or row["worktree_mode"] != "isolated":
+            raise PermissionError("The seat must be active and isolated")
+        if Path(row["workspace"]) != workspace or not row["problem"]:
+            raise PermissionError("Seat workspace or problem mismatch")
+        title, repo = problem_checkout(workspace, row["problem"])
+        tree = Path(row["worktree"])
+    if not (tree.parent == repo / ".worktrees" or (read_only and tree == repo)):
         raise PermissionError("The assigned worktree must be a direct isolated checkout")
 
     # Pin each directory before opening the next component. A renamed directory or
@@ -58,13 +112,18 @@ def read_seat_source(args: dict[str, Any], workspace: Path) -> dict[str, Any]:
             if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_size > MAX_SOURCE_BYTES:
                 raise PermissionError("Expected a bounded, regular template file with one link")
             data = source.read(MAX_SOURCE_BYTES + 1)
+    return _source_page(args, title, file, data)
+
+
+def _source_page(args: dict[str, Any], title: str, file: str, data: bytes) -> dict[str, Any]:
     if len(data) > MAX_SOURCE_BYTES:
         raise ValueError("Template file exceeds the size limit")
+    offset = args.get("offset", 0)
     content = data.decode("utf-8")
     digest = hashlib.sha256(data).hexdigest()
     if "sha256" in args and args["sha256"] != digest:
         raise ValueError("The source changed. Read its current SHA-256 before continuing")
-    result = {"problem": row["problem"], "file": file, "sha256": digest}
+    result = {"problem": title, "file": file, "sha256": digest}
     if "edits" in args:
         if file != "kernel.asc" or offset or args.get("sha256") != digest:
             raise ValueError("An edit proposal requires kernel.asc and its current full SHA-256")

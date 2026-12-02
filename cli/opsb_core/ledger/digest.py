@@ -1,7 +1,7 @@
 """The capped ledger digest of a compaction seed (4.2 C #5, research R4).
 
 Built by code from ledger rows, never rewritten by a model: a model submits delta entries through
-``parhelion_note`` and this module merges them.
+``note`` and this module merges them.
 
 Order and caps:
 
@@ -134,7 +134,7 @@ def _live_sections(hyps: list[dict[str, Any]], insights: list[dict[str, Any]], d
 
 
 def render(rows: Iterable[dict[str, Any]], *, own: str = "", max_chars: int = 3000,
-           failures: int = FAILURE_LINES, header: str = "LEDGER (code-built; parhelion_ledger gives the full rows)") -> str:
+           failures: int = FAILURE_LINES, header: str = "LEDGER (code-built; ledger gives the full rows)") -> str:
     """The digest text; empty when the ledger has nothing to say.
 
     Shortens in steps until it fits ``max_chars``: detail first, then the failure lines, and the ids
@@ -171,7 +171,7 @@ def _render(header: str, hyps: list[dict[str, Any]], insights: list[dict[str, An
     elif dead:
         lines.append(f"Dead ends: {len(dead)} recorded")
     if older:
-        lines.append(f"{older} earlier dead ends: parhelion_ledger(view=failures) or parhelion_recall")
+        lines.append(f"{older} earlier dead ends: ledger(view=failures) or recall")
     if measured and detail:
         lines.append(measured)
     return "\n".join(lines)

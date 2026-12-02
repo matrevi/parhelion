@@ -190,7 +190,7 @@ def _trial(ws, shas):
 
 def test_escape_rebind_follows_the_one_trial_rule(escape_ws):
     ws, shas = escape_ws
-    call = lambda **a: call_tool("parhelion_escape_rebind", {"problem": "Op", "receipt": "sid-1", **a}, ws)  # noqa: E731
+    call = lambda **a: call_tool("escape_rebind", {"problem": "Op", "receipt": "sid-1", **a}, ws)  # noqa: E731
     assert call(sha=shas[1])["ok"] and _trial(ws, shas)["good_sha"] == shas[1]
     second = call(sha=shas[2], review="a better repair")
     assert second["ok"] and second["replaces"] == shas[1] and _trial(ws, shas)["good_sha"] == shas[2]
@@ -200,21 +200,21 @@ def test_escape_rebind_follows_the_one_trial_rule(escape_ws):
     before = _trial(ws, shas)
     refused = call(sha=shas[1])
     assert refused["ok"] is False and "already bound" in refused["reason"] and _trial(ws, shas) == before
-    wrong = call_tool("parhelion_escape_rebind", {"problem": "Op", "receipt": "sid-x", "sha": shas[1]}, ws)
+    wrong = call_tool("escape_rebind", {"problem": "Op", "receipt": "sid-x", "sha": shas[1]}, ws)
     assert wrong["ok"] is False and "not the problem's active" in wrong["reason"]
 
 
 def test_escape_tools_scope_workers_to_their_problem(escape_ws):
     ws, shas = escape_ws
-    status = call_tool("parhelion_escape_status", {"problem": "op"}, ws, role="worker", agent_id="w-op")
+    status = call_tool("escape_status", {"problem": "op"}, ws, role="worker", agent_id="w-op")
     assert status["problem"] == "Op" and status["escape_lock"] and status["locks"][0]["active"]
     assert status["locks"][0]["repro"]["state"] == "none" and "wa-repro" in status["next_step"]
     with pytest.raises(PermissionError):
-        call_tool("parhelion_escape_status", {"problem": "Op"}, ws, role="worker", agent_id="w-other")
+        call_tool("escape_status", {"problem": "Op"}, ws, role="worker", agent_id="w-other")
     with pytest.raises(PermissionError):
-        call_tool("parhelion_escape_rebind", {"problem": "Op", "receipt": "sid-1", "sha": shas[1]}, ws, role="worker")
-    assert call_tool("parhelion_escape_status", {"problem": "Op"}, ws)["active_sha"] == shas[0][:7]  # orchestrator
-    none = call_tool("parhelion_escape_reproducer", {"problem": "Op", "receipt": "sid-1"}, ws, role="worker", agent_id="w-op")
+        call_tool("escape_rebind", {"problem": "Op", "receipt": "sid-1", "sha": shas[1]}, ws, role="worker")
+    assert call_tool("escape_status", {"problem": "Op"}, ws)["active_sha"] == shas[0][:7]  # orchestrator
+    none = call_tool("escape_reproducer", {"problem": "Op", "receipt": "sid-1"}, ws, role="worker", agent_id="w-op")
     assert none["state"] == "none" and "wa-repro" in none["next_step"]
 
 
@@ -225,7 +225,7 @@ def test_escape_reproducer_returns_the_exact_test_call(escape_ws):
     manifest = wa_repro.manifest_path(ws, "Op")
     manifest.parent.mkdir(parents=True, exist_ok=True)
     manifest.write_text(json.dumps({"receipts": {"sid-1": {"sha": shas[0], "variants": ["local/wa-x-00", "local/wa-x-01"]}}}))
-    out = call_tool("parhelion_escape_reproducer", {"problem": "Op", "receipt": "sid-1"}, ws, role="worker", agent_id="w-op")
+    out = call_tool("escape_reproducer", {"problem": "Op", "receipt": "sid-1"}, ws, role="worker", agent_id="w-op")
     assert out["state"] == "pending" and out["variants"] == ["local/wa-x-00", "local/wa-x-01"]
-    assert out["reproduce"] == {"tool": "parhelion_test", "arguments": {"problem": "Op", "sha": shas[0], "level": "final"}}
+    assert out["reproduce"] == {"tool": "test", "arguments": {"problem": "Op", "sha": shas[0], "level": "final"}}
     assert out["verify_fix"]["arguments"]["level"] == "final" and "awaiting reproduction" in out["next_step"]

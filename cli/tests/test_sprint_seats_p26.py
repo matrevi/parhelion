@@ -231,13 +231,13 @@ def test_problem_objects_choose_a_mode_per_problem_and_unknown_titles_raise(env)
 
     bind_daemon_agent_manager(mgr)
     try:
-        via_tool = call_tool("parhelion_sprint_start", {"driver": "deepseek", "preview": True,
+        via_tool = call_tool("sprint_start", {"driver": "deepseek", "preview": True,
                                                        "problems": [{"title": titles[0], "mode": "race", "seats": 3}]}, ws)
         assert [s["seat"] for s in via_tool["assignments"]] == ["race-1", "race-2", "race-3"]
         with pytest.raises(ValueError, match="list of problem titles"):
-            call_tool("parhelion_sprint_start", {"problems": "Op0"}, ws)
+            call_tool("sprint_start", {"problems": "Op0"}, ws)
         with pytest.raises(ValueError, match="mode must be one of"):
-            call_tool("parhelion_sprint_start", {"mode": "bogus"}, ws)
+            call_tool("sprint_start", {"mode": "bogus"}, ws)
     finally:
         bind_daemon_agent_manager(None)
 
@@ -378,7 +378,7 @@ def test_manual_restart_of_a_stopped_problem_leaves_the_experiment_to_the_worker
     new_id = slot["agent_id"]
     assert _wait(lambda: mgr._runners[new_id].adapter.turns)
     prompt = mgr._runners[new_id].adapter.turns[0]
-    assert "your own analysis" in prompt and "parhelion_submit_gate" in prompt
+    assert "your own analysis" in prompt and "submit_gate" in prompt
     assert "requested a fresh seat" in prompt and "six paid attempts" not in prompt
     assert mgr._store(ws).get_agent(new_id)["collab_mode"] == "solo"
 
@@ -417,7 +417,7 @@ def test_stagnation_message_carries_the_executable_replace_call():
     rows += [dict(submission_id=str(i), submitted_at=f"2026-11-01T00:00:{i:02d}Z", status="Pass", score=41,
                   title="Op00") for i in range(2, 8)]
     events = {k: message for _row, kinds in judge_feedback(rows, 5, 1) for k, message in kinds}
-    assert 'parhelion_sprint_start(replace=["Op00"])' in events["stagnation"]
+    assert 'sprint_start(replace=["Op00"])' in events["stagnation"]
 
 
 def test_auto_replace_is_off_by_default_and_uses_the_switch(env):
@@ -449,19 +449,19 @@ def test_recon_and_knowledge_tables_are_shorter_and_enforced(env, monkeypatch):
     worker = {t["name"] for t in list_tool_schemas(role="worker")}
     recon = {t["name"] for t in list_tool_schemas(role="recon")}
     knowledge = {t["name"] for t in list_tool_schemas(role="knowledge")}
-    assert len(worker) == 25 and len(recon) == 19 and len(knowledge) == 15
+    assert len(worker) == 28 and len(recon) == 22 and len(knowledge) == 18  # v5.7.0 board tools
     assert recon < worker and knowledge < recon
-    assert {"parhelion_test", "parhelion_test_wait", "parhelion_test_cancel", "parhelion_test_plan"} & recon == set()
-    assert "parhelion_submit_gate" in recon and "parhelion_submit_gate" not in knowledge
-    assert {"parhelion_kb_record", "parhelion_kb_query"} <= knowledge
+    assert {"test", "test_wait", "test_cancel", "test_plan"} & recon == set()
+    assert "submit_gate" in recon and "submit_gate" not in knowledge
+    assert {"kb_record", "kb_query"} <= knowledge
 
     ws, mgr = env
     with pytest.raises(PermissionError, match="disabled for MCP role 'recon'"):
-        call_tool("parhelion_test", {"problem": "Demo"}, ws, role="recon")
+        call_tool("test", {"problem": "Demo"}, ws, role="recon")
     with pytest.raises(PermissionError, match="preview"):
-        call_tool("parhelion_submit_gate", {"problem": "Demo", "enqueue": True}, ws, role="recon")
+        call_tool("submit_gate", {"problem": "Demo", "enqueue": True}, ws, role="recon")
     with pytest.raises(PermissionError, match="disabled for MCP role 'knowledge'"):
-        call_tool("parhelion_submit_gate", {"problem": "Demo"}, ws, role="knowledge")
+        call_tool("submit_gate", {"problem": "Demo"}, ws, role="knowledge")
 
     # A worker seat's bus record decides the subrole of its MCP calls.
     store = mgr._store(ws)
@@ -473,7 +473,7 @@ def test_recon_and_knowledge_tables_are_shorter_and_enforced(env, monkeypatch):
         role="worker", agent_id="dee-recon")
     assert code == 200
     names = {t["name"] for t in resp["result"]["tools"]}
-    assert "parhelion_test" not in names and "parhelion_submit_gate" in names
+    assert "test" not in names and "submit_gate" in names
 
 
 # 7. remote checkout root --------------------------------------------------------------------
@@ -523,7 +523,7 @@ def test_each_seat_contract_fits_the_brief_cap_and_ends_with_the_data_channel(en
         assert text.splitlines()[-1] == DATA_CHANNEL
         for field in ("Worktree", "Commands:", "Deliverable:", "Recipient:", "Stop when:"):
             assert field in text, (role, field)
-        assert "parhelion_report" in text
+        assert "report" in text
     assert "race" in compose_seat_contract(ws, "race", problem=titles[0], goal="g")
     with pytest.raises(ValueError, match="Unknown seat contract"):
         compose_seat_contract(ws, "worker", problem=titles[0])

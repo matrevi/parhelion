@@ -64,10 +64,10 @@ cross-Harness external workers on solid bidirectional Bézier lanes (pulses trav
   (`readonly` / `shared` modes available).
 - **HTTP control plane** — `GET /v1/agents/pool`, `POST /v1/agents/spawn|wait|directive|cleanup`,
   `POST /v1/agents/<id>/send|stop|report`, `GET /v1/agents/<id>/messages|inbox`; all bearer-token guarded.
-- **Role-scoped MCP** — orchestrator sees 15 `parhelion_*` tools, a worker sees 11
-  (`parhelion_agent_report` / `parhelion_agent_inbox`, no orchestration tools).
-  `parhelion_agent_spawn` rejects `driver == active_driver` (homogeneous subagents stay native),
-  and `parhelion_agent_wait` defaults to 25 s with a hard 45 s ceiling.
+- **Role-scoped MCP** — `opsb mcp list-tools` lists the catalog, and `--role` filters it.
+  Workers use `agent_report` and `agent_inbox` for progress and directives.
+  `agent_spawn` rejects `driver == active_driver` (homogeneous subagents stay native),
+  and `agent_wait` defaults to 25 s with a hard 45 s ceiling.
 - **Zero-poll UI** — the compact `agent_mesh` projection rides the existing 1 Hz `/v1/stream/hot` SSE frame;
   full message history is fetched only when a node is selected.
 
@@ -82,8 +82,8 @@ Design: [docs/v4/00-OVERVIEW.md](docs/v4/00-OVERVIEW.md) · release notes: [docs
   submit gate. Workers may only pick a level; the profile/experiment/timing/repeats options are rejected for them.
 - **Device broker** — one resident process on the device host executes jobs in WSPT order, owns the device lock,
   re-queues the remainder after a TLE and reaps dead tickets.
-- **Asynchronous MCP tests** — `parhelion_test` returns a request id within a couple of seconds and
-  `parhelion_test_wait` waits at most 45 s. Identical requests join or reuse a run. Finished runs reach the
+- **Asynchronous MCP tests** — `test` returns a request id within a couple of seconds and
+  `test_wait` waits at most 45 s. Identical requests join or reuse a run. Finished runs reach the
   requester's inbox as a `test_result`. The stdio MCP server handles requests on worker threads.
 - **Worker economy** — sprints default to one worker per problem (`mode=solo|dual|full`). A provider balance or
   quota fault suspends the driver once. Compaction follows the model window (30 %, clamped to 120k–400k tokens).

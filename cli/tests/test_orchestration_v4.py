@@ -101,7 +101,7 @@ def _make_contest(ws: Path, count: int) -> list[str]:
 
 def test_sprint_can_staff_a_chosen_subset_of_problems(env):
     from opsb_core.agents.sprint import start_sprint
-    from opsb_core.mcp.handlers_agents import tool_parhelion_sprint_start
+    from opsb_core.mcp.handlers_agents import tool_sprint_start
     ws, mgr = env
     titles = _make_contest(ws, 5)
     picked = start_sprint(mgr, ws, driver="deepseek", preview=True, problems=[titles[2], titles[0].lower()])
@@ -110,7 +110,7 @@ def test_sprint_can_staff_a_chosen_subset_of_problems(env):
     with pytest.raises(ValueError, match="Unknown problems"):
         start_sprint(mgr, ws, driver="deepseek", preview=True, problems=["Nope"])
     with pytest.raises(ValueError, match="list of problem titles"):
-        tool_parhelion_sprint_start({"problems": "Op0"}, ws)
+        tool_sprint_start({"problems": "Op0"}, ws)
 
 
 def test_sprint_modes_open_one_two_or_three_seats_per_problem(env):
@@ -140,10 +140,10 @@ def test_sprint_modes_open_one_two_or_three_seats_per_problem(env):
 
     bind_daemon_agent_manager(mgr)
     try:
-        via_tool = call_tool("parhelion_sprint_start", {"driver": "deepseek", "mode": "dual", "preview": True}, ws)
+        via_tool = call_tool("sprint_start", {"driver": "deepseek", "mode": "dual", "preview": True}, ws)
         assert via_tool["mode"] == "dual" and len(via_tool["assignments"]) == 28
         with pytest.raises(ValueError, match="mode"):
-            call_tool("parhelion_sprint_start", {"driver": "deepseek", "mode": "bogus"}, ws)
+            call_tool("sprint_start", {"driver": "deepseek", "mode": "bogus"}, ws)
     finally:
         bind_daemon_agent_manager(None)
 
@@ -415,7 +415,7 @@ def test_deliver_test_results_wakes_idle_unobserved_and_never_repeats(env, monke
 
     assert mgr.deliver_test_results(ws) == 2
     assert _wait(lambda: len(adapter.turns) == turns + 1 and store.get_agent(worker)["status"] == "idle")
-    assert f"parhelion_test_wait request_id={unseen}" in adapter.turns[-1]
+    assert f"test_wait request_id={unseen}" in adapter.turns[-1]
     msgs = [m for m in store.list_messages(agent_id=worker, limit=100) if m["kind"] == "test_result"]
     assert sorted(m["body"] for m in msgs) == ["Demo aaaaaaa standard finished 15/15"] * 2
     assert {m["direction"] for m in msgs} == {"orch_to_worker"}
@@ -499,14 +499,14 @@ def test_session_and_bench_author_briefs_fit_budget(env):
                                   worktree=op / ".worktrees" / "sprint-solo", branch="sprint-solo", agent_id="dee-1")
     body, card = brief.split("\n\nSTATE ", 1)
     assert len(body.encode("utf-8")) <= MAX_BRIEF_BYTES == 1500
-    for needle in ("parhelion_test_wait", "parhelion_submit_gate", "parhelion_squad", "parhelion_kb_query",
+    for needle in ("test_wait", "submit_gate", "squad", "kb_query",
                    "sprint-solo", "kernel.asc"):
         assert needle in body
-    assert body.index("parhelion_test ") < body.index("parhelion_test_wait") < body.index("parhelion_submit_gate")
+    assert body.index("test ") < body.index("test_wait") < body.index("submit_gate")
     # 4.3.0: the data-channel rule and the evidence classes must survive the byte cap; before the
     # fix a live worktree path plus an escape-lock line cut them off every worker brief.
     assert "(truncated)" not in body
-    assert "parhelion_report views only" in body and "online_receipt" in body
+    assert "report views only" in body and "online_receipt" in body
     assert card.startswith("Demo @ ")
     bench = compose_bench_author_brief(ws, "Demo")
     assert len(bench.encode("utf-8")) <= MAX_BRIEF_BYTES
@@ -516,8 +516,8 @@ def test_session_and_bench_author_briefs_fit_budget(env):
 def test_guides_use_async_test_tools_and_keep_strategy():
     from opsb_core.services.templates_md import PROBLEM_AGENTS_MD, WORKSPACE_AGENTS_MD
     for text in (PROBLEM_AGENTS_MD, WORKSPACE_AGENTS_MD):
-        assert "parhelion_test_plan" not in text and "profile" not in text.lower()
-    assert "parhelion_test_wait" in PROBLEM_AGENTS_MD and "`final`" in PROBLEM_AGENTS_MD
+        assert "test_plan" not in text and "profile" not in text.lower()
+    assert "test_wait" in PROBLEM_AGENTS_MD and "`final`" in PROBLEM_AGENTS_MD
     assert "`ssh`" in PROBLEM_AGENTS_MD and "`flock`" in PROBLEM_AGENTS_MD
     assert "frozen golden oracle" in PROBLEM_AGENTS_MD
     assert "three opening probes" in WORKSPACE_AGENTS_MD and "mode=solo" in WORKSPACE_AGENTS_MD

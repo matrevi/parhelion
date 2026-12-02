@@ -38,7 +38,7 @@ def test_legacy_profile_converts_and_migrates(ws):
     assert suite["suite_version"] == 0 and suite["version"] == 2
     assert suite["variants"][0]["tier"] == "final"
     assert suite["repeats"] == 4 and suite["warmup"] == 1 and suite["case_timeout"] == 600
-    assert set(suite) == suites.SUITE_FIELDS
+    assert set(suite) == suites.SUITE_FIELDS - {"judge_roster_aligned"}
     written = suites.migrate(ws, "Op")
     assert written["suite_version"] == 1 and written["updated_at"]
     assert suites.load_suite(ws, "Op")["suite_version"] == 1

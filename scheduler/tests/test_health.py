@@ -408,6 +408,7 @@ def test_preflight_rules_check_committed_tree_strip_comments_and_respect_max_mat
     subprocess.run(["git", "add", "kernel.asc"], cwd=repo, check=True)
     subprocess.run(["git", "commit", "-qm", "bad"], cwd=repo, check=True)
     sha_bad = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, text=True).strip()
+    subprocess.run(["git", "replace", sha_clean, sha_bad], cwd=repo, check=True)
 
     ph = tmp_path / "ph"
     ph.mkdir()
@@ -454,24 +455,44 @@ def test_preflight_rules_check_committed_tree_strip_comments_and_respect_max_mat
     clean_view = health.check(ws, "Op", sha_clean)
     assert clean_view["preflight_violations"] == []
 
-    bad_view = health.check(ws, "Op", sha_bad)
+    title = "Op" if layout == "unregistered" else "oP"
+    bad_view = health.check(ws, title, sha_bad)
     assert bad_view["checked"] is True and bad_view["status"] == "redline"
     ids = {v["rule_id"]: v["severity"] for v in bad_view["preflight_violations"]}
     assert ids == {"ban-standalone": "block", "max-one-hybrid": "block", "soft-warn": "warn"}
 
-    # Gate integration: exploit blocked, intent=probe & health_preflight_holds=False leave hint only
+    # Hard preflight blocks every intent, including probes and legacy advisory configurations.
     gate = SubmissionGate(ws)
     with mock.patch("scheduler.health.check", return_value=bad_view):
         blocked = gate._apply_health("Op", sha_bad, sha_clean, _stage())
         probed = gate._apply_health("Op", sha_bad, sha_clean, _stage(), probe=True)
     assert blocked.passed is False and blocked.code == "KERNEL_PREFLIGHT_BLOCK"
     assert "replace with fused entrypoint" in blocked.reason
-    assert probed.passed is True and "kernel pre-flight:" in probed.reason
+    assert probed.passed is False and probed.code == "KERNEL_PREFLIGHT_BLOCK"
 
     gate_hint_only = SubmissionGate(ws, config=GateConfig(health_preflight_holds=False))
     with mock.patch("scheduler.health.check", return_value=bad_view):
         hinted = gate_hint_only._apply_health("Op", sha_bad, sha_clean, _stage())
-    assert hinted.passed is True and "kernel pre-flight:" in hinted.reason
+    assert hinted.passed is False and hinted.code == "KERNEL_PREFLIGHT_BLOCK"
 
     from opsb_core.services import gate_view
     assert gate_view.safety_badge("KERNEL_PREFLIGHT_BLOCK") == "HOLD: PREFLIGHT"
+
+
+@pytest.mark.parametrize("repo_path", ["absolute", "relative", "symlink", "title"])
+def test_preflight_never_reads_repositories_outside_workspace(tmp_path, repo_path):
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    outside = tmp_path / "outside"
+    (outside / ".git").mkdir(parents=True)
+    title = "Op"
+    if repo_path == "title":
+        title = "../outside"
+    else:
+        (ws / "alias").symlink_to(outside, target_is_directory=True)
+        path = {"absolute": str(outside), "relative": "../outside", "symlink": "alias"}[repo_path]
+        (ws / "opsb.workspace.json").write_text(json.dumps({"problems": [{"title": title, "path": path}]}))
+
+    with mock.patch("scheduler.health.subprocess.run") as git:
+        assert health.check_preflight(ws, title, BASE) == []
+    git.assert_not_called()

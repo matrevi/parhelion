@@ -1,4 +1,4 @@
-"""`parhelion_test(compare=...)` reaches `opsb test --compare` and keeps paired requests apart."""
+"""`test(compare=...)` reaches `opsb test --compare` and keeps paired requests apart."""
 from __future__ import annotations
 
 
@@ -20,5 +20,5 @@ def test_paired_and_plain_requests_do_not_join_each_other():
 
 
 def test_schema_offers_compare_to_workers_and_orchestrators():
-    schema = next(t for t in TOOL_SCHEMAS if t["name"] == "parhelion_test")
+    schema = next(t for t in TOOL_SCHEMAS if t["name"] == "test")
     assert schema["inputSchema"]["properties"]["compare"]["type"] == "string"

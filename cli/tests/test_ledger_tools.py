@@ -1,4 +1,4 @@
-"""4.2 C #3 #4 (P06): ``parhelion_note``, ``parhelion_ledger``, ``parhelion_recall``, retest interception,
+"""4.2 C #3 #4 (P06): ``note``, ``ledger``, ``recall``, retest interception,
 near-duplicate filtering, failure fingerprints and the tool registration contract.
 
 Everything runs on temporary workspaces and fake records; no model API, daemon, device or real contest data.
@@ -70,10 +70,10 @@ def contest(tmp_path):
 
 
 def _note(args: dict, ws: Path) -> dict:
-    return call_tool("parhelion_note", {"problem": "Op00", **args}, ws, role="worker", agent_id=WORKER)
+    return call_tool("note", {"problem": "Op00", **args}, ws, role="worker", agent_id=WORKER)
 
 
-# ---------------------------------------------------------------- #3 parhelion_note
+# ---------------------------------------------------------------- #3 note
 
 def test_note_writes_a_typed_entry_with_an_id(contest):
     ws = contest["ws"]
@@ -163,20 +163,20 @@ def test_worker_cannot_use_another_problem(contest):
     bus.create_agent({"agent_id": WORKER, "driver": "deepseek", "problem": "Op00", "worktree_mode": "readonly"})
     assert handlers_ledger.problem_of(ws, WORKER) == "Op00"
     with pytest.raises(PermissionError, match="staffed on Op00"):
-        call_tool("parhelion_note", {"problem": "Other", "type": "insight", "claim": "x"}, ws,
+        call_tool("note", {"problem": "Other", "type": "insight", "claim": "x"}, ws,
                   role="worker", agent_id=WORKER)
 
 
 
 def test_a_bound_worker_writes_its_own_ledger_without_naming_the_problem(contest):
-    """4.3.1: the first sprint's workers called parhelion_note without ``problem`` and got
+    """4.3.1: the first sprint's workers called note without ``problem`` and got
     "the problem of this call is unknown" although the bus knew their problem."""
     ws = contest["ws"]
     (ws / "state").mkdir(exist_ok=True)
     from opsb_core.agents.bus_store import AgentBusStore
     AgentBusStore(ws).create_agent({"agent_id": WORKER, "driver": "deepseek", "problem": "Op00",
                                     "worktree_mode": "readonly"})
-    out = call_tool("parhelion_note", {"type": "insight", "claim": "case 05 is the tail tile"}, ws,
+    out = call_tool("note", {"type": "insight", "claim": "case 05 is the tail tile"}, ws,
                     role="worker", agent_id=WORKER)
     assert out["ok"] and out["problem"] == "Op00"
     assert store.Ledger(ws, "Op00", WORKER).rows()[0]["claim"] == "case 05 is the tail tile"
@@ -270,7 +270,7 @@ def test_submit_gate_handler_reports_the_auto_generated_id(contest):
         "estimate": {"estimated_score": 75.0, "current_score": 72.0, "delta_expected": 3.0, "confidence_sigma": 1.0}}
     args = {"problem": "Op00", "sha": sha, "note": "Tile by 64", "enqueue": True}
     with mock.patch.object(handlers_bench, "invoke_bridge", return_value={"enqueued": True, "verdict": verdict}):
-        out = call_tool("parhelion_submit_gate", args, ws, role="worker", agent_id=WORKER)
+        out = call_tool("submit_gate", args, ws, role="worker", agent_id=WORKER)
     assert out["enqueued"] is True and out["ledger"]["auto"] is True
     assert out["ledger"]["id"] in out["ledger"]["note"] and out["ledger"]["id"].startswith("L-")
 
@@ -301,22 +301,22 @@ def _seed_ledger(ws: Path) -> dict[str, str]:
 def test_ledger_views_one_line_per_entry_with_ids(contest):
     ws = contest["ws"]
     ids = _seed_ledger(ws)
-    open_view = call_tool("parhelion_ledger", {"problem": "Op00", "view": "open"}, ws, role="worker", agent_id=WORKER)
+    open_view = call_tool("ledger", {"problem": "Op00", "view": "open"}, ws, role="worker", agent_id=WORKER)
     assert open_view["matched"] == 2 and open_view["lines"][0].startswith(f"{ids['hyp']} hypothesis")
     assert ids["quiet"] in open_view["lines"][1]  # priority 1 first
-    failures = call_tool("parhelion_ledger", {"problem": "Op00", "view": "failures"}, ws, role="worker",
+    failures = call_tool("ledger", {"problem": "Op00", "view": "failures"}, ws, role="worker",
                          agent_id=WORKER)
     assert any(line.startswith(ids["fail"]) for line in failures["lines"])
-    unexploited = call_tool("parhelion_ledger", {"problem": "Op00", "view": "unexploited"}, ws, role="worker",
+    unexploited = call_tool("ledger", {"problem": "Op00", "view": "unexploited"}, ws, role="worker",
                            agent_id=WORKER)
     assert [line.split()[0] for line in unexploited["lines"]] == [ids["ins"]]
-    case_view = call_tool("parhelion_ledger", {"problem": "Op00", "view": "case:03"}, ws, role="worker",
+    case_view = call_tool("ledger", {"problem": "Op00", "view": "case:03"}, ws, role="worker",
                           agent_id=WORKER)
     assert ids["fail"] in " ".join(case_view["lines"])
-    since = call_tool("parhelion_ledger", {"problem": "Op00", "view": f"since:{ids['hyp']}"}, ws, role="worker",
+    since = call_tool("ledger", {"problem": "Op00", "view": f"since:{ids['hyp']}"}, ws, role="worker",
                       agent_id=WORKER)
     assert since["matched"] >= 1 and ids["hyp"] not in " ".join(since["lines"])
-    bad = call_tool("parhelion_ledger", {"problem": "Op00", "view": "everything"}, ws, role="worker", agent_id=WORKER)
+    bad = call_tool("ledger", {"problem": "Op00", "view": "everything"}, ws, role="worker", agent_id=WORKER)
     assert bad["ok"] is False and "view must be" in bad["error"]
     assert handlers_ledger.row_line({"id": "L-0001", "type": "measurement", "value": 9.2, "unit": "us",
                                      "key": "test.min_us", "claim": "smoke"}, WORKER).startswith("L-0001 measurement")
@@ -325,7 +325,7 @@ def test_ledger_views_one_line_per_entry_with_ids(contest):
 def test_orchestrator_reads_a_workers_ledger(contest):
     ws = contest["ws"]
     ids = _seed_ledger(ws)
-    out = call_tool("parhelion_ledger", {"problem": "Op00", "worker": WORKER, "view": "open"}, ws,
+    out = call_tool("ledger", {"problem": "Op00", "worker": WORKER, "view": "open"}, ws,
                     role="orchestrator")
     assert ids["hyp"] in " ".join(out["lines"]) and out["worker"] == WORKER
 
@@ -333,7 +333,7 @@ def test_orchestrator_reads_a_workers_ledger(contest):
 def test_recall_returns_snippets_with_their_source(contest):
     ws = contest["ws"]
     ids = _seed_ledger(ws)
-    hits = call_tool("parhelion_recall", {"problem": "Op00", "query": "double buffer DMA"}, ws,
+    hits = call_tool("recall", {"problem": "Op00", "query": "double buffer DMA"}, ws,
                      role="worker", agent_id=WORKER)
     assert hits["ok"] and hits["count"] >= 1
     sources = [h["source"] for h in hits["results"]]
@@ -369,7 +369,7 @@ def test_recall_indexes_handoffs_and_session_logs_read_only(contest, monkeypatch
     assert all(not str(p).startswith(str(logs)) for p in cache.rglob("*"))
     assert recall.search(ws, "Op00", WORKER, "  ") == []
     with pytest.raises(ValueError, match="query"):
-        call_tool("parhelion_recall", {"problem": "Op00", "query": " "}, ws, role="worker", agent_id=WORKER)
+        call_tool("recall", {"problem": "Op00", "query": " "}, ws, role="worker", agent_id=WORKER)
 
 
 # ---------------------------------------------------------------- retest interception and near duplicates
@@ -390,7 +390,7 @@ def test_retest_of_a_formal_run_returns_it_without_queueing(contest):
     store.Ledger(ws, "Op00", WORKER).append("experiment", {"claim": "tile 64 better", "sha": sha,
                                                             "outcome": "better", "test_run_id": "r" * 32},
                                              ekey=f"test:{'ab' * 16}:experiment")
-    out = call_tool("parhelion_test", {"problem": "Op00", "sha": sha, "level": "standard"}, ws,
+    out = call_tool("test", {"problem": "Op00", "sha": sha, "level": "standard"}, ws,
                     role="worker", agent_id=WORKER)
     assert out["intercepted"] is True and out["request_id"] == "ab" * 16
     assert out["ledger_ids"] and out["ledger_ids"][0].endswith("L-0001")
@@ -415,7 +415,7 @@ def test_near_duplicate_diff_is_reported_with_its_ledger_id(contest):
     assert found["similarity"] >= retest.SIMILARITY
     with mock.patch.object(handlers_bench.test_runs, "submit", return_value={"request_id": "m" * 32,
                                                                             "status": "queued"}) as submit:
-        out = call_tool("parhelion_test", {"problem": "Op00", "sha": contest["near"]}, ws, role="worker",
+        out = call_tool("test", {"problem": "Op00", "sha": contest["near"]}, ws, role="worker",
                         agent_id=WORKER)
     assert submit.called and out["request_id"] == "m" * 32 and "intercepted" not in out
     adv = out.get("advisory_near_duplicate") or {}
@@ -442,7 +442,7 @@ def test_near_duplicate_lets_a_reasoned_rerun_through(contest):
     led.append("experiment", {"claim": "tile 64", "sha": contest["tile"], "outcome": "worse"}, source="platform")
     with mock.patch.object(handlers_bench.test_runs, "submit", return_value={"request_id": "n" * 32,
                                                                             "status": "queued"}) as submit:
-        out = call_tool("parhelion_test", {"problem": "Op00", "sha": contest["near"],
+        out = call_tool("test", {"problem": "Op00", "sha": contest["near"],
                                             "reason": "the second return value changes the tail case"}, ws,
                         role="worker", agent_id=WORKER)
     assert submit.called and out["request_id"] == "n" * 32 and "intercepted" not in out
@@ -493,7 +493,7 @@ def test_test_tool_carries_the_budget_warning(contest):
                                   "scope": {"cases": ["03"], "bucket": "memory"}}, source="platform")
     with mock.patch.object(handlers_bench.test_runs, "submit", return_value={"request_id": "q" * 32,
                                                                             "status": "queued"}):
-        out = call_tool("parhelion_test", {"problem": "Op00", "sha": contest["tile"], "cases": ["03"],
+        out = call_tool("test", {"problem": "Op00", "sha": contest["tile"], "cases": ["03"],
                                             "force_rerun": True, "reason": "measure the new tile size"}, ws,
                         role="worker", agent_id=WORKER)
     assert out["request_id"] == "q" * 32 and out["warnings"]
@@ -503,7 +503,7 @@ def test_test_tool_carries_the_budget_warning(contest):
 # ---------------------------------------------------------------- registration contract
 
 def test_new_tools_are_registered_in_schema_handler_and_roles():
-    names = ("parhelion_note", "parhelion_ledger", "parhelion_recall")
+    names = ("note", "ledger", "recall")
     schema_names = [s["name"] for s in TOOL_SCHEMAS]
     assert len(schema_names) == len(set(schema_names))
     for name in names:
@@ -512,29 +512,29 @@ def test_new_tools_are_registered_in_schema_handler_and_roles():
         assert is_tool_allowed_for_role(name, "worker") and is_tool_allowed_for_role(name, "orchestrator")
         assert name in {t["name"] for t in list_tool_schemas(role="worker")}
     schema = {s["name"]: s for s in TOOL_SCHEMAS}
-    assert schema["parhelion_note"]["inputSchema"]["required"] == ["type"]
-    assert "hypothesis_id" in schema["parhelion_submit_gate"]["inputSchema"]["properties"]
-    assert "predicted_effect" in schema["parhelion_submit_gate"]["inputSchema"]["properties"]
-    assert "force_rerun" in schema["parhelion_test"]["inputSchema"]["properties"]
-    assert "detail" in schema["parhelion_status"]["inputSchema"]["properties"]
+    assert schema["note"]["inputSchema"]["required"] == ["type"]
+    assert "hypothesis_id" in schema["submit_gate"]["inputSchema"]["properties"]
+    assert "predicted_effect" in schema["submit_gate"]["inputSchema"]["properties"]
+    assert "force_rerun" in schema["test"]["inputSchema"]["properties"]
+    assert "detail" in schema["status"]["inputSchema"]["properties"]
 
 
 def test_tool_arguments_match_the_handlers(contest):
     """Every property the schema promises is passed straight through to the handler's argument key."""
     ws = contest["ws"]
     schema = {s["name"]: s for s in TOOL_SCHEMAS}
-    props = set(schema["parhelion_note"]["inputSchema"]["properties"])
+    props = set(schema["note"]["inputSchema"]["properties"])
     assert props <= set(handlers_ledger.FIELD_KEYS) | {"type", "id", "problem", "worker"}
     assert {"view", "problem", "worker", "limit", "offset", "cursor"} == set(
-        schema["parhelion_ledger"]["inputSchema"]["properties"])
+        schema["ledger"]["inputSchema"]["properties"])
     assert {"query", "scope", "ids", "limit", "problem", "worker", "refresh"} == set(
-        schema["parhelion_recall"]["inputSchema"]["properties"])
-    out = call_tool("parhelion_ledger", {"problem": "Op00", "worker": WORKER, "limit": 5}, ws)
+        schema["recall"]["inputSchema"]["properties"])
+    out = call_tool("ledger", {"problem": "Op00", "worker": WORKER, "limit": 5}, ws)
     assert out["ok"] is True
 
 
 def test_ledger_schema_enum_matches_the_model():
     schema = {s["name"]: s for s in TOOL_SCHEMAS}
-    assert set(schema["parhelion_note"]["inputSchema"]["properties"]["type"]["enum"]) <= set(model.TYPES)
-    assert set(schema["parhelion_note"]["inputSchema"]["properties"]["status"]["enum"]) <= set(model.HYPOTHESIS_STATUS)
-    assert set(schema["parhelion_note"]["inputSchema"]["properties"]["confidence"]["enum"]) == {"inferred", "speculative"}
+    assert set(schema["note"]["inputSchema"]["properties"]["type"]["enum"]) <= set(model.TYPES)
+    assert set(schema["note"]["inputSchema"]["properties"]["status"]["enum"]) <= set(model.HYPOTHESIS_STATUS)
+    assert set(schema["note"]["inputSchema"]["properties"]["confidence"]["enum"]) == {"inferred", "speculative"}

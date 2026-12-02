@@ -22,7 +22,7 @@ from opsb_core.knowledge.query import (  # noqa: E402
 )
 from opsb_core.knowledge.seeding import ensure_triad_kb_seeded  # noqa: E402
 from opsb_core.knowledge.store import VALID_PILLARS  # noqa: E402
-from opsb_core.mcp.handlers_kb import tool_parhelion_kb_query  # noqa: E402
+from opsb_core.mcp.handlers_kb import tool_kb_query  # noqa: E402
 
 PROCESS_CARD_IDS = (
     "COM-process-latest-state-change",
@@ -240,7 +240,7 @@ def test_query_brief_marks_local_only_hardware_as_pending(tmp_path: Path) -> Non
         digest = format_prompt_cache_digest(q, max_chars=2400)
         assert "|ev=local:1" in digest and "待验证" in digest
 
-        brief = tool_parhelion_kb_query({"pillar": "hardware", "text": "uniqueclaim"}, tmp_path)
+        brief = tool_kb_query({"pillar": "hardware", "text": "uniqueclaim"}, tmp_path)
         row = brief["results"][0]
         assert row["validation"] == "pending"
         assert row["evidence"] == {"local": 1, "paired": 0, "online_receipt": 0}
@@ -270,7 +270,7 @@ def test_process_cards_seed_idempotently_and_keep_edited_files(tmp_path: Path) -
         missing.unlink()
         index_path = home / "community" / "index.json"
         original_index = index_path.read_bytes()
-        tool_parhelion_kb_query({"pillar": "community"}, tmp_path)
+        tool_kb_query({"pillar": "community"}, tmp_path)
         assert missing.read_bytes() == template_body
         assert index_path.read_bytes() == original_index
         assert edited.read_text(encoding="utf-8") == "EDITED BY THE TEAM\n"
@@ -319,7 +319,7 @@ def test_evidence_class_vocabulary_is_pinned_for_p27() -> None:
     from opsb_core.mcp.schemas import TOOL_SCHEMAS
 
     assert handlers_kb.EVIDENCE_CLASSES is EVIDENCE_CLASSES  # one definition on this branch
-    for name in ("parhelion_kb_record", "parhelion_kb_feedback"):
+    for name in ("kb_record", "kb_feedback"):
         schema = next(t for t in TOOL_SCHEMAS if t["name"] == name)
         assert schema["inputSchema"]["properties"]["evidence_class"]["enum"] == ["local", "paired", "online_receipt"]
 

@@ -1,6 +1,8 @@
 """Durable stdlib SQLite (WAL) store for Multi-Harness Agent Mesh state & message bus."""
 from __future__ import annotations
 
+from contextlib import closing
+
 import json
 import os
 import sqlite3
@@ -70,6 +72,29 @@ CREATE TABLE IF NOT EXISTS messages (
 
 CREATE INDEX IF NOT EXISTS idx_messages_agent_seq ON messages (agent_id, seq);
 CREATE INDEX IF NOT EXISTS idx_messages_epoch ON messages (epoch);
+
+CREATE TABLE IF NOT EXISTS board_messages (
+    seq INTEGER PRIMARY KEY AUTOINCREMENT,
+    scope TEXT NOT NULL,
+    author_id TEXT NOT NULL,
+    author_role TEXT NOT NULL,
+    tag TEXT NOT NULL,
+    mentions_json TEXT NOT NULL DEFAULT '[]',
+    body TEXT NOT NULL,
+    meta_json TEXT NOT NULL DEFAULT '{}',
+    created_at TEXT NOT NULL,
+    epoch REAL NOT NULL,
+    event_key TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_board_scope_seq ON board_messages (scope COLLATE NOCASE, seq);
+CREATE INDEX IF NOT EXISTS idx_board_tag_seq ON board_messages (tag, seq);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_board_event_key ON board_messages (event_key);
+CREATE TABLE IF NOT EXISTS board_cursors (
+    agent_id TEXT PRIMARY KEY,
+    last_read_seq INTEGER NOT NULL DEFAULT 0,
+    pending_wake_seq INTEGER NOT NULL DEFAULT 0,
+    updated_at TEXT NOT NULL
+);
 """
 
 
@@ -237,6 +262,98 @@ class AgentBusStore:
                 return [_row_to_agent(r) for r in rows]
             finally:
                 conn.close()
+
+    @staticmethod
+    def _board_row(row: sqlite3.Row) -> dict[str, Any]:
+        result = dict(row)
+        result["mentions"] = json.loads(result.pop("mentions_json"))
+        result["meta"] = json.loads(result.pop("meta_json"))
+        return result
+
+    @staticmethod
+    def _mark_board_cursor(conn, agent_id: str, field: str, seq: int) -> None:
+        conn.execute(
+            f"""INSERT INTO board_cursors (agent_id, {field}, updated_at) VALUES (?, ?, ?)
+                ON CONFLICT(agent_id) DO UPDATE SET
+                    {field} = max(board_cursors.{field}, excluded.{field}),
+                    updated_at = excluded.updated_at""",
+            (agent_id, int(seq), _cfg.utc_now().isoformat()),
+        )
+
+    def append_board_message(self, *, scope, author_id, author_role, tag, body,
+                             mentions=None, meta=None, event_key=None, targets=()):
+        with closing(self._connect()) as conn, conn:
+            row = conn.execute(
+                """INSERT INTO board_messages
+                   (scope, author_id, author_role, tag, body, mentions_json, meta_json, created_at, epoch, event_key)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                   ON CONFLICT(event_key) DO NOTHING RETURNING *""",
+                (scope, author_id, author_role, tag, body, json.dumps(mentions or []),
+                 json.dumps(meta or {}), _cfg.utc_now().isoformat(), time.time(), event_key),
+            ).fetchone()
+            if row is None:
+                existing = conn.execute("SELECT * FROM board_messages WHERE event_key = ?", (event_key,)).fetchone()
+                return {**self._board_row(existing), "duplicate": True}
+            for agent_id in targets:
+                self._mark_board_cursor(conn, agent_id, "pending_wake_seq", row["seq"])
+            return self._board_row(row)
+
+    def list_board_messages(self, *, since=0, scope=None, tags=None, limit=30, seqs=None, include_global=True,
+                            tail=False, before=None):
+        clauses, params = ["author_role != 'model'"], []
+        if seqs is None:
+            clauses.append("seq > ?")
+            params.append(int(since))
+        else:
+            if not seqs:
+                return []
+            clauses.append("seq IN (" + ",".join("?" for _ in seqs) + ")")
+            params.extend(int(seq) for seq in seqs)
+        if scope:
+            clauses.append("(scope = ? COLLATE NOCASE OR (? AND scope = 'global'))")
+            params.extend((str(scope), bool(include_global)))
+        elif not include_global:
+            clauses.append("scope != 'global'")
+        if tags:
+            tags = [tags] if isinstance(tags, str) else list(tags)
+            clauses.append("tag IN (" + ",".join("?" for _ in tags) + ")")
+            params.extend(str(tag).upper() for tag in tags)
+        if before is not None:
+            clauses.append("seq < ?")
+            params.append(int(before))
+        params.append(-1 if limit is None else max(1, int(limit)))
+        order = "DESC" if tail else "ASC"
+        query = "SELECT * FROM board_messages WHERE " + " AND ".join(clauses) + f" ORDER BY seq {order} LIMIT ?"
+        with closing(self._connect()) as conn:
+            messages = [self._board_row(row) for row in conn.execute(query, params)]
+        return messages[::-1] if tail else messages
+
+    def latest_board_seq(self) -> int:
+        with closing(self._connect()) as conn:
+            return conn.execute("SELECT coalesce(max(seq), 0) FROM board_messages").fetchone()[0]
+
+    def has_board_message(self, event_key: str) -> bool:
+        with closing(self._connect()) as conn:
+            return conn.execute("SELECT 1 FROM board_messages WHERE event_key = ?", (event_key,)).fetchone() is not None
+
+    def get_board_cursor(self, agent_id: str) -> dict[str, Any]:
+        with closing(self._connect()) as conn:
+            row = conn.execute("SELECT * FROM board_cursors WHERE agent_id = ?", (agent_id,)).fetchone()
+            return dict(row) if row else {"agent_id": agent_id, "last_read_seq": 0, "pending_wake_seq": 0}
+
+    def mark_board_read(self, agent_id: str, seq: int) -> None:
+        with closing(self._connect()) as conn, conn:
+            self._mark_board_cursor(conn, agent_id, "last_read_seq", seq)
+
+    def mark_board_pending_wake(self, agent_id: str, seq: int) -> None:
+        with closing(self._connect()) as conn, conn:
+            self._mark_board_cursor(conn, agent_id, "pending_wake_seq", seq)
+
+    def list_pending_board_wakes(self) -> list[dict[str, Any]]:
+        with closing(self._connect()) as conn:
+            return [dict(row) for row in conn.execute(
+                "SELECT * FROM board_cursors WHERE pending_wake_seq > last_read_seq ORDER BY pending_wake_seq"
+            )]
 
     def append_message(
         self,

@@ -7,7 +7,7 @@ supply are the ones P06 introduced:
 
 - the fixed rules block (contest guide, admin directives, platform rules) — a replay has no workspace;
 - the extended state card (per-case speedup, gap to tbest, targets) — the logged STATE block stands in;
-- model-authored entries (insights, failures, decisions) — those sessions predate ``parhelion_note``;
+- model-authored entries (insights, failures, decisions) — those sessions predate ``note``;
 - the worktree block (``git status``, ``git diff --stat``, edited paths) — a replay has no worktree.
 
 So the replay measures the seed's *composition* (order, caps, the action directive, the raw tail) on the

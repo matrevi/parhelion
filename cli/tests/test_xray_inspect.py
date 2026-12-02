@@ -14,7 +14,7 @@ if _CLI_DIR not in sys.path:
 
 from opsb_core.agents import seat_environment
 from opsb_core.agents.bus_store import AgentBusStore
-from opsb_core.mcp.handlers_xray import tool_parhelion_inspect
+from opsb_core.mcp.handlers_xray import tool_inspect
 from opsb_core.services.xray_inspect import (
     AIV_L1I_REDLINE_BYTES,
     MAX_BYTES,
@@ -205,7 +205,7 @@ def test_inspect_stage_breakdown_merges_pmu_cold3_and_report(tmp_path: Path, mon
     assert _json_len(res) <= MAX_BYTES
 
 
-def test_handler_parhelion_inspect_scoping_and_validation(tmp_path: Path, monkeypatch) -> None:
+def test_handler_inspect_scoping_and_validation(tmp_path: Path, monkeypatch) -> None:
     monkeypatch.setenv("PARHELION_HOME", str(tmp_path / "ph"))
     ws, _, _ = _make_workspace_with_repo(tmp_path, title="OpAlpha")
     AgentBusStore(ws).create_agent({
@@ -217,10 +217,10 @@ def test_handler_parhelion_inspect_scoping_and_validation(tmp_path: Path, monkey
 
     # Invalid kind -> ValueError
     with pytest.raises(ValueError, match="kind"):
-        tool_parhelion_inspect({"kind": "invalid"}, ws)
+        tool_inspect({"kind": "invalid"}, ws)
 
     # Worker omits problem -> auto-filled from bus record
-    auto = tool_parhelion_inspect(
+    auto = tool_inspect(
         {"kind": "history_diff", "_worker_request": True, "_caller_agent_id": "cod-alpha"},
         ws,
     )
@@ -229,17 +229,17 @@ def test_handler_parhelion_inspect_scoping_and_validation(tmp_path: Path, monkey
 
     # Worker queries another problem -> PermissionError
     with pytest.raises(PermissionError):
-        tool_parhelion_inspect(
+        tool_inspect(
             {"kind": "elf", "problem": "OpBeta", "_worker_request": True, "_caller_agent_id": "cod-alpha"},
             ws,
         )
 
     # Worker without agent_id -> PermissionError
     with pytest.raises(PermissionError):
-        tool_parhelion_inspect({"kind": "elf", "problem": "OpAlpha", "_worker_request": True}, ws)
+        tool_inspect({"kind": "elf", "problem": "OpAlpha", "_worker_request": True}, ws)
 
     # kind="sdk" does not require problem even for workers
-    sdk_res = tool_parhelion_inspect(
+    sdk_res = tool_inspect(
         {"kind": "sdk", "query": "16KB", "_worker_request": True, "_caller_agent_id": "cod-alpha"},
         ws,
     )
@@ -248,7 +248,7 @@ def test_handler_parhelion_inspect_scoping_and_validation(tmp_path: Path, monkey
 
     # Orchestrator without problem on non-sdk kind -> ValueError
     with pytest.raises(ValueError, match="problem"):
-        tool_parhelion_inspect({"kind": "elf"}, ws)
+        tool_inspect({"kind": "elf"}, ws)
 
 
 def test_inspect_elf_nm_parsing_and_empty_stage_breakdown(tmp_path: Path, monkeypatch) -> None:

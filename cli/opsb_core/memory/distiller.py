@@ -624,7 +624,7 @@ def distill_from_ledger_row(
     model_family: str = "",
     history: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any] | None:
-    """Fast zero-LLM hook for parhelion_note / on_test_settled / on_receipt; never raises."""
+    """Fast zero-LLM hook for note / on_test_settled / on_receipt; never raises."""
     try:
         rtype = str(row.get("type") or "").strip().lower()
         ev_type = "explicit_insight" if rtype in ("insight", "constraint", "failure") else (

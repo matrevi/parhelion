@@ -2,10 +2,10 @@
 
 Three boundaries trigger a compaction:
 
-``test_terminal``   a ``standard`` or ``final`` ``parhelion_test`` run of this worker reached a terminal
+``test_terminal``   a ``standard`` or ``final`` ``test`` run of this worker reached a terminal
                     state (lightweight ``build``, ``probe`` and ``smoke`` runs do not trigger compaction);
 ``judged``          a judge receipt arrived (a hypothesis just got its conclusion);
-``stage_boundary``  the worker filed a stage report (``parhelion_agent_report``).
+``stage_boundary``  the worker filed a stage report (``agent_report``).
 
 A boundary only acts once the context is at least ``agents.compact_floor_percent`` of the threshold
 (default 40%), so a worker does not pay for a handoff after every short turn. Boundary compaction is

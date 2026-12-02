@@ -116,7 +116,7 @@ def test_elf_guard_ok_warn_redline_transitions(tmp_path: Path, isolated_parhelio
     assert res_warn["status"] == "warn"
     warn_codes = {a["code"] for a in res_warn["alerts"]}
     assert {"ICACHE_TEXT_WARN", "ELF_OBJECT_WARN", "COMPILE_TIME_WARN", "TEMPLATE_COUNT_WARN"} <= warn_codes
-    assert all(a["severity"] == "warn" for a in res_warn["alerts"])
+    assert all(a["severity"] == ("info" if a["code"] == "ELF_OBJECT_WARN" else "warn") for a in res_warn["alerts"])
 
     _write_run(
         ws,
@@ -140,6 +140,7 @@ def test_elf_guard_ok_warn_redline_transitions(tmp_path: Path, isolated_parhelio
     assert {"ICACHE_TEXT_BLOAT", "ELF_OBJECT_BLOAT", "COMPILE_TIME_TLE_RISK", "TEMPLATE_EXPLOSION"} <= red_codes
     icache_alert = next(a for a in res_red["alerts"] if a["code"] == "ICACHE_TEXT_BLOAT")
     assert icache_alert["severity"] == "redline"
+    assert next(a for a in res_red["alerts"] if a["code"] == "ELF_OBJECT_BLOAT")["severity"] == "info"
     assert "noinline" in icache_alert["suggested_kb_tags"]
 
 

@@ -241,6 +241,7 @@ struct AgentMeshHotState: Codable, Equatable {
     /// Drivers paused by a provider fault (balance, quota, auth); empty from older daemons.
     let suspensions: [DriverSuspension]
     let latestSeq: Int
+    let boardLatestSeq: Int?
     let ts: Double
 
     enum CodingKeys: String, CodingKey {
@@ -249,6 +250,7 @@ struct AgentMeshHotState: Codable, Equatable {
         case nativeSubagents = "native_subagents"
         case strategicAlerts = "strategic_alerts"
         case latestSeq = "latest_seq"
+        case boardLatestSeq = "board_latest_seq"
     }
 
     init(
@@ -261,6 +263,7 @@ struct AgentMeshHotState: Codable, Equatable {
         pulses: [AgentPulseHot],
         suspensions: [DriverSuspension] = [],
         latestSeq: Int,
+        boardLatestSeq: Int? = 0,
         ts: Double
     ) {
         self.orchestrator = orchestrator
@@ -272,6 +275,7 @@ struct AgentMeshHotState: Codable, Equatable {
         self.pulses = pulses
         self.suspensions = suspensions
         self.latestSeq = latestSeq
+        self.boardLatestSeq = boardLatestSeq
         self.ts = ts
     }
 
@@ -286,6 +290,7 @@ struct AgentMeshHotState: Codable, Equatable {
         pulses = try c.decodeIfPresent([AgentPulseHot].self, forKey: .pulses) ?? []
         suspensions = try c.decodeIfPresent([DriverSuspension].self, forKey: .suspensions) ?? []
         latestSeq = try c.decodeIfPresent(Int.self, forKey: .latestSeq) ?? 0
+        boardLatestSeq = try c.decodeIfPresent(Int.self, forKey: .boardLatestSeq) ?? 0
         ts = try c.decodeIfPresent(Double.self, forKey: .ts) ?? 0
     }
 }

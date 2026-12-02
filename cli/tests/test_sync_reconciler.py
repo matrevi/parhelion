@@ -17,7 +17,7 @@ for p in (str(CLI_DIR), str(REPO_ROOT)):
         sys.path.insert(0, p)
 
 from opsb_core.commands.queue_cmd import run_submit  # noqa: E402
-from opsb_core.mcp.handlers_bench import tool_parhelion_submit_gate  # noqa: E402
+from opsb_core.mcp.handlers_bench import tool_submit_gate  # noqa: E402
 from opsb_core.services.contest_service import index_submission_history  # noqa: E402
 from opsb_core.services.contest_service import displayed_score_bound, latest_score_evidence
 from opsb_core.services.judge_score_fetch import reconstruct_timing_score
@@ -291,8 +291,8 @@ def test_sync_error_dedup_across_jump_submit_cli_and_mcp(iso_home: Path, tmp_pat
         rc = run_submit(ns)
         assert rc == 4
 
-    # 3. MCP tool_parhelion_submit_gate blocks duplicate when enqueue=True and force=False
-    mcp_res = tool_parhelion_submit_gate(
+    # 3. MCP tool_submit_gate blocks duplicate when enqueue=True and force=False
+    mcp_res = tool_submit_gate(
         {"problem": "StridedSliceGrad", "sha": sha, "note": "mean ~ 76.5", "enqueue": True, "force": False},
         ws,
     )

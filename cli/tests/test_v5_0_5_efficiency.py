@@ -1,13 +1,13 @@
 """Regression tests for Parhelion v5.0.5 efficiency & reliability fixes.
 
 Covers:
-1. P0: Seated worker ``parhelion_squad(recipient="all")`` scopes to same-problem mates only,
+1. P0: Seated worker ``squad(recipient="all")`` scopes to same-problem mates only,
    preserving workspace-wide fan-out for the orchestrator and unseated workspace-level roles.
 2. P0: Gemini 4 Neon ``Individual quota reached`` / ``model capacity`` detection in
    ``PROVIDER_FAULT`` and ``AcpSessionClient.send_prompt()`` without false-triggering on normal turns.
 3. P1: Skipping boundary compaction on ``squad_turn`` and lightweight ``build`` / ``probe`` test
    completions, plus verifying ``agents.compact_tokens`` and ``agents.compact_floor_percent``.
-4. ``parhelion_test`` with ``force_rerun=True`` + ``reason`` propagating ``remeasure=True``.
+4. ``test`` with ``force_rerun=True`` + ``reason`` propagating ``remeasure=True``.
 """
 from __future__ import annotations
 
@@ -301,9 +301,9 @@ def test_deliver_test_results_notes_boundary_only_for_standard_and_final(mesh, m
         assert runner._should_compact() is True and runner.compact_reason == "test_terminal"
 
 
-# ---------------------------------------------------------------- 4. parhelion_test force_rerun propagation
+# ---------------------------------------------------------------- 4. test force_rerun propagation
 
-def test_parhelion_test_force_rerun_with_reason_sets_remeasure(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+def test_mcp_test_force_rerun_with_reason_sets_remeasure(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setenv("PARHELION_HOME", str(tmp_path / "phome"))
     ws = tmp_path / "ws"
     ws.mkdir()
@@ -319,7 +319,7 @@ def test_parhelion_test_force_rerun_with_reason_sets_remeasure(tmp_path: Path, m
     monkeypatch.setattr(handlers_bench, "_ledger_warnings", lambda *a, **k: [])
     monkeypatch.setattr(handlers_bench.test_runs, "submit", _fake_submit)
 
-    out = call_tool("parhelion_test", {
+    out = call_tool("test", {
         "problem": "OpA", "sha": "b" * 40, "level": "final",
         "force_rerun": True, "reason": "confirm clean NPU die after thermal spike",
     }, ws, role="orchestrator")

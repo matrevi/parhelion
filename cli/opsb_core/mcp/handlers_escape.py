@@ -3,12 +3,12 @@
 A worker may act only on the problem its bus record names; the orchestrator on every problem.
 The tools wrap the platform's own rules and change nothing else:
 
-- ``parhelion_escape_status``: every WA/RE receipt of the problem with its reproducer state
+- ``escape_status``: every WA/RE receipt of the problem with its reproducer state
   (scheduler.wa_repro: pending / reproduced / fixed), its reviewed-trial binding and whether that
   trial was spent, and the next step of the active lock;
-- ``parhelion_escape_rebind``: ``case_feedback.authorize_review_trial`` for the active lock. It
+- ``escape_rebind``: ``case_feedback.authorize_review_trial`` for the active lock. It
   binds a repair only while the bound one was neither submitted nor queued; a refusal writes nothing;
-- ``parhelion_escape_reproducer``: the receipt's variants and the exact ``parhelion_test`` calls.
+- ``escape_reproducer``: the receipt's variants and the exact ``test`` calls.
 """
 from __future__ import annotations
 
@@ -79,7 +79,7 @@ def _failed_receipts(workspace: Path, title: str) -> list[dict[str, Any]]:
             and re.fullmatch(r"[0-9a-f]{40}", str(r.get("sha") or ""))]
 
 
-def tool_parhelion_escape_status(args: dict[str, Any], workspace: Path) -> dict[str, Any]:
+def tool_escape_status(args: dict[str, Any], workspace: Path) -> dict[str, Any]:
     title = _title(workspace, args.get("problem"))
     _authorize(args, workspace, title)
     wa_repro = _scheduler()[3]
@@ -107,7 +107,7 @@ def tool_parhelion_escape_status(args: dict[str, Any], workspace: Path) -> dict[
             "locks": locks}
 
 
-def tool_parhelion_escape_rebind(args: dict[str, Any], workspace: Path) -> dict[str, Any]:
+def tool_escape_rebind(args: dict[str, Any], workspace: Path) -> dict[str, Any]:
     title = _title(workspace, args.get("problem"))
     _authorize(args, workspace, title)
     case_bench, case_feedback, _, _ = _scheduler()
@@ -125,13 +125,13 @@ def tool_parhelion_escape_rebind(args: dict[str, Any], workspace: Path) -> dict[
     evidence = {key: case_bench.formal_evidence(folder, repo, case_bench.read_doc(folder / "result.json"))
                 for key, folder in folders.items()}
     if not evidence["good"]:
-        return {"ok": False, "reason": f"{good_sha[:7]} has no formal run of the current suite; run parhelion_test first"}
+        return {"ok": False, "reason": f"{good_sha[:7]} has no formal run of the current suite; run test first"}
     review = str(args.get("review") or "").strip() or f"rebound via MCP by {args.get('_caller_agent_id') or 'orchestrator'}"
     result = case_feedback.authorize_review_trial(repo, folders["bad"], evidence["bad"], evidence["good"], state, review)
     return {**result, "trial_file": str(case_feedback.trial_path(folders["bad"], receipt))}
 
 
-def tool_parhelion_escape_reproducer(args: dict[str, Any], workspace: Path) -> dict[str, Any]:
+def tool_escape_reproducer(args: dict[str, Any], workspace: Path) -> dict[str, Any]:
     title = _title(workspace, args.get("problem"))
     _authorize(args, workspace, title)
     wa_repro = _scheduler()[3]
@@ -149,6 +149,6 @@ def tool_parhelion_escape_reproducer(args: dict[str, Any], workspace: Path) -> d
     return {"problem": title, "submission_id": receipt, "bad_sha": bad[:7], "state": view["state"],
             "variants": view["variants"], "reproduced_run": view.get("reproduced_run"),
             "failing_variants": view.get("failing_variants"),
-            "reproduce": {"tool": "parhelion_test", "arguments": {"problem": title, "sha": bad, "level": "final"}},
-            "verify_fix": {"tool": "parhelion_test", "arguments": {"problem": title, "sha": "<repair SHA>", "level": "final"}},
+            "reproduce": {"tool": "test", "arguments": {"problem": title, "sha": bad, "level": "final"}},
+            "verify_fix": {"tool": "test", "arguments": {"problem": title, "sha": "<repair SHA>", "level": "final"}},
             "next_step": wa_repro.next_step(view)}

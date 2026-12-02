@@ -1,6 +1,6 @@
 """Peer messages (4.2 F): a bounded envelope, attachments for long bodies, one merged delivery.
 
-``parhelion_squad`` sends a teammate an *envelope*: who it is for, the ledger ids it cites, a claim
+``squad`` sends a teammate an *envelope*: who it is for, the ledger ids it cites, a claim
 of at most ``CLAIM_MAX`` characters, one evidence reference and an optional ask. A body above
 ``ATTACH_MAX`` characters is written once to ``<workspace state>/peer/<msg_id>.md`` and only the
 claim and that path travel; a body whose lines repeat what the recipient already received keeps its

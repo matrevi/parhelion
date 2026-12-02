@@ -156,11 +156,11 @@ class AgentMeshHttpControlPlaneTests(unittest.TestCase):
                     status, worker_list = self._post(conn, f"/v1/mcp/worker/{aid}", rpc, headers)
                     self.assertEqual(status, 200)
                     worker_tools = {t["name"] for t in worker_list["result"]["tools"]}
-                    self.assertIn("parhelion_squad", worker_tools)
-                    self.assertNotIn("parhelion_harness_pool", worker_tools)
-                    self.assertIn("parhelion_agent_inbox", worker_tools)
+                    self.assertIn("squad", worker_tools)
+                    self.assertNotIn("harness_pool", worker_tools)
+                    self.assertIn("agent_inbox", worker_tools)
 
-                    # 8. Default endpoint (/v1/mcp) is the orchestrator surface with 23 tools.
+                    # 8. The default endpoint (/v1/mcp) exposes the orchestrator surface.
                     conn.request(
                         "POST",
                         "/v1/mcp",
@@ -170,8 +170,8 @@ class AgentMeshHttpControlPlaneTests(unittest.TestCase):
                     resp = conn.getresponse()
                     self.assertEqual(resp.status, 200)
                     orch_tools = {t["name"] for t in json.loads(resp.read().decode())["result"]["tools"]}
-                    self.assertEqual(len(orch_tools), 32)  # +3 ledger, +3 escape, +1 report, +1 spill_read (P13), +1 peek (P08), +squad (P27), +inspect (v5.0), +suite_propose (v5.1)
-                    self.assertIn("parhelion_harness_pool", orch_tools)
+                    self.assertEqual(len(orch_tools), 38)  # v5.7.0
+                    self.assertIn("harness_pool", orch_tools)
 
                     # 9. Stop is idempotent enough to report a terminal record over HTTP.
                     status, stopped = self._post(conn, f"/v1/agents/{aid}/stop", {}, headers)

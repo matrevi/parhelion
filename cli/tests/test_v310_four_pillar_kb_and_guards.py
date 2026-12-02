@@ -30,7 +30,7 @@ from opsb_core.knowledge import (  # noqa: E402
     record_kb_entry,
     record_kb_feedback,
 )
-from opsb_core.mcp.handlers_kb import tool_parhelion_kb_query, tool_parhelion_kb_record  # noqa: E402
+from opsb_core.mcp.handlers_kb import tool_kb_query, tool_kb_record  # noqa: E402
 from opsb_core.mcp.server import SERVER_INFO  # noqa: E402
 from scheduler.pairwise_anchor import evaluate_pairwise_anchor  # noqa: E402
 
@@ -59,7 +59,7 @@ class FourPillarKBAndV31Tests(unittest.TestCase):
                 self.assertEqual(legacy["pillar"], "hardware")
 
                 # Record a brand-new hardware law via MCP handler
-                rec = tool_parhelion_kb_record(
+                rec = tool_kb_record(
                     {
                         "pillar": "hardware",
                         "title": "Accel soc-a 64B Slot Stride Anti-False-Sharing",
@@ -81,7 +81,7 @@ class FourPillarKBAndV31Tests(unittest.TestCase):
                 self.assertEqual(ent["status"], "verified")
 
                 # Query specifically within hardware pillar via MCP
-                q = tool_parhelion_kb_query({"pillar": "hardware", "text": "64B", "limit": 5}, ws)
+                q = tool_kb_query({"pillar": "hardware", "text": "64B", "limit": 5}, ws)
                 ids = [e["id"] for e in q["results"]]
                 self.assertIn(ent["id"], ids)
 

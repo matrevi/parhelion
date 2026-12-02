@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// `parhelion_test` registry next to the server queue: problem, SHA, level, status, case progress
+/// `test` registry next to the server queue: problem, SHA, level, status, case progress
 /// and the queue / hold / end-to-end seconds of each run. A finished run expands to its digest,
 /// fetched on demand so the 1Hz hot frame stays small.
 struct TestRunRegistryView: View {

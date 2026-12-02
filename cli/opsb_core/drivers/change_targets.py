@@ -96,7 +96,7 @@ def section_files(targets: dict[str, Any]) -> str:
         else:
             lines.append(f"- `{row['path']}` ({row.get('changed') or 0} changed lines)")
     lines.append("These ranges show earlier changes. Explore other source and template files as needed. "
-                 "parhelion_status reports the score, per-case gap and queue.")
+                 "status reports the score, per-case gap and queue.")
     return "\n".join(lines)
 
 

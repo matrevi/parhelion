@@ -4,7 +4,7 @@ Definitions (one place, so later sprints are measured the same way):
 
 - context peak: max ``usage_update.used`` per worker log; compactions: handoff turns.
 - startup context: the last ``usage_update.used`` at or before the worker's first
-  ``parhelion_*`` tool call (the first sample after it when none precedes it).
+  platform tool call (the first sample after it when none precedes it).
 - ``cd`` shell calls: ``bash`` commands whose text starts with ``cd ``; bytes are the UTF-8
   size of the logged result; grouped by the first program after the ``cd`` chain.
 - inline Python: a ``bash`` command running ``python -c`` or a heredoc; it "reads JSON"
@@ -17,8 +17,8 @@ Definitions (one place, so later sprints are measured the same way):
 - re-reads: a read is a ``read`` tool call or a ``cat``/``sed``/``head``/``tail``/``nl``/``grep``
   shell segment naming files; after a cut it is a re-read when any of its paths was read
   before that cut. Reported against all reads and against post-cut reads.
-- re-tests: a ``parhelion_test`` after a cut whose ``(sha7, level)`` was requested before it.
-- comms (4.3 P27): ``parhelion_squad`` calls by worker seats, how many were workspace broadcasts
+- re-tests: a ``test`` after a cut whose ``(sha7, level)`` was requested before it.
+- comms (4.3 P27): ``squad`` calls by worker seats, how many were workspace broadcasts
   (``recipient``/``to`` == all) and the evidence class each message carried (``local``, ``paired``,
   ``online_receipt``, or ``legacy`` for a pre-P27 envelope with a bare string evidence). One call is
   one message: a broadcast counts once, because every recipient gets the same envelope class.
@@ -152,7 +152,7 @@ def worker_poll_metrics(logs: list[AgentLog], hours: float) -> dict[str, Any]:
     counts: collections.Counter[str] = collections.Counter()
     for log in logs:
         for call in log.tool_calls():
-            name = call.name.removeprefix("parhelion_")
+            name = call.short_name
             if call.is_platform and name in sources.WORKER_POLL_TOOLS:
                 counts[name] += 1
     total = sum(counts.values())
@@ -165,7 +165,7 @@ def tool_metrics(logs: list[AgentLog], hours: float) -> dict[str, Any]:
     sizes: dict[str, list[int]] = collections.defaultdict(list)
     for log in logs:
         for call in log.tool_calls():
-            sizes[call.name or "?"].append(call.result_bytes)
+            sizes[call.short_name or "?"].append(call.result_bytes)
     out = {}
     for name, vals in sorted(sizes.items(), key=lambda kv: -sum(kv[1])):
         out[name] = {"calls": len(vals), "per_hour": _rate(len(vals), hours), "result_bytes": sum(vals),
@@ -179,7 +179,7 @@ def comms_metrics(logs: list[AgentLog], hours: float) -> dict[str, Any]:
     broadcasts = sends = 0
     for log in logs:
         for call in log.tool_calls():
-            if not call.is_platform or call.name.removeprefix("parhelion_") != "squad":
+            if call.short_name != "squad":
                 continue
             args = call.args if isinstance(call.args, dict) else {}
             target = str(args.get("recipient") or args.get("to") or "").strip()

@@ -93,11 +93,11 @@ def extract_ideas(turns: Iterable[Turn]) -> list[Idea]:
         for call in t.tools:
             sha = str(call.args.get("sha") or "")[:7].lower()
             texts: list[tuple[str, str]] = [(m, "commit") for m in actions.commit_messages(call)]
-            if call.name == "parhelion_submit_gate":
+            if call.short_name == "submit_gate":
                 texts.append((actions.args_text(call, "note"), "gate_note"))
-            elif call.name == "parhelion_agent_report":
+            elif call.short_name == "agent_report":
                 texts.append((actions.args_text(call, "summary"), "report"))
-            elif call.name == "parhelion_kb_record":
+            elif call.short_name == "kb_record":
                 texts.append((actions.args_text(call, "title"), "kb_title"))
             elif call.name == "todo_write":
                 texts.extend((str(td.get("content") or ""), "todo") for td in call.args.get("todos") or []
@@ -152,7 +152,7 @@ def refuted(turns: list[Turn]) -> dict[str, dict[str, Any]]:
     for t in turns:
         for call in t.tools:
             body = actions.platform_result(call)
-            if call.name in ("parhelion_test", "parhelion_test_wait") and isinstance(body.get("digest"), dict):
+            if call.short_name in ("test", "test_wait") and isinstance(body.get("digest"), dict):
                 dg, sha = body["digest"], str(body.get("sha7") or "")[:7]
                 counts = (dg.get("summary") or {}).get("counts") or {}
                 speed = (dg.get("baseline") or {}).get("geomean_speedup")
@@ -160,7 +160,7 @@ def refuted(turns: list[Turn]) -> dict[str, dict[str, Any]]:
                     "slower" if isinstance(speed, (int, float)) and speed < SLOWER_THAN else "")
                 if why and sha:
                     out.setdefault(sha, {"why": why, "turn": t.index, "seq": call.seq})
-            elif call.name == "parhelion_submit_gate" and str(body.get("status_tag") or "") in NEGATIVE_GATE:
+            elif call.short_name == "submit_gate" and str(body.get("status_tag") or "") in NEGATIVE_GATE:
                 sha = str(body.get("short_sha") or call.args.get("sha") or "")[:7]
                 if sha:
                     out.setdefault(sha, {"why": "no_gain", "turn": t.index, "seq": call.seq})

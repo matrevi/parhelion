@@ -1,4 +1,4 @@
-"""MCP handlers of the experiment ledger: ``parhelion_note``, ``parhelion_ledger``, ``parhelion_recall``.
+"""MCP handlers of the experiment ledger: ``note``, ``ledger``, ``recall``.
 
 A worker writes to its own ledger of its own problem; the orchestrator names the problem and writes to
 the ``platform`` ledger (or to a worker's ledger with ``worker=``). The role check of ``mcp.tools``
@@ -103,7 +103,7 @@ def row_line(row: dict[str, Any], own: str = "") -> str:
     return f"{head}: {claim}{extra}"
 
 
-def tool_parhelion_ledger(args: dict[str, Any], workspace: Path) -> dict[str, Any]:
+def tool_ledger(args: dict[str, Any], workspace: Path) -> dict[str, Any]:
     """A named view of one ledger, one line per entry (#4); offset/cursor walk long views."""
     led, problem, owner = _ledger(args, Path(workspace), write=False)
     rows = led.rows()
@@ -192,7 +192,7 @@ def _scout_has_verifiable_citation(fields: dict[str, Any], workspace: Path, prob
     return False
 
 
-def tool_parhelion_note(args: dict[str, Any], workspace: Path) -> dict[str, Any]:
+def tool_note(args: dict[str, Any], workspace: Path) -> dict[str, Any]:
     """Write one model-authored entry (or update one through ``supersedes``/``id``) and return its id."""
     led, problem, owner = _ledger(args, Path(workspace), write=True)
     # Every field the caller passed reaches the validator, so a platform-owned field comes back as an
@@ -238,7 +238,7 @@ def tool_parhelion_note(args: dict[str, Any], workspace: Path) -> dict[str, Any]
             "warnings": budget.warnings(led.rows())}
 
 
-def tool_parhelion_recall(args: dict[str, Any], workspace: Path) -> dict[str, Any]:
+def tool_recall(args: dict[str, Any], workspace: Path) -> dict[str, Any]:
     """Search the ledger, handoffs, session log, or collective ThoughtCrystal mesh (scope='collective')."""
     role, agent_id = _caller(args)
     recall_scope = str(args.get("scope") or "local").strip().lower()

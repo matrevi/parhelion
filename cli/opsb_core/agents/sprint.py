@@ -80,22 +80,24 @@ def scout_seat(ws: Path, title: str, occupied: dict[tuple[str, str], dict[str, A
             "mode": "scout"}
 
 
-READONLY_SEAT_ROLES = frozenset({"scout", "recon", "bench_calibrator", "bench-author"})
+READONLY_SEAT_ROLES = frozenset({"scout", "recon", "bench_calibrator", "bench-author", "bench_reviewer"})
 
 
-def calibrator_seat(title: str, occupied: dict[tuple[str, str], dict[str, Any]]) -> dict[str, Any]:
+def calibrator_seat(title: str, occupied: dict[tuple[str, str], dict[str, Any]],
+                    *, role: str = "bench_calibrator") -> dict[str, Any]:
     """Read-only bench calibrator seat of one problem: ``calibrator`` while live, else ``calibrator-N``."""
-    name, n = "calibrator", 1
+    stem = "reviewer" if role == "bench_reviewer" else "calibrator"
+    name, n = stem, 1
     while (title, name) in occupied and occupied[(title, name)]["status"] in ("stopped", "error"):
         n += 1
-        name = f"calibrator-{n}"
+        name = f"{stem}-{n}"
     return {
         "seat": name,
-        "role": "bench_calibrator",
+        "role": role,
         "task": seat_plan.TASKS["calibration"] + DEVICE_HINT,
         "collab": "solo",
         "track": track_name(name),
-        "mode": "bench_calibrator",
+        "mode": role,
         "testable": True,
     }
 
@@ -324,8 +326,10 @@ def start_sprint(manager, workspace: Path, *, driver: str = "", preview: bool = 
     role = str(role or "").strip().lower()
     if role in ("bench-author", "calibration"):
         role = "bench_calibrator"
-    if role not in ("", "worker", "knowledge", "scout", "architect", "bench_calibrator"):
-        raise ValueError("role must be worker, knowledge, scout, architect or bench_calibrator")
+    if role == "bench-reviewer":
+        role = "bench_reviewer"
+    if role not in ("", "worker", "knowledge", "scout", "architect", "bench_calibrator", "bench_reviewer"):
+        raise ValueError("role must be worker, knowledge, scout, architect, bench_calibrator or bench_reviewer")
     if role == "scout" and not problems:
         raise ValueError("role=scout needs the problems to scout (the platform's scout request names them)")
     # 4.4 P34 / 5.1: seats use only the Harnesses the user ticked; without an explicit driver,
@@ -404,8 +408,8 @@ def start_sprint(manager, workspace: Path, *, driver: str = "", preview: bool = 
             if spec.get("role") == "scout":  # 4.4 P34: one read-only doc scout per problem and request
                 plans.append((spec, {**scout_seat(ws, problem["title"], occupied), "problem": problem}))
                 continue
-            if spec.get("role") in ("bench_calibrator", "bench-author", "calibration"):
-                plans.append((spec, {**calibrator_seat(problem["title"], occupied), "problem": problem}))
+            if spec.get("role") in ("bench_calibrator", "bench_reviewer"):
+                plans.append((spec, {**calibrator_seat(problem["title"], occupied, role=spec["role"]), "problem": problem}))
                 continue
             if spec.get("role") == "architect":  # 5.0 WP4: first-principles architect seat per problem
                 plans.append((spec, {**architect_seat(problem["title"], occupied), "problem": problem}))

@@ -173,7 +173,7 @@ def test_roi_sweep_uses_cached_scores_and_canonical_judgements(tmp_path):
                dict(shot, status="rejected", submission_id="s5"),
                dict(shot, title="Other", submission_id="s3", score=50)]
     receipts.ledger_path(tmp_path).write_text("".join(json.dumps(r) + "\n" for r in journal))
-    result = call_tool("parhelion_report", {"view": "sweep", "metric": "roi"}, tmp_path, role="orchestrator")
+    result = call_tool("report", {"view": "sweep", "metric": "roi"}, tmp_path, role="orchestrator")
     assert result["view"] == "sweep" and result["metric"] == "roi"
     assert result["columns"] == ["title", "wt", "score", "top5", "gap_top5_w", "shots", "pass_pct", "fail_streak"]
     assert result["problems"] == [["Op", 4, 0, 40, 160, 3, 33, 2], ["Other", 2, 50, 85, 70, 1, 100, 0],
@@ -184,12 +184,12 @@ def test_roi_sweep_keeps_highest_headroom_within_budget(tmp_path):
     live = {"题目" * 6 + str(i): {"our_score": 0, "frontier_top5": i / 2} for i in range(150)}
     _json(tmp_path / "results/scoring-evidence/live-board-tbest.json", {"problems": live})
     args = {"view": "sweep", "metric": "roi"}
-    result = call_tool("parhelion_report", args, tmp_path, role="orchestrator")
+    result = call_tool("report", args, tmp_path, role="orchestrator")
     gaps = [row[4] for row in result["problems"]]
     assert gaps == list(range(149, 149 - len(gaps), -1)) and 0 < len(gaps) < 150
     assert result["truncated"] and _size(result) <= 4096
-    assert _size(list_tool_schemas("orchestrator")) <= 14950
-    assert _size(list_tool_schemas("worker")) <= 13000
+    assert _size(list_tool_schemas("orchestrator")) <= 17_500  # v5.7.0: five new tool schemas
+    assert _size(list_tool_schemas("worker")) <= 13_500
 
 
 def test_macos_clone_failure_copies_database_and_wal_once(tmp_path, monkeypatch):

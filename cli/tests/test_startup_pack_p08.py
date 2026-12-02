@@ -63,7 +63,7 @@ def problem(env):
 
 def test_sections_carry_contract_path_workdir_and_budget(problem):
     ws, repo = problem
-    contract = "\n".join([f"# DemoOp · worker", "Goal: raise the score."] + ["Loop: parhelion_test ..."] * 40)
+    contract = "\n".join([f"# DemoOp · worker", "Goal: raise the score."] + ["Loop: test ..."] * 40)
     pack = sp.build(ws, "DemoOp", contract=contract, worktree=repo, branch="sprint-solo",
                     driver="deepseek", tokens=6000)
     text = pack["text"]
@@ -189,7 +189,7 @@ def test_session_brief_can_carry_the_pack_and_keeps_its_contract(problem):
     contract, rest = brief.split("## 2. Worktree", 1)
     assert len(contract.split("## 1. Task contract", 1)[1].encode("utf-8")) <= MAX_BRIEF_BYTES + 64
     assert "STATE DemoOp" in brief  # the platform card stays inside section 5
-    assert "parhelion_squad" in contract and "parhelion_test" in contract
+    assert "squad" in contract and "test" in contract
     assert str(repo.resolve()) in rest
 
 
@@ -198,7 +198,7 @@ def test_orchestrator_brief_does_not_treat_quota_as_a_gate(problem):
     brief = compose_contest_subagent_brief(ws)
     assert "quota is not a gate" in brief.lower()
     assert "quota gates" not in brief
-    assert "parhelion_squad" in brief  # the P14 envelope line survives
+    assert "squad" in brief  # the P14 envelope line survives
 
 
 def test_pack_size_enters_the_p03_meter(problem):

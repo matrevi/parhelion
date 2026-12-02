@@ -92,23 +92,25 @@ OPENING_HARD_CODES = frozenset({
 STAGE_NEXT_STEPS: dict[str, str] = {
     # S1 SAFETY
     "ESCAPE_ENV_MISMATCH": "verify local and judge environment parity, then use verify-escape or a reviewed trial",
-    "CORRUPT_RESULT_JSON": "re-run parhelion_test level=final for this SHA so result.json parses",
+    "CORRUPT_RESULT_JSON": "re-run test level=final for this SHA so result.json parses",
     "UNRESOLVED_SHA": "commit the change and hand over the full `git rev-parse HEAD` SHA",
     "SHA_MISMATCH": "hand over the SHA whose tree the validation really ran on",
     "GIT_TREE_MISMATCH": "commit the working-tree change, then re-run the validation on that commit",
-    "MISSING_LOG": "re-run parhelion_test level=final to produce validation.log",
-    "REFERENCE_SUITE_REQUIRED": "run parhelion_test level=final with the reference scheme",
+    "MISSING_LOG": "re-run test level=final to produce validation.log",
+    "REFERENCE_SUITE_REQUIRED": "run test level=final with the reference scheme",
     "FAST_LANE_ONLY": "run the full suite (level standard or final), not the fast lane",
-    "MISSING_EXTENDED_PASSED": "run parhelion_test level=final; EXTENDED_PASSED is required",
+    "MISSING_EXTENDED_PASSED": "run test level=final; EXTENDED_PASSED is required",
     "NONZERO_MISMATCH": "fix the mismatching cases and re-test",
     "GATE_BAD_LANES": "make the lanes deterministic (GATE_BAD bad=0) and re-test",
     "NON_DETERMINISTIC_GATE": "remove the non-determinism and re-test until GATE_DET identical=True",
     "STRESS_FAILURES": "fix the stress-case failures and re-test",
     "MISSING_CROSS_CORE_STRESS": "add a cross-core/barrier stress run (SetAtomicAdd/SyncAll) and re-test",
     "JUDGE_COMPILE_FAILED": "make the SHA compile with the judge toolchain, then re-test",
-    "KERNEL_PREFLIGHT_BLOCK": "fix the blocked source pattern flagged by kernel_preflight_rules and re-test",
+    "KERNEL_PREFLIGHT_BLOCK": "fix the flagged source rule and re-test the new SHA",
+    "PROBLEM_BUDGET_EXCEEDED": "wait for the problem's rolling 24-hour budget to reopen",
     # S2 NOISE_FLOOR
     "OPERATOR_SKIPPED": "clear the operator skip to make this SHA eligible again",
+    "APPROVAL_REQUIRED": "request review for the exact SHA using submit_gate with enqueue=true",
     "ALREADY_ACTIVE_ON_BOARD": "this SHA is already the board entry: change it, or re-roll with intent=probe",
     "BELOW_NOISE_FLOOR": "add a paired measurement that clears the floor, or send this SHA as intent=probe",
     "BELOW_BEST_IN_RESTORE": "land a SHA above the best, or send this SHA as intent=probe",
@@ -133,7 +135,7 @@ def with_next_step(stage: StageResult) -> StageResult:
     if not str(metrics.get("next_step") or "").strip():
         step = STAGE_NEXT_STEPS.get(stage.code, "")
         if not step and stage.code.startswith("EXIT_CODE_"):
-            step = "read the failing case in result.json, fix it and re-run parhelion_test"
+            step = "read the failing case in result.json, fix it and re-run test"
         metrics["next_step"] = step or (
             f"read the stage reason and address it before the next shot: {stage.reason}")
         stage.metrics = metrics
@@ -165,13 +167,28 @@ def _missing_validation_guidance(folder: pathlib.Path, repo: pathlib.Path) -> di
         except OSError:
             return {}
     return {"next_step": (
-        f"Call parhelion_test(problem={json.dumps(title, ensure_ascii=False)}, sha=\"{sha}\", level=\"final\") "
-        "without compare. When it passes with digest.formal=true, preview parhelion_submit_gate again for the same SHA."
+        f"Call test(problem={json.dumps(title, ensure_ascii=False)}, sha=\"{sha}\", level=\"final\") "
+        "without compare. When it passes with digest.formal=true, preview submit_gate again for the same SHA."
     )}
+
+
+SUBMIT_MODES = ("stats_gate", "reviewer_gate", "orchestrator_direct")
+
+
+def parse_problem_budgets(options):
+    budgets = {}
+    for text in options or []:
+        title, sep, raw = str(text).partition("=")
+        if not sep or not title.strip() or not raw.strip().isdecimal():
+            raise ValueError("Each problem budget must be <Op>=<nonnegative integer>")
+        budgets[title.strip()] = int(raw)
+    return budgets
 
 
 @dataclasses.dataclass
 class GateConfig:
+    submit_mode: str = "stats_gate"
+    problem_budgets: dict[str, int] = dataclasses.field(default_factory=dict)
     noise_floor_pts: float = 2.5
     # The board keeps each problem's best score, so a shot whose expected improvement
     # E[max(0, gain)] clears the floor is worth taking even when the point estimate does not.
@@ -731,11 +748,53 @@ class SubmissionGate:
         return StageResult(stage="SAFETY", passed=esc["action"] in ("pass", "release"), code=esc["code"],
                            reason=esc["reason"], metrics=metrics)
 
+    def problem_budget_stage(self, title: str, sha: str, as_of=None, *, use_reservation=True):
+        cap = next((limit for name, limit in self.config.problem_budgets.items()
+                    if name.casefold() == title.casefold()), None)
+        if cap is None:
+            return None
+        now = as_of or datetime.datetime.now(datetime.timezone.utc)
+        cutoff = now - datetime.timedelta(hours=24)
+        outcomes = receipts.read_rows(self.workspace / "results" / "submit-queue-outcome.jsonl")
+        all_outcomes = [row for row in outcomes if row.get("title") == title]
+        finished = {(str(row.get("sha") or "")[:7], row.get("queued_at"))
+                    for row in all_outcomes if row.get("queued_at")}
+        paid = {str(row["submission_id"]) for row in all_outcomes
+                if row.get("submission_id") and
+                (stamp := _parse_iso(row.get("submitted_at") or row.get("finished_at") or row.get("queued_at")))
+                and cutoff <= stamp <= now}
+        pending = {}
+        for row in receipts.read_rows(self.workspace / "results" / "submit-queue.jsonl"):
+            short = str(row.get("sha") or "")[:7]
+            queued_at = row.get("queued_at")
+            if (row.get("title") == title and (short, queued_at) not in finished
+                    and (stamp := _parse_iso(queued_at)) and cutoff <= stamp <= now):
+                pending[(short, queued_at)] = stamp
+        remaining = max(0, cap - len(paid))
+        reserved = sorted(pending, key=pending.get)[:remaining]
+        if len(pending) < remaining or (use_reservation and any(short == sha[:7] for short, _ in reserved)):
+            return None
+        return StageResult("SAFETY", False, "PROBLEM_BUDGET_EXCEEDED",
+                           f"{title} has used or reserved its {cap} submissions per 24 hours",
+                           {"limit": cap, "judged_or_uploaded": len(paid), "queued": len(pending)})
+
+    def preflight_stage(self, title: str, sha: str):
+        from . import health
+
+        violations = health.check_preflight(self.workspace, title, sha)
+        if any(v["severity"] == "block" for v in violations):
+            step = health.preflight_next_step({"preflight_violations": violations})
+            return StageResult("SAFETY", False, "KERNEL_PREFLIGHT_BLOCK",
+                               f"Kernel pre-flight blocked: {step}",
+                               {"preflight_violations": violations, "next_step": step})
+        return None
+
     def evaluate_safety(
         self,
         title: str,
         sha: str,
         as_of: datetime.datetime | None = None,
+        *, allow_online_pass: bool = False,
     ) -> StageResult:
         """Stage 1: Server validation exit=0, full extended suite, mismatch=0, cross-core determinism."""
         if not sha or not re.fullmatch(r"[0-9a-f]{40}", sha):
@@ -745,6 +804,14 @@ class SubmissionGate:
                 code="UNRESOLVED_SHA",
                 reason=f"SHA '{sha}' does not resolve to a 40-char validated commit",
             )
+
+        if allow_online_pass and (
+            (title, sha) in self._prior_online_pass_shas
+            or any(row.get("title") == title and row.get("status") == "Pass"
+                   and (row.get("canonical_sha") or row.get("sha")) == sha
+                   for row in self.estimator.outcomes)
+        ):
+            return StageResult("SAFETY", True, "ONLINE_PASS", "Exact SHA has an official Pass receipt")
 
         val_dir = self.workspace / "results" / title / sha
         res_file = val_dir / "result.json"
@@ -1295,15 +1362,11 @@ class SubmissionGate:
         blocking = [v for v in (view.get("preflight_violations") or []) if v.get("severity") == "block"]
         if s1.passed and blocking:
             pf_step = health.preflight_next_step(view)
-            if probe or not self.config.health_preflight_holds:
-                s1.reason = f"{s1.reason}; kernel pre-flight: {pf_step}"
-            else:
-                return StageResult(
-                    stage="SAFETY", passed=False, code="KERNEL_PREFLIGHT_BLOCK",
-                    reason=f"Kernel pre-flight blocked: {pf_step}",
-                    metrics={**s1.metrics, "health": view, "preflight_violations": blocking,
-                             "next_step": pf_step},
-                )
+            return StageResult(
+                stage="SAFETY", passed=False, code="KERNEL_PREFLIGHT_BLOCK",
+                reason=f"Kernel pre-flight blocked: {pf_step}",
+                metrics={**s1.metrics, "health": view, "preflight_violations": blocking, "next_step": pf_step},
+            )
         risk = view.get("time_risk") or {}
         if not (s1.passed and risk.get("risk")):
             return s1
@@ -1520,11 +1583,15 @@ class SubmissionGate:
 
         # Acknowledged submission IDs define the opening window (D1: until the first score).
         probe = self.probe_allowance(title, canonical_sha, unsolved=is_critical_restore, as_of=as_of)
-        if as_of is None and probe["allowed"] and not explicit_skip:
+        hard_stop = (self.preflight_stage(title, canonical_sha)
+                     or self.problem_budget_stage(title, canonical_sha, as_of))
+        opening_allowed = (as_of is None and probe["allowed"] and not explicit_skip and not effective_force
+                           and self.config.submit_mode == "stats_gate" and hard_stop is None)
+        if opening_allowed:
             hold = self._opening_hold(title, canonical_sha, as_of=as_of)
             if hold is not None:
                 probe = {**probe, "allowed": False, "reason": hold.reason, "opening_hold": hold.code}
-        if as_of is None and probe["allowed"] and not explicit_skip:
+        if opening_allowed and probe["allowed"]:
             slot = self._slot_stage(quota)
             stages = [
                 StageResult(
@@ -1575,11 +1642,15 @@ class SubmissionGate:
         board_sha = str(getattr(ledger, "active_board_sha", "") or "")
         probe_accepted = bool(intent_decision is not None and intent_decision.intent == "probe"
                               and intent_decision.approved)
-        s1 = self._apply_health(title, canonical_sha, board_sha,
-                                self.evaluate_safety(title, canonical_sha, as_of=as_of),
-                                probe=probe_accepted)
+        s1 = hard_stop or self._apply_health(
+            title, canonical_sha, board_sha,
+            self.evaluate_safety(title, canonical_sha, as_of=as_of,
+                                 allow_online_pass=effective_force or requested_intent == "restore"),
+            probe=probe_accepted,
+        )
         escape_released = s1.code == "ESCAPE_UNREPRODUCED"
-        health_warnings = bool(((s1.metrics or {}).get("health") or {}).get("warnings"))
+        health_warnings = any(a.get("severity") in {"warn", "redline"}
+                              for a in ((s1.metrics or {}).get("health") or {}).get("warnings", []))
 
         # Stage 2: NOISE_FLOOR (Uncertainty-Aware with `EXPLORE` Anti-Burial Channel)
         is_explore_pass = False
@@ -1606,6 +1677,17 @@ class SubmissionGate:
                 ),
                 metrics={"delta_expected": estimate.delta_expected, "threshold": floor},
             )
+        elif effective_force:
+            s2 = StageResult(
+                stage="NOISE_FLOOR",
+                passed=True,
+                code="FORCED_APPROVAL",
+                reason=f"Explicit force/override approved (contemp delta={estimate.delta_expected:+.2f} pts)",
+                metrics={"delta_expected": estimate.delta_expected, "threshold": floor},
+            )
+        elif self.config.submit_mode != "stats_gate":
+            s2 = StageResult("NOISE_FLOOR", False, "APPROVAL_REQUIRED",
+                             f"Explicit approval required in {self.config.submit_mode} mode")
         elif intent_decision is not None and intent_decision.approved is not None:
             # 4.3 P23: the probe or restore rule decided this shot, not the 4.2.1 noise floor.
             is_probe_pass = intent_decision.intent == "probe" and bool(intent_decision.approved)
@@ -1631,14 +1713,6 @@ class SubmissionGate:
                     f"restore_gain=0.00 pts"
                 ),
                 metrics={"delta_expected": 0.0, "threshold": floor},
-            )
-        elif effective_force and estimate.delta_expected >= 0.0:
-            s2 = StageResult(
-                stage="NOISE_FLOOR",
-                passed=True,
-                code="FORCED_APPROVAL",
-                reason=f"Explicit force/override approved (contemp delta={estimate.delta_expected:+.2f} pts)",
-                metrics={"delta_expected": estimate.delta_expected, "threshold": floor},
             )
         elif is_restore_regime and not is_restoring_best and not effective_force:
             if delta_vs_best >= floor:
@@ -1746,34 +1820,6 @@ class SubmissionGate:
                     "explore_evidence": estimate.explore_evidence,
                 },
             )
-        elif effective_force and estimate.delta_expected < 0.0:
-            if ov_action == "approve":
-                s2 = StageResult(
-                    stage="NOISE_FLOOR",
-                    passed=True,
-                    code="OPERATOR_OVERRIDE",
-                    reason=f"Operator explicitly overrode negative expected delta ({estimate.delta_expected:+.2f} pts)",
-                    metrics={"delta_expected": estimate.delta_expected, "threshold": floor},
-                )
-            else:
-                s2 = StageResult(
-                    stage="NOISE_FLOOR",
-                    passed=False,
-                    code="NEGATIVE_EXPECTED_RESTORE",
-                    reason=(
-                        f"Decay-adjusted delta {estimate.delta_expected:+.2f} pts is negative "
-                        f"(contemp {estimate.estimated_score:.2f} < board {estimate.current_score:.2f}, "
-                        f"UCB={estimate.ucb_delta:+.2f}, trust={estimate.calibration_trust:.2f}, "
-                        f"gamma={estimate.decay_factor_gamma:.4f})"
-                    ),
-                    metrics={
-                        "delta_expected": estimate.delta_expected,
-                        "ucb_delta": estimate.ucb_delta,
-                        "sigma": estimate.confidence_sigma,
-                        "calibration_trust": estimate.calibration_trust,
-                        "threshold": floor,
-                    },
-                )
         elif (
             keeps_best
             and estimate.expected_improvement >= floor

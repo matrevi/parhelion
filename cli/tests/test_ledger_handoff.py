@@ -17,7 +17,7 @@ from test_ledger import WORKER, _git, contest  # noqa: E402,F401  (``contest`` i
 
 
 def test_checkpoint_keeps_the_end_of_the_stage_result():
-    card = "STATE Op00 @ 10:00\nbest: 72.0 abc1234 | head: def5678\nrules: device work only via parhelion_test."
+    card = "STATE Op00 @ 10:00\nbest: 72.0 abc1234 | head: def5678\nrules: device work only via test."
     stage = "OLD-START " + "filler line\n" * 1200 + "CONCLUSION: next experiment is L-0042"
     out = checkpoint.build(card, stage, 8000)
     assert len(out) <= 8000 and out.startswith(card)

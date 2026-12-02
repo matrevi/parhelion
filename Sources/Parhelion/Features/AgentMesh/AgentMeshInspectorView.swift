@@ -16,6 +16,9 @@ struct AgentMeshInspectorView: View {
 
     @UIState private var draftMessage: String = ""
     @UIState private var broadcastDirective: Bool = true
+    @UIState private var tab: Tab = .blackboard
+
+    private enum Tab: Hashable { case blackboard, bus }
 
     private var selectedWorker: AgentWorkerHot? {
         guard case .worker(let wid) = selection else { return nil }
@@ -39,6 +42,32 @@ struct AgentMeshInspectorView: View {
 
             Divider()
 
+            Picker(lang.tr("协作视图", "Collaboration view"), selection: $tab) {
+                Text(lang.tr("共享黑板", "Blackboard")).tag(Tab.blackboard)
+                Text(lang.tr("总线日志", "Bus Log")).tag(Tab.bus)
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
+
+            if tab == .blackboard {
+                BlackboardFeedView(
+                    scope: selectedWorker.flatMap { $0.problem.isEmpty ? nil : $0.problem }
+                        ?? selectedSquad?.problem ?? "global",
+                    latestSeq: mesh.boardLatestSeq ?? 0,
+                    lang: lang
+                )
+            } else {
+                Divider()
+                busLog
+            }
+        }
+        .background(Color(nsColor: .controlBackgroundColor).opacity(0.55))
+    }
+
+    private var busLog: some View {
+        VStack(spacing: 0) {
             ScrollViewReader { proxy in
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 8) {
@@ -71,7 +100,6 @@ struct AgentMeshInspectorView: View {
                 adminDirectiveComposer(targetProblem: selectedSquad?.problem ?? "")
             }
         }
-        .background(Color(nsColor: .controlBackgroundColor).opacity(0.55))
     }
 
     private var orchestratorHeader: some View {

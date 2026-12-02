@@ -15,7 +15,7 @@ import re
 from pathlib import Path
 from typing import Any
 
-DEVICE_HINT = " Device work: parhelion_test, then parhelion_test_wait."
+DEVICE_HINT = " Device work: test, then test_wait."
 #: Axis names the 4.2 layout used as ``.worktrees/sprint-<axis>``; a record without a ``seat``
 #: column is still recognised through them.
 LEGACY_SEATS = ("solo", "algorithm", "dataflow", "calibration")
@@ -29,7 +29,7 @@ TASKS = {
     "solo": ("Choose a testable idea from the source, receipts or your own analysis. A redesign may change "
              "several related parts. Commit the candidate and choose smoke, standard or final for the question. "
              "Compare against the passing baseline on matched inputs and report regressions. Preview "
-             "parhelion_submit_gate for the exact SHA and enqueue eligible candidates."),
+             "submit_gate for the exact SHA and enqueue eligible candidates."),
     "algorithm": "Explore algorithmic and numerical changes. Compare against the passing baseline.",
     "dataflow": "Explore tiling, memory traffic and kernel launch costs on measured buckets.",
     "calibration": ("Calibrate on a new candidate or official receipt. Reuse comparable baseline evidence and "
@@ -44,35 +44,35 @@ TASKS = {
     "recon": ("Read-only reconnaissance. Do not run tests and do not enqueue submissions (gate previews only). "
               "Read the problem repository, receipts, per-case and bottleneck views, then deliver one blueprint: "
               "the measured bottleneck split, 2-3 candidate mechanisms with their evidence, and which "
-              "implementation seat should own each one. Send it with parhelion_squad to this problem's "
+              "implementation seat should own each one. Send it with squad to this problem's "
               "implementation seats (recipient all reaches same-problem teammates only) and record it with "
-              "parhelion_note."),
+              "note."),
     "impl": ("Own one bottleneck split of this problem inside a pipeline: the recon blueprint and the ledger name "
              "the mechanisms, you own the ones assigned to you. Keep your branch independent, measure with "
-             "parhelion_test, and hand the SHA to the integrator seat with parhelion_squad instead of submitting "
+             "test, and hand the SHA to the integrator seat with squad instead of submitting "
              "a competing candidate yourself."),
     "integrator": ("Ask teammates which sprint-impl-* branches carry measured gains. In isolated Codex seats, "
                    "published heads and passing baselines sync to refs/remotes/squad/* before each turn. "
                    "Inspect with git log squad/sprint-impl-1 or git diff squad/board-champion when available. "
                    "Use git merge --squash squad/sprint-impl-1 and commit on your branch for publication. "
-                   "No network fetch is needed. Resolve conflicts, run parhelion_test level=final, submit one "
-                   "candidate through parhelion_submit_gate, and report its SHA to the orchestrator."),
+                   "No network fetch is needed. Resolve conflicts, run test level=final, submit one "
+                   "candidate through submit_gate, and report its SHA to the orchestrator."),
     "scout": ("Doc scout (4.4 P34): read-only. Answer the platform's question about this problem from the official "
               "documentation: the local docs mirror first, the web only for pages the mirror lacks. Record at most "
-              "three findings with parhelion_note (type insight: claim, why = document and section, actionable_next = "
+              "three findings with note (type insight: claim, why = document and section, actionable_next = "
               "one experiment with the single change, expected effect and how to judge it, cases), share them with "
-              "parhelion_squad, then stop. Do not edit the kernel and run no tests."),
+              "squad, then stop. Do not edit the kernel and run no tests."),
     "knowledge": ("Knowledge seat: run no tests and enqueue no submissions. Turn measured findings into reusable "
-                  "entries with parhelion_kb_record (mechanism, trigger conditions, cost, applicable problems, "
+                  "entries with kb_record (mechanism, trigger conditions, cost, applicable problems, "
                   "evidence), and write the supporting documents in the workspace. Deliverable: KB entries plus "
                   "the document paths, not a score."),
     "architect": ("First-principles architect seat: reason from the mathematical formula, operator semantics, "
                   "and hardware memory/instruction hierarchy to challenge the core assumptions of the current "
                   "passing implementation. Propose 2-3 orthogonal disruptive architectures (such as algorithmic "
                   "rewrites, zero-TPipe/raw-UB layouts, execution-unit switches, or hot/cold path splits). "
-                  "Use parhelion_inspect (SDK/ELF/history) to verify hardware facts and parhelion_test "
+                  "Use inspect (SDK/ELF/history) to verify hardware facts and test "
                   "(level=probe) on your own branch to prototype core assumptions, then share the blueprint "
-                  "and measured or prototype SHAs with same-problem teammates via parhelion_squad (prefer "
+                  "and measured or prototype SHAs with same-problem teammates via squad (prefer "
                   "named seat; recipient all reaches this problem only)."),
 }
 
@@ -89,6 +89,8 @@ def seat_role(seat: str) -> str:
     """Role label of a seat: the axis name, except calibration/harness which are bench-author seats."""
     if seat in ("calibration", "harness"):
         return "bench-author"
+    if seat in ("reviewer", "bench_reviewer") or seat.startswith("reviewer-"):
+        return "bench_reviewer"
     if seat.startswith("race-"):
         return "race"
     if seat == "scout" or seat.startswith("scout-"):
@@ -192,8 +194,10 @@ def normalize_specs(raw: Any, *, mode: str, tracks: int | None) -> list[dict[str
         role = str(item.get("role") or "").strip().lower()
         if role in ("bench-author", "calibration"):
             role = "bench_calibrator"
-        if role and role not in ("worker", "knowledge", "architect", "bench_calibrator", "scout"):
-            raise ValueError("problem role must be worker, knowledge, architect, scout or bench_calibrator")
+        if role == "bench-reviewer":
+            role = "bench_reviewer"
+        if role and role not in ("worker", "knowledge", "architect", "bench_calibrator", "bench_reviewer", "scout"):
+            raise ValueError("problem role must be worker, knowledge, architect, scout, bench_calibrator or bench_reviewer")
         base = item.get("base_sha")
         if base is not None and (not isinstance(base, str) or not re.fullmatch(r"[a-fA-F0-9]{40}", base) or not title):
             raise ValueError("base_sha requires a named problem and a full Git commit SHA")

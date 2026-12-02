@@ -82,7 +82,7 @@ def _status_args(args: dict[str, Any]) -> dict[str, Any]:
     return call
 
 
-def tool_parhelion_status(args: dict[str, Any], workspace: Path) -> dict[str, Any]:
+def tool_status(args: dict[str, Any], workspace: Path) -> dict[str, Any]:
     call = _status_args(args)
     out = _status_payload(call, workspace)
     rev = status_rev(out, call)
@@ -188,7 +188,7 @@ def _status_payload(args: dict[str, Any], workspace: Path) -> dict[str, Any]:
     return out
 
 
-def tool_parhelion_bench_diagnose(args: dict[str, Any], workspace: Path) -> dict[str, Any]:
+def tool_bench_diagnose(args: dict[str, Any], workspace: Path) -> dict[str, Any]:
     snap = compute_workspace_snapshot(workspace, load_parhelion_config())
     prob_q = str(args.get("problem") or "").strip()
     targets = snap.get("problems") or []
@@ -219,10 +219,10 @@ def tool_parhelion_bench_diagnose(args: dict[str, Any], workspace: Path) -> dict
     return diag_items[0] if (prob_q and diag_items) else {"workspace": str(workspace), "problem_count": len(diag_items), "problems": diag_items}
 
 
-def tool_parhelion_pmu_card(args: dict[str, Any], workspace: Path) -> dict[str, Any]:
+def tool_pmu_card(args: dict[str, Any], workspace: Path) -> dict[str, Any]:
     problem = str(args.get("problem") or "").strip()
     if not problem:
-        raise ValueError("'problem' is required for parhelion_pmu_card")
+        raise ValueError("'problem' is required for pmu_card")
     sha, top_n = args.get("sha"), int(args.get("top_n") or 5)
 
     try:
@@ -242,10 +242,10 @@ def tool_parhelion_pmu_card(args: dict[str, Any], workspace: Path) -> dict[str, 
     }
 
 
-def tool_parhelion_elf_cold3_check(args: dict[str, Any], workspace: Path) -> dict[str, Any]:
+def tool_elf_cold3_check(args: dict[str, Any], workspace: Path) -> dict[str, Any]:
     problem = str(args.get("problem") or "").strip()
     if not problem:
-        raise ValueError("'problem' is required for parhelion_elf_cold3_check")
+        raise ValueError("'problem' is required for elf_cold3_check")
     sha = args.get("sha")
 
     try:
@@ -334,7 +334,7 @@ def _near_duplicate_advisory(workspace: Path, title: str, sha: str, level: str, 
 
 
 def _parse_inline_wait_sec(raw: Any) -> float | None:
-    """Optional inline wait budget for ``parhelion_test``: None/<=0 stays async, >0 capped at WAIT_MAX_SEC."""
+    """Optional inline wait budget for ``test``: None/<=0 stays async, >0 capped at WAIT_MAX_SEC."""
     if raw is None:
         return None
     if isinstance(raw, bool):
@@ -350,7 +350,7 @@ def _parse_inline_wait_sec(raw: Any) -> float | None:
 
 def _wait_for_run(workspace: Path, request_id: str, wait_sec: Any, *, full: bool,
                   agent_id: str | None) -> dict[str, Any]:
-    """Shared blocking wait path for ``parhelion_test(wait_sec=...)`` and ``parhelion_test_wait``."""
+    """Shared blocking wait path for ``test(wait_sec=...)`` and ``test_wait``."""
     from ..guidance import monitor as guidance
     from .handlers_agents import _proxy_daemon, daemon_hub
     hub = daemon_hub(workspace)
@@ -415,11 +415,33 @@ def _test_commit(workspace: Path, problem: str, revision: str, agent_id: str | N
     return title, revision
 
 
-def tool_parhelion_suite_propose(args: dict[str, Any], workspace: Path) -> dict[str, Any]:
+def tool_suite_update(args: dict[str, Any], workspace: Path) -> dict[str, Any]:
+    from scheduler import suite as suites
+
+    from ..drivers.brief import resolve_problem_repo
+    from .handlers_board import bound_problem, post_board
+
+    problem, worker = bound_problem(args, workspace, args.get("problem"))
+    title, repo, registered = resolve_problem_repo(workspace, problem)
+    if not problem or not registered:
+        raise ValueError("A registered problem is required")
+    ops, reason = args.get("ops"), args.get("reason")
+    doc = suites.update_suite(workspace, title, ops, reason, repo=repo)
+    version = doc["suite_version"]
+    post = post_board(workspace, scope=title, tag="BENCH_UPDATE",
+                      author_id=worker["agent_id"] if worker else "orchestrator",
+                      author_role=worker["role_label"] if worker else "orchestrator",
+                      body=f"Benchmark suite v{version} · {reason.strip()}",
+                      mentions=[f"@{title}:architects", "@orchestrator"],
+                      meta={"suite_version": version, "ops_count": len(ops), "reason": reason.strip()})
+    return {"ok": True, "problem": title, "suite_version": version, "suite": doc, "board_seq": post["seq"]}
+
+
+def tool_suite_propose(args: dict[str, Any], workspace: Path) -> dict[str, Any]:
     """Append-only gated calibration variant proposal (v5.1 ``bench_calibrator`` / ``orchestrator``)."""
     problem = str(args.get("problem") or "").strip()
     if not problem:
-        raise ValueError("'problem' is required for parhelion_suite_propose")
+        raise ValueError("'problem' is required for suite_propose")
     variants = args.get("variants")
     rationale = str(args.get("rationale") or "").strip()
     receipt_id = str(args.get("receipt_id") or "").strip()
@@ -427,16 +449,8 @@ def tool_parhelion_suite_propose(args: dict[str, Any], workspace: Path) -> dict[
     from ..drivers.brief import resolve_problem_repo
     title, repo, _ = resolve_problem_repo(workspace, problem)
 
-    if args.get("_worker_request"):
-        agent_id = str(args.get("_caller_agent_id") or "").strip()
-        if agent_id:
-            from ..agents.bus_store import AgentBusStore
-            rec = AgentBusStore(workspace).get_agent(agent_id) or {}
-            owned = str(rec.get("problem") or "").strip()
-            if owned and owned.lower() != title.lower():
-                raise PermissionError(
-                    f"bench_calibrator seat {agent_id} is bound to {owned}; cannot propose variants for {title}"
-                )
+    from .handlers_board import bound_problem
+    bound_problem(args, workspace, title)
 
     cfg = load_parhelion_config()
     cal_cfg = ((cfg.get("guidance") or {}).get("calibrator") or {}) if isinstance(cfg.get("guidance"), dict) else {}
@@ -457,10 +471,10 @@ def tool_parhelion_suite_propose(args: dict[str, Any], workspace: Path) -> dict[
     )
 
 
-def tool_parhelion_test(args: dict[str, Any], workspace: Path) -> dict[str, Any]:
+def tool_test(args: dict[str, Any], workspace: Path) -> dict[str, Any]:
     problem = str(args.get("problem") or "").strip()
     if not problem:
-        raise ValueError("'problem' is required for parhelion_test")
+        raise ValueError("'problem' is required for test")
     role, agent_id = _caller(args)
     level = str(args.get("level") or "standard").strip().lower()
     result_format = _format(args)  # brief (default) or the full delivered result message
@@ -499,20 +513,20 @@ def tool_parhelion_test(args: dict[str, Any], workspace: Path) -> dict[str, Any]
     return {**view, "warnings": warnings} if warnings else view
 
 
-def tool_parhelion_test_wait(args: dict[str, Any], workspace: Path) -> dict[str, Any]:
+def tool_test_wait(args: dict[str, Any], workspace: Path) -> dict[str, Any]:
     request_id = str(args.get("request_id") or "").strip()
     if not request_id:
-        raise ValueError("'request_id' is required for parhelion_test_wait")
+        raise ValueError("'request_id' is required for test_wait")
     wait_sec = 30 if args.get("wait_sec") is None else args.get("wait_sec")
     full = _format(args) == "full"
     _, agent_id = _caller(args)  # 4.4 P32: a worker's undelivered guide card rides on this reply
     return _wait_for_run(workspace, request_id, wait_sec, full=full, agent_id=agent_id)
 
 
-def tool_parhelion_test_cancel(args: dict[str, Any], workspace: Path) -> dict[str, Any]:
+def tool_test_cancel(args: dict[str, Any], workspace: Path) -> dict[str, Any]:
     request_id = str(args.get("request_id") or "").strip()
     if not request_id:
-        raise ValueError("'request_id' is required for parhelion_test_cancel")
+        raise ValueError("'request_id' is required for test_cancel")
     role, agent_id = _caller(args)
     if role == "worker":
         owner = test_runs.refresh(workspace, request_id).get("agent_id")
@@ -521,10 +535,10 @@ def tool_parhelion_test_cancel(args: dict[str, Any], workspace: Path) -> dict[st
     return test_runs.cancel(workspace, request_id)
 
 
-def tool_parhelion_test_plan(args: dict[str, Any], workspace: Path) -> dict[str, Any]:
+def tool_test_plan(args: dict[str, Any], workspace: Path) -> dict[str, Any]:
     problem = str(args.get("problem") or "").strip()
     if not problem:
-        raise ValueError("'problem' is required for parhelion_test_plan")
+        raise ValueError("'problem' is required for test_plan")
     mode = str(args.get("mode") or "full").strip().lower()
     if mode not in ("build-only", "fast", "full"):
         raise ValueError("Invalid 'mode': must be 'build-only', 'fast', or 'full'.")
@@ -554,7 +568,7 @@ def tool_parhelion_test_plan(args: dict[str, Any], workspace: Path) -> dict[str,
         flags = {k: True for k in ("joined", "reused") if view.get(k)}
         if view.get("status") not in test_runs.TERMINAL:
             view = test_runs.wait(workspace, view["request_id"], 40)
-        return {**view, **flags, "deprecated": "use parhelion_test + parhelion_test_wait"}
+        return {**view, **flags, "deprecated": "use test + test_wait"}
 
     lane = {
         "build-only": {"phase": "Phase A CPU Compile", "queue": "CPU", "estimated_die_lock_sec": 0, "flag": "--build-only"},
@@ -657,10 +671,10 @@ def _probe_safety(workspace: Path, title: str, verdict: dict[str, Any]) -> dict[
     return safety
 
 
-def tool_parhelion_submit_gate(args: dict[str, Any], workspace: Path) -> dict[str, Any]:
+def tool_submit_gate(args: dict[str, Any], workspace: Path) -> dict[str, Any]:
     problem = str(args.get("problem") or "").strip()
     if not problem:
-        raise ValueError("'problem' is required for parhelion_submit_gate")
+        raise ValueError("'problem' is required for submit_gate")
     note, enqueue, force = str(args.get("note") or "").strip(), bool(args.get("enqueue", False)), bool(args.get("force", False))
     _cfg.ensure_scheduler_path()
     from scheduler.submit_intent import normalize_intent
@@ -668,6 +682,22 @@ def tool_parhelion_submit_gate(args: dict[str, Any], workspace: Path) -> dict[st
     intent = normalize_intent(args.get("intent"))  # 4.3 P23: exploit (default), probe or restore
 
     title, sha = _problem_commit(workspace, problem, str(args.get("sha") or "HEAD"))
+    from scheduler.parhelion_paths import read_parhelion_scheduler_config
+
+    submit_mode = read_parhelion_scheduler_config().get("submit_mode", "stats_gate")
+    board_request = enqueue and args.get("_worker_request") and submit_mode != "stats_gate"
+    if board_request:
+        from .handlers_board import bound_problem, post_board
+
+        _, author = bound_problem(args, workspace, title)
+        requested = post_board(workspace, scope=title, tag="SUBMIT_REQ",
+                               author_id=author["agent_id"], author_role=author["role_label"],
+                               body=f"Review {sha[:7]} · {note or 'submission requested'}",
+                               mentions=([f"@{title}:reviewer"] if submit_mode == "reviewer_gate" else [])
+                               + ["@orchestrator"],
+                               meta={"sha": sha, "intent": intent},
+                               event_key=f"submit-request:{title}:{sha}:{author['agent_id']}:{intent}")
+        enqueue = False
     options = ["--title", title, "--sha", sha, "--note", note]
     if intent != "exploit":
         options.extend(["--intent", intent])
@@ -720,4 +750,6 @@ def tool_parhelion_submit_gate(args: dict[str, Any], workspace: Path) -> dict[st
     hints = gate_hints(workspace, title, sha, note)
     if hints:
         result["knowledge_hints"] = hints
+    if board_request:
+        result.update(board_seq=requested["seq"], awaiting_approval=True, dry_run=False)
     return result

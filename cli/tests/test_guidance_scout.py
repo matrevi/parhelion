@@ -155,18 +155,18 @@ def test_scout_answer_becomes_a_card_and_leads_findings(ws):
 def test_scout_subrole_and_contract(ws, monkeypatch):
     from opsb_core.drivers import brief
     from opsb_core.mcp import tools
-    assert "parhelion_test" in tools.SUBROLE_DENIED["scout"] and "parhelion_submit_gate" in tools.SUBROLE_DENIED["scout"]
+    assert "test" in tools.SUBROLE_DENIED["scout"] and "submit_gate" in tools.SUBROLE_DENIED["scout"]
     assert "scout" in tools.WORKER_SUBROLES
     repo = ws / "Op"
     repo.mkdir()
     text = brief.compose_seat_contract(ws, "scout", problem="Op", worktree=repo, goal="answer")
-    assert "mirror is still empty" in text and "parhelion_note type=insight" in text
+    assert "mirror is still empty" in text and "note type=insight" in text
     from opsb_core.commands import docs_cmd
     page = ws / "guide.md"
     page.write_text("# guide\n")
     assert docs_cmd.add([str(page)])["files"] == 1
     text = brief.compose_seat_contract(ws, "scout", problem="Op", worktree=repo, goal="answer")
-    assert f"`{docs_cmd.mirror_dir()}` first" in text and "parhelion_note type=insight" in text
+    assert f"`{docs_cmd.mirror_dir()}` first" in text and "note type=insight" in text
     assert len(text.encode("utf-8")) <= brief.MAX_BRIEF_BYTES
 
 
@@ -207,11 +207,11 @@ def test_a_long_orchestrator_goal_survives_the_brief_cap(ws):
     """4.4.3: the 4.4.2 run's goal was cut after 'QuantScaleCali' because it came last in a full brief."""
     from opsb_core.drivers import brief
     goal = ("Work only on four problems: FFT3DBatchComplex, QuantScaleCalib, NeighborListPbcFixedK, "
-            "EdgeIndexCoalesce. Start with parhelion_sprint_start(mode=\"race\", seats=3). " * 4)
+            "EdgeIndexCoalesce. Start with sprint_start(mode=\"race\", seats=3). " * 4)
     text = brief._clean_sprint_brief(ws, [], goal)
     assert len(text.encode("utf-8")) <= brief.MAX_ORCHESTRATOR_BRIEF_BYTES
     assert text.startswith("# Parhelion Contest Orchestrator\nUser goal: Work only on four problems")
-    assert 'NeighborListPbcFixedK, EdgeIndexCoalesce. Start with parhelion_sprint_start(mode="race", seats=3)' in text
+    assert 'NeighborListPbcFixedK, EdgeIndexCoalesce. Start with sprint_start(mode="race", seats=3)' in text
     short = brief._clean_sprint_brief(ws, [], "Raise QuantScaleCalib")
     assert short.endswith("\n\nUser goal: Raise QuantScaleCalib")  # a short goal keeps its old place
 

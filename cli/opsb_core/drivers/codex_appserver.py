@@ -64,8 +64,9 @@ def _strip_toml_sections(text: str, section_headers: set[str]) -> str:
     return "".join(out)
 
 
-def render_worker_permissions(worktree: Path | None = None, *,
-                             parhelion: Path | None = None, home: Path | None = None) -> tuple[list[str], list[str]]:
+def render_worker_permissions(worktree: Path | None = None, *, readonly: bool = False,
+                              readable_dirs: list[Path] | None = None,
+                              parhelion: Path | None = None, home: Path | None = None) -> tuple[list[str], list[str]]:
     """``(top-level keys, tables)`` of the Codex profile denying the credential stores.
 
     Codex profiles cannot express "no network" without the proxy, and older builds ignore this
@@ -76,14 +77,19 @@ def render_worker_permissions(worktree: Path | None = None, *,
     """
     deny = worker_sandbox.read_deny_paths(parhelion=parhelion, home=home)
     top = ['default_permissions = "parhelion_worker"']
+    base = ":read-only" if readonly else ":workspace"
     tables = ["[permissions.parhelion_worker]",
               'description = "Parhelion worker: platform credential stores are denied"',
-              'extends = ":workspace"',
+              f"extends = {_toml_quote(base)}",
               "[permissions.parhelion_worker.filesystem]"]
     for path in [*deny["dirs"], *deny["files"]]:
         tables.append(f"{_toml_quote(path)} = \"deny\"")
+    access = {str(path): "read" for path in readable_dirs or []}
     if worktree is not None:
-        tables.append(f"{_toml_quote(str(worktree))} = \"write\"")
+        access[str(worktree)] = "read" if readonly else "write"
+    for path, permission in access.items():
+        if path not in deny["dirs"] and path not in deny["files"]:
+            tables.append(f"{_toml_quote(path)} = {_toml_quote(permission)}")
     return top, tables
 
 
@@ -96,6 +102,8 @@ def render_codex_config_toml(
     tool_timeout_sec: int = 120,
     host_config: Path | None = None,
     worktree: Path | None = None,
+    readonly: bool = False,
+    readable_dirs: list[Path] | None = None,
 ) -> str:
     if mcp_url:
         lines = [
@@ -126,13 +134,13 @@ def render_codex_config_toml(
             # is not a valid host spawn cwd. The CLI receives an absolute workspace.
             lines.insert(2, 'cwd = "/"')
         head.append("features.apps = false")
-        perm_top, perm_tables = render_worker_permissions(worktree)
+        perm_top, perm_tables = render_worker_permissions(worktree, readonly=readonly, readable_dirs=readable_dirs)
         head += perm_top
         tables += perm_tables
-        from ..mcp.schemas import TOOL_SCHEMAS
-        for schema in TOOL_SCHEMAS:
-            if "worker" in schema.get("roles", ("orchestrator", "worker")):
-                lines += [f"[mcp_servers.parhelion.tools.{schema['name']}]", 'approval_mode = "approve"']
+        from ..mcp.tools import list_tool_schemas, worker_subrole
+        subrole = worker_subrole(workspace, agent_id) or "worker"
+        for schema in list_tool_schemas(role=subrole):
+            lines += [f"[mcp_servers.parhelion.tools.{schema['name']}]", 'approval_mode = "approve"']
     return "\n".join([*head, *tables, *lines]) + "\n"
 
 

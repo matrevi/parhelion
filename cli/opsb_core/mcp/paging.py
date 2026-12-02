@@ -14,10 +14,10 @@ from typing import Any
 
 # The list(s) a page advances; the first one present is the page the reply tells the caller about.
 PAGE_KEYS: dict[str, tuple[str, ...]] = {
-    "parhelion_agent_messages": ("messages",),
-    "parhelion_kb_query": ("results", "entries"),
-    "parhelion_ledger": ("lines",),
-    "parhelion_report": ("receipts", "items"),
+    "agent_messages": ("messages",),
+    "kb_query": ("results", "entries"),
+    "ledger": ("lines",),
+    "report": ("receipts", "items"),
 }
 _CURSOR_RE = re.compile(r"o(\d{1,9})")
 
@@ -95,7 +95,7 @@ def repage(tool: str, payload: Any, cap: int) -> dict[str, Any] | None:
     """A smaller page of the same result, or None when even one row cannot fit under ``cap``."""
     if not isinstance(payload, dict) or not isinstance(payload.get("page"), dict):
         return None
-    keys = [key for key in PAGE_KEYS.get(tool, ()) if isinstance(payload.get(key), list)]
+    keys = [key for key in PAGE_KEYS.get(tool.removeprefix("parhelion_"), ()) if isinstance(payload.get(key), list)]
     if not keys:
         return None
     page = payload["page"]
