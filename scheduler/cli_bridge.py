@@ -30,7 +30,8 @@ from typing import Any
 from .backfill import BackfillScheduler, offline_npu_sentinel
 from .bench_evolution import compute_spearman
 from .calibration import BenchmarkCalibrator
-from .estimator import ScoreEstimate, ScoreEstimator, resolve_sha
+from .candidate_revision import resolve_sha
+from .estimator import ScoreEstimate, ScoreEstimator
 from .gate import QuotaStatus, SubmissionGate
 from .gate_config import SUBMIT_MODES, GateConfig, parse_problem_budgets
 from . import candidate_archive, case_map, close_sweep, judge_align_cmd, judge_cases, judge_noise, receipts, submit_intent

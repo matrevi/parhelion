@@ -35,14 +35,14 @@ _EXPORTS = {
     "ticket_rank": "backfill",
     "CROSS_CORE_OPS": "estimator",
     "NPU_TASK_TAGS": "npu_scheduler",
-    "PROBLEM_DIFFICULTY": "estimator",
+    "PROBLEM_DIFFICULTY": "score_state",
     "STATUS_TAGS": "gate",
     "CircuitBreakerStatus": "gate",
     "GateConfig": "gate_config",
     "GateVerdict": "gate",
     "NpuTask": "npu_scheduler",
     "NpuTaskScheduler": "npu_scheduler",
-    "ProblemLedger": "estimator",
+    "ProblemLedger": "score_state",
     "ProblemPriority": "npu_scheduler",
     "QuotaStatus": "gate",
     "SchedulerEngine": "cli_bridge",
@@ -52,7 +52,7 @@ _EXPORTS = {
     "SubmissionGate": "gate",
     "parse_validation_perf": "timing",
     "project_capped_simplex": "calibration",
-    "resolve_sha": "estimator",
+    "resolve_sha": "candidate_revision",
 }
 _MODULES = frozenset(_EXPORTS.values())
 __all__ = list(_EXPORTS)

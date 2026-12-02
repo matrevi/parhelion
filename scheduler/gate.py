@@ -46,11 +46,11 @@ import re
 import subprocess
 from typing import Any
 
+from .candidate_revision import resolve_sha
 from .estimator import (
     CROSS_CORE_OPS,
     ScoreEstimate,
     ScoreEstimator,
-    resolve_sha,
 )
 from . import close_sweep
 from . import receipts

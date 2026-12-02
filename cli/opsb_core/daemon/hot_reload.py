@@ -57,6 +57,8 @@ MCP_HOT_SCHEDULER_MODULES: tuple[str, ...] = (
     "scheduler.plausibility",
     "scheduler.case_map",
     "scheduler.receipt_predict",
+    "scheduler.candidate_revision",
+    "scheduler.score_state",
     "scheduler.estimator",
     "scheduler.submit_intent",
     "scheduler.intent_pricing",

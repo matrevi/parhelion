@@ -33,7 +33,8 @@ import subprocess
 import time
 from typing import Any
 
-from .estimator import PROBLEM_DIFFICULTY, ScoreEstimator, resolve_sha
+from .candidate_revision import resolve_sha
+from .estimator import ScoreEstimator
 from .gate import SubmissionGate
 from .gate_config import GateConfig
 from .parhelion_paths import device_setting

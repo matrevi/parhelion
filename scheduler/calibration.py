@@ -44,20 +44,16 @@ from .bench_evolution import (
     infer_bucket_metadata,
     project_capped_simplex as _project_capped_simplex,
 )
-from . import receipts
+from .candidate_revision import _code_fingerprint, resolve_sha
+from . import receipts, score_state
 from .judge_noise import DEFAULT_JITTER_SIGMA
 from .pairwise_anchor import evaluate_pairwise_anchor, select_dual_anchor_prediction
-from .estimator import (
-    ProblemLedger,
-    ScoreEstimator,
-    _code_fingerprint,
-    resolve_sha,
-)
 from .case_reference import has_reference
 from .parhelion_paths import (
     atomic_write_json, device_setting, legacy_bench_spec_paths, read_json_object as read_doc, read_json_safe,
     workspace_bench_specs_dir, workspace_state_dir,
 )
+from .score_state import ProblemLedger
 from .suite import formal_evidence
 from .timing import normalize_validation_cases, parse_validation_perf
 
@@ -113,13 +109,13 @@ class BenchmarkCalibrator:
     def __init__(
         self,
         workspace: pathlib.Path,
-        estimator: ScoreEstimator | None = None,
+        estimator: score_state.ScoreState | None = None,
         specs_root: pathlib.Path | None = None,
         verified_escapes: dict[str, dict[str, Any]] | None = None,
         state_dir: pathlib.Path | None = None,
     ) -> None:
         self.workspace = workspace.resolve()
-        self.estimator = estimator or ScoreEstimator(self.workspace)
+        self.estimator = estimator or score_state.ScoreState(self.workspace)
         self.specs_root = (
             pathlib.Path(specs_root)
             if specs_root is not None

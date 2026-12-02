@@ -116,7 +116,7 @@ def tool_escape_rebind(args: dict[str, Any], workspace: Path) -> dict[str, Any]:
     if not state.get("escape_lock") or state.get("escape_submission_id") != receipt:
         return {"ok": False, "reason": "That receipt is not the problem's active escape lock"}
     from scheduler.case_reference import problem_repo
-    from scheduler.estimator import resolve_sha
+    from scheduler.candidate_revision import resolve_sha
     from scheduler.suite import formal_evidence
 
     repo = problem_repo(workspace, title)

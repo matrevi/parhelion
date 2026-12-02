@@ -12,9 +12,8 @@ def import_graph():
     return import_edges()
 
 
-def test_import_cycles_are_limited_to_the_scoring_constructors(import_graph):
-    approved = frozenset({"scheduler.calibration", "scheduler.estimator"})
-    assert [group for group in cycles(import_graph) if frozenset(group) != approved] == []
+def test_production_python_imports_are_acyclic(import_graph):
+    assert cycles(import_graph) == []
 
 
 def test_owned_directory_names_are_lowercase():
@@ -181,6 +180,42 @@ assert VALID_DRIVERS == ("antigravity", "codex", "claude", "pi", "deepseek")
 assert get_driver is registry.get_driver
 """
     subprocess.run([sys.executable, "-c", run, str(cli_dir)], cwd=tmp_path, check=True,
+                   capture_output=True, text=True)
+
+
+@pytest.mark.parametrize("first", ["calibration", "estimator"])
+def test_estimation_and_calibration_support_independent_cold_imports(tmp_path, first):
+    root = Path(__file__).resolve().parents[2]
+    run = """
+import sys
+from pathlib import Path
+
+sys.path.insert(0, sys.argv[1])
+import scheduler
+
+workspace = Path.cwd()
+if sys.argv[2] == "calibration":
+    standalone = scheduler.BenchmarkCalibrator(workspace)
+    assert "scheduler.estimator" not in sys.modules
+    assert standalone.estimator.get_problem_ledger("Example").board_status == "board-unknown"
+else:
+    scheduler.ScoreEstimator(workspace)
+    assert "scheduler.calibration" not in sys.modules
+
+from scheduler import calibration, candidate_revision, estimator, score_state
+
+assert scheduler.ProblemLedger is estimator.ProblemLedger is score_state.ProblemLedger
+assert scheduler.resolve_sha is estimator.resolve_sha is candidate_revision.resolve_sha
+assert estimator._code_fingerprint is calibration._code_fingerprint
+verified_escapes = {"Example": {"proof": True}}
+score = estimator.ScoreEstimator(workspace, verified_escapes=verified_escapes)
+calibrator = score.get_calibrator()
+assert isinstance(calibrator, calibration.BenchmarkCalibrator)
+assert calibrator is score.get_calibrator()
+assert calibrator.estimator is score
+assert calibrator.verified_escapes is verified_escapes
+"""
+    subprocess.run([sys.executable, "-c", run, str(root), first], cwd=tmp_path, check=True,
                    capture_output=True, text=True)
 
 
