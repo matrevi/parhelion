@@ -26,7 +26,7 @@ def seats(tmp_path, monkeypatch):
 
 
 def request(ws, args, agent="cod-a", role="worker"):
-    return call_tool("parhelion_seat_source", args, ws, role=role, agent_id=agent)
+    return call_tool("seat_source", args, ws, role=role, agent_id=agent)
 
 
 def test_read_and_propose_unapplied_versioned_diff(seats, tmp_path):
@@ -112,7 +112,7 @@ def test_links_cannot_expose_private_fixture(seats, tmp_path, link):
         else:
             os.link(secret, tree / "kernel.asc")
     payload = handle_jsonrpc_message({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
-                                      "params": {"name": "parhelion_seat_source", "arguments": {}}},
+                                      "params": {"name": "seat_source", "arguments": {}}},
                                      ws, role="worker", agent_id="cod-a")
     assert payload["result"]["isError"]
     assert "synthetic-secret" not in str(payload)

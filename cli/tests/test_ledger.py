@@ -301,10 +301,10 @@ def test_submit_gate_handler_writes_on_requests_not_previews(contest):
         "estimate": {"estimated_score": 75.0, "current_score": 72.0, "delta_expected": 3.0, "confidence_sigma": 1.0}}
     args = {"problem": "Op00", "sha": sha, "note": "Tile by 64", "_caller_agent_id": WORKER}
     with mock.patch.object(handlers_bench, "invoke_bridge", return_value=verdict):
-        handlers_bench.tool_parhelion_submit_gate(args, ws)  # preview
+        handlers_bench.tool_submit_gate(args, ws)  # preview
         assert not (ws / "results/ledger").exists()
     with mock.patch.object(handlers_bench, "invoke_bridge", return_value={"enqueued": True, "verdict": verdict}):
-        out = handlers_bench.tool_parhelion_submit_gate({**args, "enqueue": True}, ws)
+        out = handlers_bench.tool_submit_gate({**args, "enqueue": True}, ws)
     assert out["enqueued"] is True
     (hyp,) = [r for r in store.Ledger(ws, "Op00", WORKER).rows() if r["type"] == "hypothesis"]
     assert hyp["status"] == "queued" and hyp["predicted_effect"] == {"delta_mu": 3.0, "delta_sigma": 1.0}

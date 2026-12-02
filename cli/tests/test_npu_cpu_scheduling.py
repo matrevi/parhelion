@@ -258,7 +258,7 @@ def test_sim_requires_cpu_pool_and_architect_can_submit(committed_tree, monkeypa
     with pytest.raises(SystemExit, match="opsb ssh pool --cpu --add"):
         invoke("test", TITLE, "-w", str(ws), "--level", "sim")
     monkeypatch.setattr(test_runs, "submit", lambda *a, **kw: {"status": "finished", "level": kw["level"]})
-    assert call_tool("parhelion_test", {"problem": TITLE, "level": "sim"}, ws, role="architect")["level"] == "sim"
+    assert call_tool("test", {"problem": TITLE, "level": "sim"}, ws, role="architect")["level"] == "sim"
 
 
 @pytest.mark.parametrize(("output", "expect_incompat"), [

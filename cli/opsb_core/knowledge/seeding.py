@@ -97,7 +97,7 @@ def project_readonly_skills(
         "description: Read-only canonical KernelC 5-Pillar Knowledge Base index (Breakthroughs, Snippets, Hardware Laws, Community & Anti-Patterns).\n"
         "---\n\n"
         "# Parhelion 5-Pillar Knowledge Base (`parhelion-kb`)\n\n"
-        "- Query dynamically by bottleneck/regime/dtype via `opsb kb query` or MCP `parhelion_kb_query`.\n"
+        "- Query dynamically by bottleneck/regime/dtype via `opsb kb query` or MCP `kb_query`.\n"
         "- Pillars: hardware laws, community algorithms, reusable snippets, verified breakthroughs and judge-backed bug incidents. Query bugs by problem before changing a kernel.\n"
         "- Record new verified patterns or negative anti-patterns only with verifiable `problem`, `sha`, `verdict`, and measurable metrics (`opsb kb record` / `opsb kb feedback`).\n"
         "- Inspect `KB_INDEX.md` and `snippets/*.h` in this directory for read-only verified building blocks.\n"

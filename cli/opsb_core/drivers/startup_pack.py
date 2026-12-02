@@ -148,7 +148,7 @@ def section_ledger(workspace: Path | str, problem: str, agent_id: str | None = N
         digest = _digest.render(rows, own=str(agent_id or ""), max_chars=max_chars, header="") if rows else ""
     except Exception:
         digest = ""
-    parts.append(digest or "Ledger: no rows yet; record hypotheses with parhelion_note as you go.")
+    parts.append(digest or "Ledger: no rows yet; record hypotheses with note as you go.")
     try:  # 4.3 P27: standing, recent shots, the stop condition and the rule line, above the card
         from ..services import state_card_ext
         block = state_card_ext.intel_text(ws, problem, agent_id) if intel is None else intel

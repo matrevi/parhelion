@@ -299,7 +299,7 @@ struct AgentExternalWorkerCard: View {
 
     private func cleanToolLabel(_ raw: String) -> String {
         raw.replacingOccurrences(
-            of: #"^(?:Run\s+)?mcp_+([A-Za-z0-9-]+)_+(?=\1_)"#,
+            of: #"^(?:(?:Run\s+)?(?:mcp__parhelion__|mcp_parhelion_|parhelion__)(?:parhelion_)?|parhelion_|(?:Run\s+)?mcp_+([A-Za-z0-9-]+)_+(?=\1_))"#,
             with: "",
             options: [.regularExpression, .caseInsensitive]
         )

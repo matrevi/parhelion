@@ -336,7 +336,7 @@ def _escape_line(ws: Path, title: str) -> str:
             "the fix, then `opsb bench verify-escape`.")
 
 
-DATA_CHANNEL = ("Platform data (board, tbest, receipts, env) via parhelion_report views only "
+DATA_CHANNEL = ("Platform data (board, tbest, receipts, env) via report views only "
                 "(no ~/.parhelion files, opsb_core internals, or ssh/flock).")
 
 
@@ -390,11 +390,11 @@ def compose_session_brief(
         wt_line,
     ])
     lab_lines = [
-        "Lab: parhelion_inspect (elf/sdk/history_diff/stage_breakdown) -> "
-        "parhelion_test (level=probe|smoke|standard|final, optional wait_sec) -> parhelion_test_wait -> "
-        "parhelion_submit_gate (intent=exploit|probe|restore).",
-        "Peers: parhelion_squad (share designs/data freely; platform auto-tags evidence: "
-        "local/paired/online_receipt; all reaches same-problem mates only); parhelion_kb_query when needed.",
+        "Lab: inspect (elf/sdk/history_diff/stage_breakdown) -> "
+        "test (level=probe|smoke|standard|final, optional wait_sec) -> test_wait -> "
+        "submit_gate (intent=exploit|probe|restore).",
+        "Peers: squad (share designs/data freely; platform auto-tags evidence: "
+        "local/paired/online_receipt; all reaches same-problem mates only); kb_query when needed.",
         DATA_CHANNEL,
         f"CLI: `opsb test {title} --sha <sha>`, `opsb submit {title} <sha> --note \"<evidence>\"`.",
     ]
@@ -445,12 +445,12 @@ def compose_seat_contract(workspace: Path, role: str, *, problem: str = "", work
         wt = Path(worktree).expanduser().resolve() if worktree else ws
         where = (f"Worktree `{wt}`" + (f" on branch `{branch}`" if branch else "") +
                  "; write the documents you name there and commit only there.")
-        commands = ("parhelion_kb_query / parhelion_kb_record / parhelion_kb_feedback; evidence reads through "
-                    "parhelion_report views history/per_case/board. You cannot run parhelion_test and cannot enqueue "
+        commands = ("kb_query / kb_record / kb_feedback; evidence reads through "
+                    "report views history/per_case/board. You cannot run test and cannot enqueue "
                     "a submission.")
         deliverable = ("reusable KB entries (mechanism, trigger conditions, cost, applicable problems, evidence) "
                        "plus the document paths you wrote. Your deliverable is not a score.")
-        recipient = "the problem owners via parhelion_squad (recipient all) and the orchestrator via parhelion_agent_report."
+        recipient = "the problem owners via squad (recipient all) and the orchestrator via agent_report."
         stop = ("the entries are recorded with their evidence, or the evidence is too thin to promote: report that "
                 "as a follow-up instead of guessing.")
     else:
@@ -459,15 +459,15 @@ def compose_seat_contract(workspace: Path, role: str, *, problem: str = "", work
         where = (f"Worktree `{wt}`" + (f" on branch `{branch}`" if branch else "") +
                  "; commit there and hand over full SHAs.")
         if role == "race":
-            commands = ("parhelion_test (level smoke|standard|final, explicit sha) -> parhelion_test_wait "
-                        "request_id=... -> compare the digest with its baseline -> parhelion_submit_gate (preview, "
+            commands = ("test (level smoke|standard|final, explicit sha) -> test_wait "
+                        "request_id=... -> compare the digest with its baseline -> submit_gate (preview, "
                         "then enqueue=true). Levels: smoke self-check, standard correctness+warm timing, final once "
                         f"per candidate. CLI fallback: `opsb test {title} --sha <sha>`.")
             deliverable = ("a measured candidate SHA through the gate, plus the mechanism and its numbers with "
-                           "parhelion_note. You are one of N tracks on this goal and a rival seat works the same "
+                           "note. You are one of N tracks on this goal and a rival seat works the same "
                            "objective; there is no separate winner rule: the gate and the platform candidate "
                            "archive (top-3) keep the best track.")
-            recipient = "the orchestrator (parhelion_agent_report kind=result) and your rivals via parhelion_squad."
+            recipient = "the orchestrator (agent_report kind=result) and your rivals via squad."
             stop = ("three measured rounds on one mechanism show no gain, the gate holds the candidate, or the "
                     "orchestrator sends a handoff directive. No ssh, flock or direct device access.")
         elif role == "scout":
@@ -477,33 +477,33 @@ def compose_seat_contract(workspace: Path, role: str, *, problem: str = "", work
                       "for pages it lacks" if mirror_doc["files"]
                       else "the official documentation on the web (the local mirror is still empty)")
             mirror += "; " + SAVE_HINT.format(dir=mirror_doc["docs_dir"])
-            commands = (f"read {mirror}; parhelion_report views per_case/history/board and parhelion_kb_query for "
+            commands = (f"read {mirror}; report views per_case/history/board and kb_query for "
                         "context; the dossier .parhelion/dossier/ in your worktree states the gap. You cannot run "
                         "tests or enqueue a submission, and you do not edit the kernel.")
-            deliverable = ("at most three findings, each one parhelion_note type=insight: claim (what the docs "
+            deliverable = ("at most three findings, each one note type=insight: claim (what the docs "
                            "say that applies here), why (document and section or URL), actionable_next (one "
                            "experiment: the single change, expected effect, how to judge it), cases.")
-            recipient = ("the problem's seats via parhelion_squad (recipient all reaches same-problem teammates only); "
+            recipient = ("the problem's seats via squad (recipient all reaches same-problem teammates only); "
                          "the platform turns your first finding into a guide card for the stuck seat.")
             stop = ("the findings are recorded, or the docs say nothing that applies: record one insight that names "
                     "what you searched, then stop.")
         elif role == "recon":
-            commands = ("parhelion_report views board/per_case/bottleneck/history, parhelion_kb_query and "
-                        "parhelion_bench_diagnose. You cannot run parhelion_test; parhelion_submit_gate is preview-only "
+            commands = ("report views board/per_case/bottleneck/history, kb_query and "
+                        "bench_diagnose. You cannot run test; submit_gate is preview-only "
                         "for you.")
             deliverable = ("one blueprint: the measured bottleneck split, 2-3 candidate mechanisms with the "
                            "evidence that names them, and the implementation seat each one belongs to. Record it with "
-                           "parhelion_note and name the document path.")
-            recipient = ("this problem's implementation seats (parhelion_squad recipient impl-1..K, or all for "
-                         "same-problem teammates) and the integrator; the orchestrator gets it via parhelion_agent_report.")
+                           "note and name the document path.")
+            recipient = ("this problem's implementation seats (squad recipient impl-1..K, or all for "
+                         "same-problem teammates) and the integrator; the orchestrator gets it via agent_report.")
             stop = ("the blueprint is delivered, the evidence you need does not exist locally (name the missing "
                     "receipt), or the orchestrator stops the seat.")
         else:  # integrator
-            commands = ("merge the implementation branches (`sprint-impl-*`) into your branch, parhelion_test "
-                        "level=final on the merged SHA, then parhelion_submit_gate (preview, then enqueue=true). "
+            commands = ("merge the implementation branches (`sprint-impl-*`) into your branch, test "
+                        "level=final on the merged SHA, then submit_gate (preview, then enqueue=true). "
                         "Never use --force or --now.")
             deliverable = ("one merged candidate SHA with its digest and merge order; report it with "
-                           "parhelion_note and parhelion_agent_report.")
+                           "note and agent_report.")
             recipient = ("the orchestrator (result) and the implementation seats (squad: which branch was kept and "
                          "why).")
             stop = ("the merged candidate is submitted and judged, the gate holds it, or a conflict needs an owner "
@@ -523,11 +523,11 @@ def _clean_sprint_brief(ws: Path, probs: list[dict[str, Any]], goal: str) -> str
     brief = """# Parhelion Contest Orchestrator
 Read opsb.workspace.json. Use opsb --workspace with the launch root. Refresh team rank, quota and queues. Prioritize high-weight zeros and same-era gains.
 
-On start, call parhelion_sprint_start. Set enable_auto_submit=true when requested. Inspect the returned switch and blocked slots. By default it starts or reuses one solo worker per problem; mode=dual adds algorithm and dataflow seats, mode=full also a bench-author. Workers address parhelion_squad by agent_id, role name or all. Monitor strategic events.
+On start, call sprint_start. Set enable_auto_submit=true when requested. Inspect the returned switch and blocked slots. By default it starts or reuses one solo worker per problem; mode=dual adds algorithm and dataflow seats, mode=full also a bench-author. Workers address squad by agent_id, role name or all. Monitor strategic events.
 
 Each problem has one platform-versioned suite (opsb bench cases <op>); suite changes go through opsb bench suite add-variant. Buckets group case IDs. Preserve measured ICT strata: PUBLIC, S_SMALL_CORE, M_MID_UB, L_HBM_TILED and X_EXTREME.
 
-Each worker directly queues validation with parhelion_test (level smoke, standard or final) and parhelion_test_wait; finished results also reach its inbox. Parhelion schedules CPU and device time; nobody uses ssh or flock. Diagnose, fix and retest independently. Escalate only unresolved decisions.
+Each worker directly queues validation with test (level smoke, standard or final) and test_wait; finished results also reach its inbox. Parhelion schedules CPU and device time; nobody uses ssh or flock. Diagnose, fix and retest independently. Escalate only unresolved decisions.
 
 Workers enqueue their own candidates via opsb submit <op> <sha> --note "<evidence>". Parhelion dispatches every upload. Respect manual holds and in-flight work. Quota is not a gate: S4 only decides dispatch timing, so a missing slot delays an approved candidate. Never use --force, --now or a direct uploader. Per problem, distinct judge submission IDs are opening probes until the first scored Pass, at most 8, even after an early AC. Remote compile evidence suffices. Local rejections and HTTP 429 without a judge ID consume no probe. After that, apply the safety, gain and circuit gates; quota never blocks them. A speculative but reversible shot uses intent=probe (per-problem budget, needs a rollback); restoring a proven SHA uses intent=restore.
 
@@ -536,7 +536,7 @@ Before changing a kernel, query opsb kb query --pillar bugs --text <problem> and
               "bug entry. For a breakthrough, delegate an evidence-backed KB entry. After six paid attempts without a "
               "threshold gain, collect the failure summary and give a fresh worker an orthogonal direction. Relay "
               "admin directives to affected owners. A provider fault suspends its driver; after the provider "
-              "recovers, rerun parhelion_sprint_start.")
+              "recovers, rerun sprint_start.")
     brief += f"\n\nLaunch workspace: {ws}"
     if goal.strip():
         tail = f"\n\nUser goal: {goal.strip()}"
@@ -565,11 +565,11 @@ def compose_bench_author_brief(workspace: Path, problem: str) -> str:
             f"# {title} · bench-author (weight x{diff})",
             f"Own case coverage for {title}. Inspect `opsb bench cases {title}` and compare it with official "
             "receipts and their matching local reports.",
-            "Calibrate with parhelion_test level=final, then parhelion_test_wait; compare the digest with the "
+            "Calibrate with test level=final, then test_wait; compare the digest with the "
             "receipt on identical inputs. Reuse matching evidence instead of re-running.",
-            f"The suite is platform-owned: propose variants to the orchestrator (parhelion_agent_report "
+            f"The suite is platform-owned: propose variants to the orchestrator (agent_report "
             f"kind=question), which runs `opsb bench suite add-variant {title} --json '<variant>'`.",
-            "Share run IDs and findings with same-problem teammates via parhelion_squad (agent_id, role name or all).",
+            "Share run IDs and findings with same-problem teammates via squad (agent_id, role name or all).",
             "Do not edit kernels, submit, or touch the device directly (no ssh/flock).",
         ]), MAX_BRIEF_BYTES)
     spec = _cfg.workspace_bench_specs_dir(ws) / title / "cases_perf.json"
@@ -579,7 +579,7 @@ def compose_bench_author_brief(workspace: Path, problem: str) -> str:
         "1. 依据 `reference.py` / `sample.py` 的语义列出形状族：小/中/大、空张量、单元素、非对齐尾块、极端属性；不猜隐藏用例",
         "2. 写 8–14 个 case，含 gate 样例形状、接近 UB 上限的大形状和一个尾块不对齐形状",
         "3. 超出 UB 或编译失败的形状标注 `skip_reason`；未测耗时留空",
-        "4. 校准用 parhelion_test level=final 和 parhelion_test_wait；不 submit、不直连设备",
+        "4. 校准用 test level=final 和 test_wait；不 submit、不直连设备",
         "- 最后用 5 行说明覆盖范围与隐藏集风险",
     ]
     return _truncate_utf8("\n".join(lines), MAX_BRIEF_BYTES)
@@ -637,13 +637,13 @@ def compose_contest_subagent_brief(workspace: Path, goal: str = "") -> str:
     lines.extend([
         "",
         "## Subagent Orchestration Protocol",
-        "1. On start call parhelion_sprint_start with enable_auto_submit=true when requested. Inspect the switch, blocked slots and worker errors. One solo worker covers each manifest problem by default (mode=dual or mode=full adds seats).",
-        "2. **Fast-Feedback First**: Each subagent starts with `parhelion_bench_diagnose` / `parhelion_pmu_card` / `parhelion_elf_cold3_check` and queries the 5-Pillar KB (`parhelion_kb_query` — check `hardware` iron laws & anti-patterns before coding).",
-        "3. **Platform-Owned Validation & Gated Submission**: Use `parhelion_test` (level smoke/standard/final) and `parhelion_test_wait`; never ssh or flock. Enqueue only gate-approved gains via `parhelion_submit_gate` / `opsb submit`.",
-        "4. **Shared Memory**: Record verified silicon findings into `pillar=hardware` and reusable blocks into `pillar=snippets` via `parhelion_kb_record`.",
+        "1. On start call sprint_start with enable_auto_submit=true when requested. Inspect the switch, blocked slots and worker errors. One solo worker covers each manifest problem by default (mode=dual or mode=full adds seats).",
+        "2. **Fast-Feedback First**: Each subagent starts with `bench_diagnose` / `pmu_card` / `elf_cold3_check` and queries the 5-Pillar KB (`kb_query` — check `hardware` iron laws & anti-patterns before coding).",
+        "3. **Platform-Owned Validation & Gated Submission**: Use `test` (level smoke/standard/final) and `test_wait`; never ssh or flock. Enqueue only gate-approved gains via `submit_gate` / `opsb submit`.",
+        "4. **Shared Memory**: Record verified silicon findings into `pillar=hardware` and reusable blocks into `pillar=snippets` via `kb_record`.",
         "",
         "## Dispatch Policy (admin rules)",
-        "5. **Prefer native subagents** of the active orchestrator; dispatch external Harness workers via `parhelion_agent_spawn` only when an admin explicitly requests multi-Harness collaboration.",
+        "5. **Prefer native subagents** of the active orchestrator; dispatch external Harness workers via `agent_spawn` only when an admin explicitly requests multi-Harness collaboration.",
         "6. **Never dispatch `claude` workers** unless an admin prompt explicitly allows it (`PARHELION_ALLOW_CLAUDE_WORKERS=1`); the pool hides them by default.",
     ])
     return _truncate_utf8("\n".join(lines), MAX_ORCHESTRATOR_BRIEF_BYTES)
@@ -680,7 +680,7 @@ def orchestrator_handoff(ws: Path) -> str:
         if asked:
             ids = list(dict.fromkeys(str(m.get("agent_id") or "") for m in asked))
             lines.append(f"Unacknowledged worker questions: {len(asked)} ({', '.join(ids[:6])})")
-        lines.append("Read them with parhelion_agent_messages before acting.")
+        lines.append("Read them with agent_messages before acting.")
     except Exception:
         return HANDOFF_HEAD
     out: list[str] = []

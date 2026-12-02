@@ -43,7 +43,7 @@ def test_replay_finds_the_wa_loop_and_counts_calls_inside_it(tmp_path, monkeypat
     before = sorted(p.name for p in ws.rglob("*"))
     logs = tmp_path / "logs"
     logs.mkdir()
-    _mesh(logs / "mesh-dee-aaaaaa.jsonl", [(21, "parhelion_test_wait"), (22, "parhelion_kb_query"), (23, "Bash")])
+    _mesh(logs / "mesh-dee-aaaaaa.jsonl", [(21, "test_wait"), (22, "kb_query"), (23, "Bash")])
     doc = stuck_replay.run(ws, since="2026-11-26T21:00Z", until="2026-11-26T21:40Z", step=5, sessions=logs)
     seat = doc["problems"]["Op"]["dee-aaaaaa"]
     episodes = seat["episodes"]

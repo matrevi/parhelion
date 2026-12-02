@@ -651,9 +651,12 @@ def test_agy_acp_model_binding_falls_back_to_available_models(tmp_path):
 def test_clean_tool_label_strips_duplicate_mcp_server_prefix():
     from opsb_core.agents.adapters import _clean_tool_label
 
-    assert _clean_tool_label("Run mcp_parhelion_parhelion_report") == "parhelion_report"
-    assert _clean_tool_label("mcp__parhelion__parhelion_inspect") == "parhelion_inspect"
-    assert _clean_tool_label("mcp_parhelion_parhelion_kb_query") == "parhelion_kb_query"
+    assert _clean_tool_label("Run mcp_parhelion_parhelion_report") == "report"
+    assert _clean_tool_label("mcp__parhelion__parhelion_inspect") == "inspect"
+    assert _clean_tool_label("mcp_parhelion_parhelion_kb_query") == "kb_query"
+    assert _clean_tool_label("Run mcp_parhelion_report") == "report"
+    assert _clean_tool_label("mcp__parhelion__test") == "test"
+    assert _clean_tool_label("wait") == "wait"
     assert _clean_tool_label("read_file kernel.asc") == "read_file kernel.asc"
 
 
@@ -735,7 +738,7 @@ def test_dry_run_launch_worktree_brief_and_session_persistence(isolated_env: Pat
     # 4.0 briefs no longer inline KB digests or fast-feedback cards; workers query the KB on demand.
     assert "SNP-1" not in enriched_brief
     assert "Bucket S1" not in enriched_brief
-    assert "parhelion_kb_query" in enriched_brief
+    assert "kb_query" in enriched_brief
     assert len(enriched_brief.encode("utf-8")) < 3072
 
     res = launch_problem_session(ws, "DemoOp", driver_kind="claude", mode="dry-run", track_name="track-b", goal="Test dry run")

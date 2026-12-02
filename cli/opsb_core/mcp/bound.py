@@ -7,7 +7,7 @@ read-back share one exit instead of growing a second:
 * a pageable reply above the cap is first cut to a smaller page with ``next_cursor`` (``paging``);
 * otherwise the complete JSON is written to
   ``<workspace state>/spill/<agent_id>/<ts>-<tool>.json`` and the reply becomes
-  ``{spilled, path, total_bytes, head, tail}``; ``parhelion_spill_read`` reads the rest.
+  ``{spilled, path, total_bytes, head, tail, next_step}``; ``spill_read`` reads the rest.
 
 ``head`` is a structured excerpt: top-level scalars and short lists are copied whole, then whatever
 else still fits the budget. ``tail`` is the end of the serialized JSON cut at a token boundary, so an
@@ -36,7 +36,7 @@ READ_HEADROOM = 700
 SPILL_KEEP_DAYS = 7
 SPILL_MAX_MB = 200
 SPILL_SECTIONS = ("spill", "peer")
-NO_SECOND_SPILL = ("parhelion_spill_read",)
+NO_SECOND_SPILL = ("spill_read",)
 _SAFE_NAME = re.compile(r"[^A-Za-z0-9._-]+")
 
 
@@ -262,6 +262,7 @@ def purge_retention(hits: list[dict[str, Any]]) -> None:
 def bound_output(tool: str, payload: Any, workspace: Path | str, *, agent_id: str | None = None,
                  cap: int | None = None) -> tuple[str, dict[str, Any]]:
     """Bound one tool reply: return ``(text, meta)`` with ``spilled`` and the pre-bound bytes."""
+    tool = tool.removeprefix("parhelion_")
     text = compact(payload)
     total = len(text.encode("utf-8"))
     limit = output_cap() if cap is None else max(CAP_MIN, int(cap))
@@ -278,7 +279,8 @@ def bound_output(tool: str, payload: Any, workspace: Path | str, *, agent_id: st
         path = write_spill(workspace, tool, text, agent_id=agent_id)
         reap(workspace)
         envelope: dict[str, Any] = {"spilled": True, "path": str(path), "total_bytes": total,
-                                    "head": head, "tail": tail}
+                                    "head": head, "tail": tail,
+                                    "next_step": "Call spill_read with this path to read the full result."}
     except OSError as exc:  # a full disk must not fail the tool call
         envelope = {"spilled": False, "truncated": True, "spill_error": str(exc),
                     "total_bytes": total, "head": head, "tail": tail}

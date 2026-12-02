@@ -19,7 +19,7 @@ DIGEST = {"level": "standard", "suite_version": 3, "summary": {"total": 15, "pas
           "timing": {"drift": 1.0, "noisy": False, "repeats": 5,
                      "cases": {"01": {"min_us": 9.2, "median_us": 9.4}}},
           "baseline": {"sha": "1111111", "geomean_speedup": 0.91, "cases": {"01": 0.91}}}
-CARD = "STATE Op00 @ 10:00\nbest: 72.50 a1b2c3d\nrules: device work only via parhelion_test."
+CARD = "STATE Op00 @ 10:00\nbest: 72.50 a1b2c3d\nrules: device work only via test."
 HANDOFF = "Goal: speed up Op00.\nNext experiment: shrink the twiddle table."
 STAGE = "Long stage report. " * 400 + "FINAL: abandon tiling, try the twiddle table next."
 
@@ -29,19 +29,19 @@ def _call(seq, name, args, body, ts="2026-01-02T03:00:00+00:00"):
 
 
 def _log() -> AgentLog:
-    gate_a = _call(1, "parhelion_submit_gate", {"problem": "Op00", "sha": SHA_A[:7], "enqueue": True,
+    gate_a = _call(1, "submit_gate", {"problem": "Op00", "sha": SHA_A[:7], "enqueue": True,
                                                 "note": "Tile the inner loop by 64 with double buffering"},
                    {"sha": SHA_A, "enqueued": True, "status_tag": "APPROVED",
                     "estimate": {"delta_expected": 3.0, "confidence_sigma": 1.0}})
-    test_a = _call(2, "parhelion_test_wait", {"request_id": "req1"},
+    test_a = _call(2, "test_wait", {"request_id": "req1"},
                    {"request_id": "req1", "problem": "Op00", "sha7": SHA_A[:7], "level": "standard",
                     "status": "finished", "digest": DIGEST})
-    preview = _call(3, "parhelion_submit_gate", {"problem": "Op00", "sha": SHA_B[:7], "note": "just a preview"},
+    preview = _call(3, "submit_gate", {"problem": "Op00", "sha": SHA_B[:7], "note": "just a preview"},
                     {"sha": SHA_B, "enqueued": False, "estimate": {"delta_expected": 1.0, "confidence_sigma": 1.0}})
-    gate_b = _call(4, "parhelion_submit_gate", {"problem": "Op00", "sha": SHA_B[:7], "enqueue": True,
+    gate_b = _call(4, "submit_gate", {"problem": "Op00", "sha": SHA_B[:7], "enqueue": True,
                                                 "note": "Shrink the twiddle table for the radix kernel"},
                    {"sha": SHA_B, "enqueued": True, "estimate": {"delta_expected": 2.0, "confidence_sigma": 1.0}})
-    report = _call(5, "parhelion_agent_report", {"kind": "result", "summary": STAGE}, {"ok": True})
+    report = _call(5, "agent_report", {"kind": "result", "summary": STAGE}, {"ok": True})
     turns = [
         Turn(0, 1, "2026-01-02T03:00:00+00:00", "s1", "# Op00 brief", "brief", "intermediate reply", tools=[gate_a, test_a]),
         Turn(1, 2, "2026-01-02T03:10:00+00:00", "s1", "Op00 a1b2c3d · Pass · score 72.5 · submission sub1\nnext steps",
@@ -83,7 +83,7 @@ def test_ledger_core_seed_has_handoff_summary_card_and_the_stage_tail():
     assert ledger_seed._card(log.cuts[0].seed) == CARD
     assert ledger_seed._card("no card here") == ""
     no_report = AgentLog("x", "p", [t for t in log.turns], [], [], log.cuts)
-    no_report.turns[1].tools = [c for c in no_report.turns[1].tools if c.name != "parhelion_agent_report"]
+    no_report.turns[1].tools = [c for c in no_report.turns[1].tools if c.name != "agent_report"]
     assert ledger_seed._stage(no_report.turns[:2]) == "ok"  # no stage report: the last reply tail
 
 

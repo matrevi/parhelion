@@ -1,4 +1,4 @@
-"""Model-authored ledger writes: the ``parhelion_note`` path (4.2 C #3, P06).
+"""Model-authored ledger writes: the ``note`` path (4.2 C #3, P06).
 
 A model writes an entry as a new append-only row. The platform owns ``source`` (a worker row is
 ``worker``, a peer note ``peer``), the ids, the timestamps, the outcome and every measurement, so a
@@ -73,7 +73,7 @@ def prepare(fields: dict[str, Any], rows: list[dict[str, Any]], *, source: str =
     if target:
         head = view.head(rows, target)
         if head is None:
-            raise NoteError(f"unknown ledger entry {target!r}: cite the id parhelion_ledger or the seed gave you")
+            raise NoteError(f"unknown ledger entry {target!r}: cite the id ledger or the seed gave you")
         body["supersedes"] = [target]
         body.setdefault("type", head.get("type"))
         if head.get("type") == "measurement":
@@ -106,7 +106,7 @@ def write(ledger: Any, fields: dict[str, Any], *, source: str = "worker",
 
 
 def gate_hypothesis(ledger: Any, fields: dict[str, Any], *, sha: str, source: str = "worker") -> dict[str, Any]:
-    """The hypothesis an explicit ``parhelion_submit_gate`` request names (or updates)."""
+    """The hypothesis an explicit ``submit_gate`` request names (or updates)."""
     rows = ledger.rows()
     target, body = prepare(fields, rows, source=source)
     body.pop("type", None)

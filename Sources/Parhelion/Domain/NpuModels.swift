@@ -154,7 +154,7 @@ struct HotStreamFrame: Codable {
     let schedulerHot: SchedulerHotState
     let daemonStats: DaemonStats
     let agentMesh: AgentMeshHotState?
-    /// Newest `parhelion_test` registry rows (no digests); absent from older daemons.
+    /// Newest `test` registry rows (no digests); absent from older daemons.
     let testRuns: [TestRunEntry]?
     /// Every device host in the pool, the primary first (4.3.2); absent from older daemons.
     let npuHosts: [DeviceHostFrame]?

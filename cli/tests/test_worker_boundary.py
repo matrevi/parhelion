@@ -72,8 +72,8 @@ def test_detector_does_not_flag_a_worktree_local_same_name_file(tmp_path):
 def test_detector_ignores_platform_tool_arguments(tmp_path):
     """A team message or a report that mentions a path is not a read of it."""
     message = f"see {_ph()}/workspaces/ws-abc/state/test_runs for the run"
-    assert worker_boundary.classify_tool("parhelion_squad", {"message": message}) == []
-    assert worker_boundary.classify_tool("parhelion_agent_report", {"summary": message}) == []
+    assert worker_boundary.classify_tool("squad", {"message": message}) == []
+    assert worker_boundary.classify_tool("agent_report", {"summary": message}) == []
 
 
 def test_scan_reads_a_mesh_log_and_a_dsh_session(tmp_path):

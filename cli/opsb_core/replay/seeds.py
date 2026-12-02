@@ -92,18 +92,18 @@ def ledger_lines(turns: list[Turn]) -> list[str]:
             lines.append(f"judge: {first[:200]}")
         for call in t.tools:
             body = actions.platform_result(call)
-            if call.name in ("parhelion_test", "parhelion_test_wait"):
+            if call.short_name in ("test", "test_wait"):
                 line = _test_line(body)
                 if line:
                     lines.append(line)
-            elif call.name == "parhelion_submit_gate" and body.get("status_tag"):
+            elif call.short_name == "submit_gate" and body.get("status_tag"):
                 est = body.get("estimate") or {}
                 lines.append(f"gate {body.get('short_sha')}: {body.get('status_tag')} expected "
                              f"{est.get('delta_expected')} ({str(body.get('gate_reason') or '')[:100]})")
-            elif call.name == "parhelion_kb_record":
+            elif call.short_name == "kb_record":
                 lines.append(f"kb {call.args.get('verdict') or ''} {call.args.get('sha') or ''}: "
                              f"{str(call.args.get('title') or '')[:160]}")
-            elif call.name == "parhelion_agent_report" and call.args.get("kind"):
+            elif call.short_name == "agent_report" and call.args.get("kind"):
                 lines.append(f"report {call.args.get('kind')} {call.args.get('sha') or ''}: "
                              f"{str(call.args.get('summary') or '')[:200]}")
     seen: set[str] = set()
@@ -134,7 +134,7 @@ def build_full_history(ctx: CutContext) -> str:
     for t in ctx.before:
         parts.extend([t.prompt, t.thought, t.reply])
         for call in t.tools:
-            parts.append(f"{call.name} {json.dumps(call.args, ensure_ascii=False, default=str)}")
+            parts.append(f"{call.short_name} {json.dumps(call.args, ensure_ascii=False, default=str)}")
             parts.append(call.result)
     return "\n".join(p for p in parts if p)
 

@@ -2,6 +2,13 @@
 
 > 设计：[00-OVERVIEW.md](00-OVERVIEW.md) · 详细设计：[10-DETAILED-INDEX.md](10-DETAILED-INDEX.md) · v5.0 Glass Lab：[../v5/00-MASTER-PLAN.md](../v5/00-MASTER-PLAN.md)
 
+## 5.8.0 — 精简 MCP 工具名
+
+- 40 个 MCP 工具统一使用 `wait`、`test`、`board_post` 等短名，39 个 Python 处理函数同步改为 `tool_*`。
+- 旧版 `parhelion_*` 调用继续按原有权限处理，回放和用量统计兼容新旧工具名。
+- `opsb mcp list-tools --json` 默认列出完整工具目录，可用 `--role` 筛选。
+- App 版本为 `5.8.0` build `74`。
+
 ## 5.7.0 — 共享黑板与赛题评审门禁
 
 - Agent 页新增按赛题筛选的共享黑板，支持发卡、提及席位和查看官方逐例计时漂移。忙碌席位在下一轮自动收到相关更新。

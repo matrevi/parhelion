@@ -320,7 +320,7 @@ def build_acp_mcp_servers(
 
 CONTINUE_PROMPT = (
     "The sprint is still running ({live} seats not stopped). Continue as the orchestrator: wait for events "
-    "with parhelion_agent_wait or parhelion_wait (timeout 45 or less), answer worker reports, act on judged "
+    "with agent_wait or wait (timeout 45 or less), answer worker reports, act on judged "
     "receipts, stagnation events and seats waiting for a follow-up. Do not end your turn while seats are live."
 )
 MAX_CONTINUATIONS = 120

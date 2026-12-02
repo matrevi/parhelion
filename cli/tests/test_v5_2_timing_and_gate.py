@@ -9,7 +9,7 @@ Covers:
    `event_us` against unprofiled `event_warm` `event_us`, `receipt_predict.despike` skips profiler
    and scale-matched workloads, and `profiler_capture` flags Rule-12 multi-kernel launches.
 3. Bug #3: `probe` (`aclrtEvent`) vs `final` (`msprof`) clarity guard across `compare_runs`,
-   `baseline_comparison`, `parhelion_report(view='diff'|'per_case')`, and `test_runs._finalize`.
+   `baseline_comparison`, `report(view='diff'|'per_case')`, and `test_runs._finalize`.
 """
 from __future__ import annotations
 
@@ -360,7 +360,7 @@ def test_bug3_report_diff_and_per_case_flag_probe_vs_final_mismatch(tmp_path):
                   cases=[_event_case("01", [18.0, 18.2, 18.4])],
                   finished_at="2026-12-01T02:00:00+00:00", timing_source="event_warm", formal=False, level="probe")
 
-    diff = call_tool("parhelion_report", {
+    diff = call_tool("report", {
         "view": "diff", "problem": "QuantScaleCalib", "sha": cand_sha, "base": base_sha,
     }, ws)
     assert diff["timing_source_mismatch"] is True

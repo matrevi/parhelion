@@ -10,7 +10,7 @@ Flow (stuck-guidance §7):
    triage, and a class-specific ask in generic terms. Ledger text is cited by ref, never quoted.
 3. ``request`` logs it in ``<state>/guidance/scouts.jsonl`` and sends the orchestrator a strategic
    ``scout_request`` with the available Harnesses and the exact call. The orchestrator picks the driver
-   (``parhelion_sprint_start(problems=[...], role="scout", driver=...)``); the scout seat's brief carries
+   (``sprint_start(problems=[...], role="scout", driver=...)``); the scout seat's brief carries
    the question (``pending_question``). With ``scout.auto_spawn`` the platform makes that call itself
    with the first available Harness.
 4. ``answers`` finds the scout's findings (its ledger rows written after the request); the monitor turns
@@ -133,7 +133,7 @@ def request(manager: Any, ws: Path | str, problem: str, agent_id: str, reason: s
         with (base / "scouts.jsonl").open("a", encoding="utf-8") as fh:
             import json
             fh.write(json.dumps(event, ensure_ascii=False) + "\n")
-    call = f'parhelion_sprint_start(problems=["{problem}"], role="scout", driver="<one of: {", ".join(kinds)}>")'
+    call = f'sprint_start(problems=["{problem}"], role="scout", driver="<one of: {", ".join(kinds)}>")'
     body = (f"{problem}: doc scout requested for {agent_id} ({reason}). Available Harnesses: "
             f"{', '.join(kinds) or 'none'}. Choose one and call {call}. The platform stores the question and "
             "puts it in the scout's brief; the answer reaches the stuck seat as a guide card.")

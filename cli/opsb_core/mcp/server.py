@@ -16,8 +16,8 @@ from ..drivers.base import load_parhelion_config
 from ..metrics import mcp_meter
 from ..worker_access import forward_worker_request
 from .bound import bound_output
-from .tools import (TOOL_HANDLERS, WORKER_ROLES, call_tool, is_tool_allowed_for_role, list_tool_schemas,
-                    normalize_role, worker_subrole)
+from .tools import (TOOL_HANDLERS, WORKER_ROLES, call_tool, canonical_tool_name, is_tool_allowed_for_role,
+                    list_tool_schemas, normalize_role, worker_subrole)
 
 MCP_PROTOCOL_VERSION = "2024-11-05"
 SERVER_INFO = {"name": "parhelion-mcp", "version": OPSB_VERSION}
@@ -101,6 +101,7 @@ def handle_jsonrpc_message(
         tool_name = params.get("name")
         if not isinstance(tool_name, str) or not tool_name.strip():
             return _jsonrpc_error(req_id, -32602, "Invalid params: missing tool name")
+        tool_name = canonical_tool_name(tool_name)
         if tool_name not in TOOL_HANDLERS:
             return _jsonrpc_error(req_id, -32602, f"Unknown tool: {tool_name}")
         if not is_tool_allowed_for_role(tool_name, norm_role):

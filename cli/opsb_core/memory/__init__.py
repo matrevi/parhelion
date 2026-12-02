@@ -11,7 +11,7 @@ Submodules (stdlib, hot-reload safe):
 - ``api``         Shared CLI/HTTP views and crystal mutations;
 - ``whisper``     Contrastive Triad WhisperCard builder (<=450 tokens / 1620 B) + cooldown/streak/novelty guards;
 - ``stigmergy``   Pheromone updates, exponential decay, refutation->dead_end derivation, >=2-problem KB promotion;
-- ``projection``  ``.parhelion/dossier/collective.md``, Startup Pack seeds, and ``parhelion_recall(scope="collective")``.
+- ``projection``  ``.parhelion/dossier/collective.md``, Startup Pack seeds, and ``recall(scope="collective")``.
 """
 from __future__ import annotations
 

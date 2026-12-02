@@ -130,7 +130,7 @@ def test_loader_rebuilds_turns_and_cuts(tmp_path: Path) -> None:
     assert (cut.handoff_turn, cut.seed_turn, cut.after_end) == (2, 3, 5)
     assert cut.handoff == HANDOFF and cut.seed.startswith(loader.SEED_PREFIX)
     calls = log.tool_calls()
-    assert calls[5].name == "parhelion_status" and calls[5].is_platform
+    assert calls[5].short_name == "status" and calls[5].is_platform
     assert [t.index for t in loader.after_turns(log, cut)] == [4]
 
 

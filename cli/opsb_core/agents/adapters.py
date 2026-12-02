@@ -25,6 +25,7 @@ from ..drivers.registry import get_driver, worker_model
 from ..ledger import checkpoint as ledger_checkpoint, seed as ledger_seed, seed_min
 from ..ledger.handoff import HANDOFF_PROMPT
 from ..process_io import close_process_pipes, close_stream
+from ..tool_names import unwrap_parhelion_tool
 from .ownership import owned_groups, reap_groups
 from .seat_environment import SeatEnvironment, mapped_worktree
 
@@ -41,11 +42,10 @@ _ACP_SESSION_NOT_FOUND = re.compile(r"not_found \(code 404\)|requested entity wa
 
 
 def _clean_tool_label(raw: Any) -> str:
-    """Strip redundant ACP/MCP wrapper prefixes like `Run mcp_parhelion_parhelion_report` -> `parhelion_report`."""
+    """Display concise Parhelion names and remove repeated MCP server wrappers."""
     text = str(raw or "").strip()
-    if not text:
-        return ""
-    return _MCP_DUP_PREFIX_RE.sub("", text)
+    label = unwrap_parhelion_tool(text)
+    return _MCP_DUP_PREFIX_RE.sub("", label).removeprefix("parhelion_")
 
 
 def emit_context(used: Any, size: Any, callback: EventCallback) -> None:
@@ -573,7 +573,7 @@ class CodexWorkerAdapter(BaseWorkerAdapter):
             self.stop()
             raise
         if self._seat:
-            prompt = ("Your private checkout is /workspace. Commit there and call parhelion_test with the full "
+            prompt = ("Your private checkout is /workspace. Commit there and call test with the full "
                       "commit SHA. The platform publishes that SHA to your seat branch before testing it. "
                       "Use worker MCP for evidence, gate previews, queueing and official receipts.\n" + prompt)
         res = client.start_turn(self.native_session_id, prompt, approval_policy="never", sandbox=self._codex_sandbox)

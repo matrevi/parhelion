@@ -1,4 +1,4 @@
-"""The extended state card (4.1 #13 #14): per-case evidence for the seed and for ``parhelion_status(detail=true)``.
+"""The extended state card (4.1 #13 #14): per-case evidence for the seed and for ``status(detail=true)``.
 
 The simple card of ``state_card`` stays the 2000-byte card of a brief. This one may grow to
 ``MAX_EXT_BYTES`` and answers, per case:

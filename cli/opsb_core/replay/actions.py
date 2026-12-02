@@ -115,8 +115,8 @@ def read_paths(call: ToolCall, cwd: str = "") -> list[str]:
 
 
 def test_key(call: ToolCall) -> tuple[str, str] | None:
-    """``(sha7, level)`` of a ``parhelion_test`` request; the result's sha7 wins over the argument."""
-    if call.name != "parhelion_test":
+    """``(sha7, level)`` of a ``test`` request; the result's sha7 wins over the argument."""
+    if call.short_name != "test":
         return None
     level = str(call.args.get("level") or "standard").lower()
     m = re.search(r'"sha7"\s*:\s*"([0-9a-f]{7})"', call.result)

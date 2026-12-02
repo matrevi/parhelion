@@ -131,10 +131,10 @@ def test_probe_level_validation_command_mapping_and_no_cache(env):
         with pytest.raises(ValueError, match="probe level accepts 1 to 3 focused cases"):
             test_runs.submit(ws, problem="Demo", sha=sha, level="probe", cases=bad_cases)
         with pytest.raises(ValueError, match="probe level accepts 1 to 3 focused cases"):
-            call_tool("parhelion_test", {"problem": "Demo", "sha": sha, "level": "probe", "cases": bad_cases}, ws)
+            call_tool("test", {"problem": "Demo", "sha": sha, "level": "probe", "cases": bad_cases}, ws)
 
     with pytest.raises(ValueError, match="level must be sim, probe, smoke, standard or final"):
-        call_tool("parhelion_test", {"problem": "Demo", "sha": sha, "level": "invalid"}, ws)
+        call_tool("test", {"problem": "Demo", "sha": sha, "level": "invalid"}, ws)
 
     # CLI mapping uses --level smoke + --case <id>, preserving scheduler contract
     cmd = test_runs.build_command(ws, "Demo", sha, "probe", ["01", "03"], False, False)
@@ -144,7 +144,7 @@ def test_probe_level_validation_command_mapping_and_no_cache(env):
     # Record & finished digest stay formal=False and level="probe"
     (ctl / "release").touch()
     first = call_tool(
-        "parhelion_test",
+        "test",
         {"problem": "Demo", "sha": sha, "level": "probe", "cases": ["01", "02"], "wait_sec": 10},
         ws, role="worker", agent_id=WORKER,
     )
@@ -164,7 +164,7 @@ def test_probe_level_validation_command_mapping_and_no_cache(env):
 
     # Running the same probe again is never intercepted or reused (allows variance/cold-start checks)
     second = call_tool(
-        "parhelion_test",
+        "test",
         {"problem": "Demo", "sha": sha, "level": "probe", "cases": ["01", "02"], "wait_sec": 10},
         ws, role="worker", agent_id=WORKER,
     )
@@ -174,28 +174,28 @@ def test_probe_level_validation_command_mapping_and_no_cache(env):
     assert len(_invocations(ctl)) == 2
 
 
-def test_parhelion_test_inline_wait_sec_timeout_cap_and_guidance(env, monkeypatch):
+def test_mcp_test_inline_wait_sec_timeout_cap_and_guidance(env, monkeypatch):
     ws, sha, ctl = env["ws"], env["tile"], env["ctl"]
 
     # wait_sec=0 / None stays immediately async
-    async_view = call_tool("parhelion_test", {"problem": "Demo", "sha": sha, "level": "probe", "cases": ["01"], "wait_sec": 0}, ws)
+    async_view = call_tool("test", {"problem": "Demo", "sha": sha, "level": "probe", "cases": ["01"], "wait_sec": 0}, ws)
     assert async_view["status"] == "running"
     test_runs.cancel(ws, async_view["request_id"])
 
     # Invalid wait_sec fails fast before launching
     for bad in ("abc", True):
         with pytest.raises(ValueError, match="wait_sec"):
-            call_tool("parhelion_test", {"problem": "Demo", "sha": sha, "level": "smoke", "wait_sec": bad}, ws)
+            call_tool("test", {"problem": "Demo", "sha": sha, "level": "smoke", "wait_sec": bad}, ws)
 
-    # Timeout returns status=running + request_id for follow-up parhelion_test_wait
+    # Timeout returns status=running + request_id for follow-up test_wait
     timed_out = call_tool(
-        "parhelion_test",
+        "test",
         {"problem": "Demo", "sha": sha, "level": "probe", "cases": ["02"], "wait_sec": 1},
         ws, role="worker", agent_id=WORKER,
     )
     assert timed_out["status"] == "running" and timed_out["request_id"]
     (ctl / "release").touch()
-    followed = call_tool("parhelion_test_wait", {"request_id": timed_out["request_id"], "wait_sec": 10}, ws)
+    followed = call_tool("test_wait", {"request_id": timed_out["request_id"], "wait_sec": 10}, ws)
     assert followed["status"] == "finished"
 
     # wait_sec > WAIT_MAX_SEC is clamped to 45s and guidance.attach rides on inline wait
@@ -211,7 +211,7 @@ def test_parhelion_test_inline_wait_sec_timeout_cap_and_guidance(env, monkeypatc
     monkeypatch.setattr(guidance_mod, "attach", lambda reply, w, aid: {**reply, "guide": {"card_id": "G-1"}} if aid else reply)
 
     done = call_tool(
-        "parhelion_test",
+        "test",
         {"problem": "Demo", "sha": sha, "level": "probe", "cases": ["03"], "wait_sec": 120},
         ws, role="worker", agent_id=WORKER,
     )
@@ -236,7 +236,7 @@ def test_near_duplicate_is_advisory_not_blocking(env):
     # Standard test queues normally AND attaches advisory_near_duplicate (no blocking intercept)
     (ctl / "release").touch()
     out = call_tool(
-        "parhelion_test",
+        "test",
         {"problem": "Demo", "sha": env["near"], "level": "standard", "wait_sec": 10},
         ws, role="worker", agent_id=WORKER,
     )
@@ -250,7 +250,7 @@ def test_near_duplicate_is_advisory_not_blocking(env):
 
     # Explicit reason suppresses the advisory reminder
     with_reason = call_tool(
-        "parhelion_test",
+        "test",
         {"problem": "Demo", "sha": env["near"], "level": "smoke", "reason": "testing tail fix", "wait_sec": 10},
         ws, role="worker", agent_id=WORKER,
     )
@@ -259,7 +259,7 @@ def test_near_duplicate_is_advisory_not_blocking(env):
 
     # Probe level never attaches near_duplicate advisory
     probe_out = call_tool(
-        "parhelion_test",
+        "test",
         {"problem": "Demo", "sha": env["near"], "level": "probe", "cases": ["01"], "wait_sec": 10},
         ws, role="worker", agent_id=WORKER,
     )
@@ -268,7 +268,7 @@ def test_near_duplicate_is_advisory_not_blocking(env):
 
     # Exact formal cache intercept on standard STILL short-circuits
     cached = call_tool(
-        "parhelion_test",
+        "test",
         {"problem": "Demo", "sha": env["near"], "level": "standard"},
         ws, role="worker", agent_id=WORKER,
     )
@@ -329,7 +329,7 @@ def test_submit_gate_probe_safety_and_zero_write_preview(env, monkeypatch):
         lambda *a, **k: _fake_verdict(near, intent="probe", undo=undo_proven, budget=budget, restore_command=restore_cmd),
     )
     res = call_tool(
-        "parhelion_submit_gate",
+        "submit_gate",
         {"problem": "Demo", "sha": near, "intent": "probe", "enqueue": False},
         ws, role="worker", agent_id=WORKER,
     )
@@ -350,7 +350,7 @@ def test_submit_gate_probe_safety_and_zero_write_preview(env, monkeypatch):
         lambda *a, **k: _fake_verdict(near, intent="exploit", undo={"exists": False, "kind": "none", "targets": []}),
     )
     no_undo = call_tool(
-        "parhelion_submit_gate",
+        "submit_gate",
         {"problem": "Demo", "sha": near, "intent": "probe", "enqueue": False},
         ws, role="worker", agent_id=WORKER,
     )
@@ -370,7 +370,7 @@ def test_submit_gate_probe_safety_and_zero_write_preview(env, monkeypatch):
         lambda *a, **k: _fake_verdict(near, intent="probe", undo={}),
     )
     fallback = call_tool(
-        "parhelion_submit_gate",
+        "submit_gate",
         {"problem": "Demo", "sha": near, "intent": "probe", "enqueue": False},
         ws, role="worker", agent_id=WORKER,
     )
@@ -383,7 +383,7 @@ def test_submit_gate_probe_safety_and_zero_write_preview(env, monkeypatch):
         lambda *a, **k: _fake_verdict(near, intent="exploit"),
     )
     exploit = call_tool(
-        "parhelion_submit_gate",
+        "submit_gate",
         {"problem": "Demo", "sha": near, "intent": "exploit", "enqueue": False},
         ws, role="worker", agent_id=WORKER,
     )

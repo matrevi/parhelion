@@ -126,12 +126,12 @@ def test_radar_card_specific_diagnostics_and_green_light() -> None:
     scale, meta = cards.build("scale_mismatch", "DemoOp", STUCK_CASES["scale_mismatch"], _triage())
     assert "algorithm tier" in scale and "headroom" in scale and "100x = +" in scale
     assert "Current architecture is likely ceiling-bound" in scale
-    assert "parhelion_inspect" in scale and "level='probe'" in scale
+    assert "inspect" in scale and "level='probe'" in scale
     assert meta["targets"]["cases"][:2] == ["#01", "#02"]
 
     plateau, _ = cards.build("plateau", "DemoOp", STUCK_CASES["plateau"], _triage())
     assert "local ceiling 1.050x" in plateau
-    assert "parhelion_inspect" in plateau and "level='probe'" in plateau
+    assert "inspect" in plateau and "level='probe'" in plateau
 
     bld, _ = cards.build("build_loop", "DemoOp", STUCK_CASES["build_loop"], None)
     assert "signature sigdeadbeef" in bld and "SecretInternalApi" not in bld
@@ -272,7 +272,7 @@ def test_dossier_render_index_has_xray_and_probe_hints_under_1kb() -> None:
     idx = dossier.render_index("DemoOp", "gap summary " * 80, "2026-11-30T12:00:00+00:00", mirror)
     assert len(idx.encode("utf-8")) <= dossier.INDEX_MAX == 1024
     for needle in (
-        "parhelion_inspect",
+        "inspect",
         "elf/sdk/history_diff/stage_breakdown",
         'level="probe"',
         "gap.md",
@@ -317,11 +317,11 @@ def test_intelligence_first_brief_layout_board_headroom_and_budget(ws: Path) -> 
     assert body.index("Board:") < body.index(mandate) < body.index("Lab:") < body.index("Peers:") < body.index(brief.DATA_CHANNEL)
 
     # Lab & Peers lines reflect v5 capabilities
-    assert "parhelion_inspect (elf/sdk/history_diff/stage_breakdown)" in body
+    assert "inspect (elf/sdk/history_diff/stage_breakdown)" in body
     assert "level=probe|smoke|standard|final, optional wait_sec" in body
-    assert "parhelion_submit_gate (intent=exploit|probe|restore)" in body
-    assert "parhelion_squad (share designs/data freely; platform auto-tags evidence" in body
-    assert "parhelion_kb_query" in body
+    assert "submit_gate (intent=exploit|probe|restore)" in body
+    assert "squad (share designs/data freely; platform auto-tags evidence" in body
+    assert "kb_query" in body
 
     # Even with an extreme goal + escape lock, DATA_CHANNEL & mandate survive under 1500 bytes
     (ws / "results" / "DemoOp").mkdir(parents=True, exist_ok=True)
@@ -358,9 +358,9 @@ def test_board_line_reads_leader_from_board_summary_cache(ws: Path) -> None:
 
 
 def test_state_card_rules_line_is_capability_oriented(ws: Path) -> None:
-    assert "parhelion_inspect" in state_card.RULES_LINE
-    assert "parhelion_test" in state_card.RULES_LINE
-    assert "parhelion_submit_gate" in state_card.RULES_LINE
+    assert "inspect" in state_card.RULES_LINE
+    assert "test" in state_card.RULES_LINE
+    assert "submit_gate" in state_card.RULES_LINE
     assert "no ssh/flock" not in state_card.RULES_LINE
     assert "only via" not in state_card.RULES_LINE
 

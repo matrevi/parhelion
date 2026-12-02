@@ -142,12 +142,12 @@ def test_gate_reply_appends_hints_without_touching_the_verdict(tmp_path: Path, m
 
     monkeypatch.setattr(hints_mod, "gate_hints",
                         lambda *a, **k: ["!HW-noinline-hot-loop [anti-pattern|hardware-law]: never noinline"])
-    with_hints = handlers_bench.tool_parhelion_submit_gate({"problem": "TestOp", "sha": "HEAD"}, tmp_path)
+    with_hints = handlers_bench.tool_submit_gate({"problem": "TestOp", "sha": "HEAD"}, tmp_path)
     assert with_hints["knowledge_hints"] == ["!HW-noinline-hot-loop [anti-pattern|hardware-law]: never noinline"]
     assert len(with_hints["knowledge_hints"][0].encode("utf-8")) <= MAX_HINT_BYTES
 
     monkeypatch.setattr(hints_mod, "gate_hints", lambda *a, **k: [])
-    without = handlers_bench.tool_parhelion_submit_gate({"problem": "TestOp", "sha": "HEAD"}, tmp_path)
+    without = handlers_bench.tool_submit_gate({"problem": "TestOp", "sha": "HEAD"}, tmp_path)
     assert "knowledge_hints" not in without
     # The verdict is byte-for-byte identical and the bridge saw the same arguments both times.
     assert {k: with_hints.get(k) for k in VERDICT_KEYS} == {k: without.get(k) for k in VERDICT_KEYS}
@@ -164,6 +164,6 @@ def test_enqueue_also_carries_the_hints(tmp_path: Path, monkeypatch: pytest.Monk
     import opsb_core.knowledge.hints as hints_mod
 
     monkeypatch.setattr(hints_mod, "gate_hints", lambda *a, **k: ["!BUG-testop-1 [bugs|WA]: judge case 15 precision"])
-    result = handlers_bench.tool_parhelion_submit_gate({"problem": "TestOp", "sha": "HEAD", "enqueue": True}, tmp_path)
+    result = handlers_bench.tool_submit_gate({"problem": "TestOp", "sha": "HEAD", "enqueue": True}, tmp_path)
     assert result["enqueued"] is True and result["dry_run"] is False
     assert result["knowledge_hints"] == ["!BUG-testop-1 [bugs|WA]: judge case 15 precision"]

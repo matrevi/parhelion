@@ -324,7 +324,7 @@ def test_hot_mesh_rows_carry_cache_fields_only_when_known(tmp_path: Path) -> Non
         assert {k: row[k] for k in fields} == fields
 
 
-def _call(ws: Path, name: str = "parhelion_status") -> dict:
+def _call(ws: Path, name: str = "status") -> dict:
     from opsb_core.mcp.server import handle_jsonrpc_message
     return handle_jsonrpc_message({"jsonrpc": "2.0", "id": 7, "method": "tools/call",
                                    "params": {"name": name, "arguments": {"problem": "P1"}}},
@@ -350,7 +350,7 @@ def test_mcp_tool_calls_are_metered_and_failures_never_break_the_call(tmp_path: 
     assert set(row) == {"ts", "agent_id", "role", "tool", "args_bytes", "result_bytes", "ms", "is_error",
                         "spilled", "bound_bytes"}
     assert row["spilled"] is False and row["bound_bytes"] == row["result_bytes"]
-    assert row["tool"] == "parhelion_status" and row["agent_id"] == "orch-1" and row["role"] == "orchestrator"
+    assert row["tool"] == "status" and row["agent_id"] == "orch-1" and row["role"] == "orchestrator"
     assert row["args_bytes"] == len(json.dumps({"problem": "P1"}, separators=(",", ":")))
     assert row["result_bytes"] == len(ok["result"]["content"][0]["text"].encode("utf-8"))
     assert rows[1]["is_error"] is True

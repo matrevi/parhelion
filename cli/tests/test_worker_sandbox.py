@@ -252,7 +252,7 @@ def test_worker_codex_config_renders_permission_excludes(tmp_path, monkeypatch):
     assert files[str(ph / "sessions")] == "deny"
     assert files[str(Path.home() / ".judge")] == "deny"
     assert files[str(wt)] == "write"
-    assert "parhelion_agent_report" in doc["mcp_servers"]["parhelion"]["tools"]
+    assert "agent_report" in doc["mcp_servers"]["parhelion"]["tools"]
 
 
 def test_a_sandboxed_process_still_loads_the_platform_config(tmp_path):

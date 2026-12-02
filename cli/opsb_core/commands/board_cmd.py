@@ -19,7 +19,7 @@ def run_board(args: argparse.Namespace) -> int:
     try:
         if "meta" in options:
             options["meta"] = json.loads(options["meta"])
-        tool = f"parhelion_board_{args.board_cmd}"
+        tool = f"board_{args.board_cmd}"
         agent_id = os.environ.get("PARHELION_AGENT_ID")
         if os.environ.get("PARHELION_MCP_ROLE") == "worker" and agent_id:
             response = forward_worker_request(workspace, agent_id, {

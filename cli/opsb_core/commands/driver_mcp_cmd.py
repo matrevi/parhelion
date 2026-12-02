@@ -23,7 +23,7 @@ from ..drivers.registry import (
     WORKER_MODELS,
 )
 from ..mcp.server import serve_stdio
-from ..mcp.tools import call_tool, list_tool_schemas
+from ..mcp.tools import VALID_ROLES, WORKER_SUBROLES, call_tool, list_tool_schemas
 
 
 def _resolve_ws(explicit: str | None) -> Path:
@@ -220,8 +220,9 @@ def run_mcp(args: argparse.Namespace) -> int:
         return serve_stdio(workspace=ws, role=role, agent_id=agent_id)
 
     if sub == "list-tools":
-        role = getattr(args, "role", "orchestrator") or "orchestrator"
-        tools = list_tool_schemas(role=role)
+        selected_role = getattr(args, "role", None)
+        tools = list_tool_schemas(role=selected_role, all_roles=selected_role is None)
+        role = selected_role or "all"
         if as_json:
             print(json.dumps({"role": role, "tools": tools}, ensure_ascii=False, indent=2))
             return 0
@@ -336,7 +337,7 @@ def register_driver_and_mcp_subcommands(sub: argparse._SubParsersAction) -> None
     m_srv.set_defaults(func=run_mcp)
 
     m_ls = mcp_sub.add_parser("list-tools", help="List all Parhelion MCP tool schemas")
-    m_ls.add_argument("--role", choices=["orchestrator", "worker", "recon", "knowledge", "scout", "architect", "bench_calibrator"], default="orchestrator")
+    m_ls.add_argument("--role", choices=VALID_ROLES + WORKER_SUBROLES, help="Filter the catalog by MCP role")
     m_ls.add_argument("--json", action="store_true")
     m_ls.set_defaults(func=run_mcp)
 

@@ -222,7 +222,7 @@ class EventHub:
                 self._cond.wait(rem)
             return True
 
-    # ------------------------------------------------------------------ parhelion_wait
+    # ------------------------------------------------------------------ wait
     def next_timeout(self, key: tuple[str, str]) -> float:
         return round(min(MAX_BLOCK_SEC, DEFAULT_BLOCK_SEC * IDLE_GROWTH ** self._idle.get(key, 0)), 1)
 

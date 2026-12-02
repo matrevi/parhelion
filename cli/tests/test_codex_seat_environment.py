@@ -228,15 +228,15 @@ def test_worker_stdio_has_host_cwd_and_excludes_account_apps(tmp_path):
 
 
 @pytest.mark.parametrize("status, tools, passes", [
-    ("connected", ["parhelion_report", "parhelion_test"], True),
+    ("connected", ["report", "test"], True),
     ("failed", [], False),
-    ("connected", ["parhelion_report"], False),
-    ("connected", ["parhelion_report", "parhelion_test", "parhelion_sprint_start"], False),
+    ("connected", ["report"], False),
+    ("connected", ["report", "test", "sprint_start"], False),
 ])
 def test_worker_mcp_inventory_fails_closed(status, tools, passes):
     row = {"name": "parhelion", "runtimeStatus": status, "tools": dict.fromkeys(tools, {})}
     client = CodexAppServerClient(io.StringIO(), io.StringIO(json.dumps({"id": 1, "result": {"data": [row]}}) + "\n"))
-    expected = {"parhelion_report", "parhelion_test"}
+    expected = {"report", "test"}
     if passes:
         client.require_worker_tools("thread", expected)
     else:

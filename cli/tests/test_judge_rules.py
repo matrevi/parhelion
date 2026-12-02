@@ -307,7 +307,7 @@ def test_rules_view_reports_the_split_only_where_the_identity_holds(tmp_path: Pa
     drifted = _pass_row("sub-drift", 40.0, times, tbest, [290.0, 495.0])  # score from another tbest
     ws = _receipt_workspace(tmp_path, [drifted, good], board_sid="sub-good")
     judge_rules.save(ws, "Op", RULE, fetched_at=FETCHED)
-    out = call_tool("parhelion_report", {"view": "rules", "problem": "Op"}, ws)
+    out = call_tool("report", {"view": "rules", "problem": "Op"}, ws)
     assert out["view"] == "rules" and out["problem"] == "Op"
     assert out["rule"]["ranking_submission_mode"] == "latest" and out["rule"]["testcases"]["total"] == 3
     assert out["formula"].startswith("case = 100/")
@@ -322,7 +322,7 @@ def test_rules_view_omits_the_split_when_nothing_verifies(tmp_path: Path) -> Non
     tbest = {"#01": 280.0, "#02": 480.0, "#03": 680.0}
     ws = _receipt_workspace(tmp_path, [_pass_row("sub-drift", 40.0, times, tbest, [290.0, 495.0])])
     judge_rules.save(ws, "Op", RULE, fetched_at=FETCHED)
-    out = call_tool("parhelion_report", {"view": "rules", "problem": "Op"}, ws)
+    out = call_tool("report", {"view": "rules", "problem": "Op"}, ws)
     assert "split" not in out
     assert out["tbest"] == {"cases": 3, "observed_at": "2026-11-20T10:06:00",
                             "changed_at": None, "changed_cases": 0}
@@ -330,11 +330,11 @@ def test_rules_view_omits_the_split_when_nothing_verifies(tmp_path: Path) -> Non
 
 def test_rules_view_stays_inside_its_budget_and_names_the_missing_snapshot(tmp_path: Path) -> None:
     ws = _receipt_workspace(tmp_path, [])
-    out = call_tool("parhelion_report", {"view": "rules", "problem": "Op"}, ws)
+    out = call_tool("report", {"view": "rules", "problem": "Op"}, ws)
     assert "reason" in out and "split" not in out
     assert len(_text(out).encode("utf-8")) <= handlers_report.RULES_BYTES <= 2048
     judge_rules.save(ws, "Op", RULE, fetched_at=FETCHED)
-    table = call_tool("parhelion_report", {"view": "rules"}, ws)
+    table = call_tool("report", {"view": "rules"}, ws)
     assert table["view"] == "rules" and table["columns"][0] == "title"
     assert [row[0] for row in table["problems"]] == ["Op"]
     assert len(_text(table).encode("utf-8")) <= handlers_report.RULES_BYTES
@@ -369,7 +369,7 @@ def test_contest_rule_source_refreshes_once_and_pages_offline(tmp_path, monkeypa
     for args in ({"view": "rules"}, {"view": "rules", "problem": "Op"}):
         pieces = []
         while True:
-            reply = call_tool("parhelion_report", args, ws)
+            reply = call_tool("report", args, ws)
             assert reply["contest_url"] == url and 0 < len(_text(reply).encode()) <= handlers_report.RULES_BYTES
             pieces.append(reply["scoring_rules_content"])
             if "next_cursor" not in reply:
@@ -433,10 +433,10 @@ def test_rules_view_serves_a_worker_only_its_own_problem(tmp_path: Path) -> None
         conn.commit()
     finally:
         conn.close()
-    own = call_tool("parhelion_report", {"view": "rules"}, ws, role="worker", agent_id="w1")
+    own = call_tool("report", {"view": "rules"}, ws, role="worker", agent_id="w1")
     assert own["problem"] == "Op" and own["rule"]["ranking_submission_mode"] == "latest"
     with pytest.raises(PermissionError, match="staffed on Op"):
-        call_tool("parhelion_report", {"view": "rules", "problem": "Op2"}, ws, role="worker", agent_id="w1")
+        call_tool("report", {"view": "rules", "problem": "Op2"}, ws, role="worker", agent_id="w1")
 
 
 # ---------------------------------------------------------------- wiring

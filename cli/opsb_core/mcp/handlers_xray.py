@@ -1,4 +1,4 @@
-"""MCP handler for ``parhelion_inspect`` (Parhelion 5.0 WP1 X-Ray Hardware & History Lab)."""
+"""MCP handler for ``inspect`` (Parhelion 5.0 WP1 X-Ray Hardware & History Lab)."""
 from __future__ import annotations
 
 from pathlib import Path
@@ -49,7 +49,7 @@ def _resolve_scoped_problem(args: dict[str, Any], workspace: Path) -> str:
 
     if is_worker:
         if not agent_id:
-            raise PermissionError("A bound worker identity is required for parhelion_inspect")
+            raise PermissionError("A bound worker identity is required for inspect")
         owned = problem_of(workspace, agent_id).strip()
         if not owned:
             raise PermissionError("Worker identity is not bound to a problem")
@@ -58,11 +58,11 @@ def _resolve_scoped_problem(args: dict[str, Any], workspace: Path) -> str:
         return owned
 
     if not asked:
-        raise ValueError("'problem' is required for parhelion_inspect when kind != 'sdk'")
+        raise ValueError("'problem' is required for inspect when kind != 'sdk'")
     return asked
 
 
-def tool_parhelion_inspect(args: dict[str, Any], workspace: Path) -> dict[str, Any]:
+def tool_inspect(args: dict[str, Any], workspace: Path) -> dict[str, Any]:
     """Dispatch read-only X-Ray inspection (elf, sdk, history_diff, stage_breakdown)."""
     kind = str(args.get("kind") or "").strip().lower()
     if kind not in VALID_KINDS:
@@ -105,4 +105,4 @@ def tool_parhelion_inspect(args: dict[str, Any], workspace: Path) -> dict[str, A
     return inspect_stage_breakdown(ws, problem, sha=sha_raw or None, top_n=limit)
 
 
-__all__ = ["VALID_KINDS", "tool_parhelion_inspect"]
+__all__ = ["VALID_KINDS", "tool_inspect"]

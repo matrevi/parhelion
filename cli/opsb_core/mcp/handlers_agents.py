@@ -97,13 +97,13 @@ def _mgr() -> AgentMeshManager:
     return _ACTIVE_DAEMON_MANAGER or _get_local_manager()
 
 
-def tool_parhelion_harness_pool(args: dict[str, Any], workspace: Path) -> dict[str, Any]:
+def tool_harness_pool(args: dict[str, Any], workspace: Path) -> dict[str, Any]:
     if proxied := _proxy_daemon("GET", "/v1/agents/pool", workspace):
         return proxied
     return _mgr().get_harness_pool(workspace)
 
 
-def tool_parhelion_sprint_start(args: dict[str, Any], workspace: Path) -> dict[str, Any]:
+def tool_sprint_start(args: dict[str, Any], workspace: Path) -> dict[str, Any]:
     from ..agents.sprint import MODES, start_sprint
     mode = str(args.get("mode") or "solo").strip().lower()
     if mode not in MODES:
@@ -137,7 +137,7 @@ def tool_parhelion_sprint_start(args: dict[str, Any], workspace: Path) -> dict[s
     return result
 
 
-def tool_parhelion_agent_spawn(args: dict[str, Any], workspace: Path) -> dict[str, Any]:
+def tool_agent_spawn(args: dict[str, Any], workspace: Path) -> dict[str, Any]:
     body = {
         "driver": str(args.get("driver") or ""),
         "model": str(args.get("model") or ""),
@@ -154,7 +154,7 @@ def tool_parhelion_agent_spawn(args: dict[str, Any], workspace: Path) -> dict[st
     return _mgr().spawn_agent(workspace, **body)
 
 
-def tool_parhelion_agent_send(args: dict[str, Any], workspace: Path) -> dict[str, Any]:
+def tool_agent_send(args: dict[str, Any], workspace: Path) -> dict[str, Any]:
     agent_id = str(args.get("agent_id") or "").strip()
     if not agent_id:
         raise ValueError("agent_id is required")
@@ -167,7 +167,7 @@ def tool_parhelion_agent_send(args: dict[str, Any], workspace: Path) -> dict[str
     return _mgr().send_message(workspace, agent_id, body["message"], delivery=body["delivery"])
 
 
-def tool_parhelion_agent_wait(args: dict[str, Any], workspace: Path) -> dict[str, Any]:
+def tool_agent_wait(args: dict[str, Any], workspace: Path) -> dict[str, Any]:
     since_seq = int(args.get("since_seq") or 0)
     agent_ids = args.get("agent_ids") if isinstance(args.get("agent_ids"), list) else None
     problem = str(args.get("problem") or "").strip() or None
@@ -194,7 +194,7 @@ def wait_body(args: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def tool_parhelion_wait(args: dict[str, Any], workspace: Path) -> dict[str, Any]:
+def tool_wait(args: dict[str, Any], workspace: Path) -> dict[str, Any]:
     body = wait_body(args)
     if args.get("_worker_request"):
         agent_id = str(args.get("_caller_agent_id") or "").strip()
@@ -208,14 +208,14 @@ def tool_parhelion_wait(args: dict[str, Any], workspace: Path) -> dict[str, Any]
     return _mgr().event_hub(workspace).wait(role="orchestrator", **body)
 
 
-def tool_parhelion_agent_peek(args: dict[str, Any], workspace: Path) -> dict[str, Any]:
+def tool_agent_peek(args: dict[str, Any], workspace: Path) -> dict[str, Any]:
     """4.2 G: bounded read of one worker's worktree, session tail or diff stat (orchestrator only)."""
     from .peek import peek
 
     return peek(args, workspace)
 
 
-def tool_parhelion_agent_messages(args: dict[str, Any], workspace: Path) -> dict[str, Any]:
+def tool_agent_messages(args: dict[str, Any], workspace: Path) -> dict[str, Any]:
     """Message history, one page at a time; offset/cursor walk the same result set."""
     agent_id = str(args.get("agent_id") or "").strip() or None
     problem = str(args.get("problem") or "").strip() or None
@@ -251,7 +251,7 @@ def _page_messages(payload: dict[str, Any], offset: int, limit: int) -> dict[str
     return finish_page(payload, "messages", offset, total)
 
 
-def tool_parhelion_agent_stop(args: dict[str, Any], workspace: Path) -> dict[str, Any]:
+def tool_agent_stop(args: dict[str, Any], workspace: Path) -> dict[str, Any]:
     agent_id = str(args.get("agent_id") or "").strip()
     if not agent_id:
         raise ValueError("agent_id is required")
@@ -261,7 +261,7 @@ def tool_parhelion_agent_stop(args: dict[str, Any], workspace: Path) -> dict[str
     return _mgr().stop_agent(workspace, agent_id, cleanup_worktree=body["cleanup_worktree"])
 
 
-def tool_parhelion_agent_report(args: dict[str, Any], workspace: Path) -> dict[str, Any]:
+def tool_agent_report(args: dict[str, Any], workspace: Path) -> dict[str, Any]:
     agent_id = str(args.get("_caller_agent_id") or args.get("agent_id") or os.environ.get("PARHELION_AGENT_ID") or "").strip()
     if not agent_id:
         raise ValueError("worker agent_id context missing")
@@ -280,7 +280,7 @@ def tool_parhelion_agent_report(args: dict[str, Any], workspace: Path) -> dict[s
     )
 
 
-def tool_parhelion_agent_inbox(args: dict[str, Any], workspace: Path) -> dict[str, Any]:
+def tool_agent_inbox(args: dict[str, Any], workspace: Path) -> dict[str, Any]:
     agent_id = str(args.get("_caller_agent_id") or args.get("agent_id") or os.environ.get("PARHELION_AGENT_ID") or "").strip()
     if not agent_id:
         raise ValueError("worker agent_id context missing")
@@ -296,7 +296,7 @@ def tool_parhelion_agent_inbox(args: dict[str, Any], workspace: Path) -> dict[st
 
 
 def squad_body(args: dict[str, Any]) -> dict[str, Any]:
-    """The envelope fields of one ``parhelion_squad`` call (shared by the MCP handler and the route)."""
+    """The envelope fields of one ``squad`` call (shared by the MCP handler and the route)."""
     body = {k: str(args.get(k) or "").strip()
             for k in ("recipient", "to", "message", "request_id", "claim", "ask")}
     evidence = args.get("evidence")
@@ -312,7 +312,7 @@ def squad_body(args: dict[str, Any]) -> dict[str, Any]:
     return body
 
 
-def tool_parhelion_squad(args: dict[str, Any], workspace: Path) -> dict[str, Any]:
+def tool_squad(args: dict[str, Any], workspace: Path) -> dict[str, Any]:
     """One peer envelope, or a workspace broadcast with ``to="all"`` (4.3 P27)."""
     sender = str(args.get("_caller_agent_id") or "").strip()
     if not sender:

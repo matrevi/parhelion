@@ -183,7 +183,7 @@ def judge_feedback(rows, threshold, gamma):
             # 4.3 P26 item 6: the strategic message carries the call the orchestrator would otherwise have
             # to assemble by hand. Auto-replacement (off by default, 00-PLAN D4) uses the same event.
             title = str(row.get("title") or "").strip().replace('"', "")
-            call = f' Executable: parhelion_sprint_start(replace=["{title}"]).' if title else ""
+            call = f' Executable: sprint_start(replace=["{title}"]).' if title else ""
             events.append(("stagnation", "Summarize the last six paid attempts and assign a new worker an "
                                          f"orthogonal direction.{call}"))
             last_rotation = len(previous)

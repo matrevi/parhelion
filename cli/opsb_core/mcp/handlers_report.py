@@ -1,6 +1,6 @@
 """The platform report entry point and its two per-case views (4.2 D).
 
-``tool_parhelion_report`` validates the view and the caller's role, then dispatches: ``per_case``
+``tool_report`` validates the view and the caller's role, then dispatches: ``per_case``
 and ``diff`` live here because they compare stored runs of one problem, while ``history``,
 ``queue``, ``board``, ``bottleneck`` and ``env`` live in ``report_views``. Both modules share the
 shaping helpers of ``report_views`` (byte budget, rounding, report documents). A worker reads its
@@ -379,7 +379,7 @@ def _diff(workspace: Path | str, problem: str, args: dict[str, Any]) -> dict[str
     return out
 
 
-def tool_parhelion_report(args: dict[str, Any], workspace: Path) -> dict[str, Any]:
+def tool_report(args: dict[str, Any], workspace: Path) -> dict[str, Any]:
     """Read one platform report view; ``mcp.tools`` already fixed which roles may call it."""
     view = str(args.get("view") or "").strip().lower()
     if view not in VIEWS:

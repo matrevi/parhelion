@@ -174,5 +174,5 @@ def test_the_submit_gate_reply_carries_the_health_view(contest):
                           {"stage": "QUOTA_RESERVE", "passed": True, "reason": "", "code": "PASS", "metrics": {}}],
                "estimate": {"estimated_score": 75.0, "current_score": 72.0, "delta_expected": 3.0}}
     with mock.patch.object(handlers_bench, "invoke_bridge", return_value=verdict):
-        out = handlers_bench.tool_parhelion_submit_gate({"problem": "Op00", "sha": sha}, ws)
+        out = handlers_bench.tool_submit_gate({"problem": "Op00", "sha": sha}, ws)
     assert out["health"] == health and out["stages"][0]["metrics"]["health"] == health

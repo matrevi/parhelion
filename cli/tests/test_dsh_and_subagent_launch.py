@@ -252,7 +252,7 @@ class DshDriverAndSubagentLaunchTests(unittest.TestCase):
             self.assertNotIn("git push origin main", single)
             self.assertNotIn("申请测试槽", single)
             self.assertIn("opsb submit NeighborListPbcFixedK", single)
-            self.assertIn("parhelion_test_wait", single)
+            self.assertIn("test_wait", single)
             self.assertLessEqual(len(single.split("\n\nSTATE ")[0].encode("utf-8")), MAX_BRIEF_BYTES)
 
             bench = compose_bench_author_brief(ws, "NeighborListPbcFixedK")
@@ -264,7 +264,7 @@ class DshDriverAndSubagentLaunchTests(unittest.TestCase):
             sprint = compose_contest_subagent_brief(ws)
             self.assertTrue(sprint.startswith("# Parhelion Contest Orchestrator"))
             self.assertTrue(sprint.isascii())
-            self.assertIn("parhelion_sprint_start", sprint)
+            self.assertIn("sprint_start", sprint)
             self.assertIn("NeighborListPbcFixedK", sprint)
             self.assertIn("RevINNorm", sprint)
             self.assertIn("Each worker directly queues validation", sprint)

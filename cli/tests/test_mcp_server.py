@@ -109,7 +109,7 @@ def test_sprint_replay_and_candidate_feedback(isolated_mcp_env, tmp_path, monkey
         dict(kind=driver, auth_ok=True, binary_path="dsh", installed=True)]})
     bind_daemon_agent_manager(mgr)
     def start(preview=False):
-        return call_tool("parhelion_sprint_start", dict(driver=driver, enable_auto_submit=True, preview=preview, mode="full"), ws)
+        return call_tool("sprint_start", dict(driver=driver, enable_auto_submit=True, preview=preview, mode="full"), ws)
     try:
         assert not start(True)["auto_submit_enabled"]
         with ThreadPoolExecutor(2) as pool:
@@ -122,20 +122,20 @@ def test_sprint_replay_and_candidate_feedback(isolated_mcp_env, tmp_path, monkey
         owners = [s["agent_id"] for s in started if s["problem"] == "PadV3Grad"]
         assert len({mgr._store(ws).get_agent(a)["worktree"] for a in owners}) == 3
         author = next(s["agent_id"] for s in started if s["problem"] == "PadV3Grad" and s["axis"] == "calibration")
-        peers = call_tool("parhelion_squad", {}, ws, role="worker", agent_id=author)["peers"]
+        peers = call_tool("squad", {}, ws, role="worker", agent_id=author)["peers"]
         assert {p["agent_id"] for p in peers} == set(owners) - {author}
         other = next(s["agent_id"] for s in started if s["problem"] == "Other")
         with pytest.raises(ValueError, match="teammate"):
-            call_tool("parhelion_squad", dict(recipient=other, message="test"), ws, role="worker", agent_id=author)
+            call_tool("squad", dict(recipient=other, message="test"), ws, role="worker", agent_id=author)
         payload = dict(recipient=owners[0], message="Repeat the small bucket", request_id="m1",
                        evidence={"class": "local", "ref": "run-p14"})
-        assert not call_tool("parhelion_squad", payload, ws, role="worker", agent_id=author)["duplicate"]
-        assert call_tool("parhelion_squad", payload, ws, role="worker", agent_id=author)["duplicate"]
+        assert not call_tool("squad", payload, ws, role="worker", agent_id=author)["duplicate"]
+        assert call_tool("squad", payload, ws, role="worker", agent_id=author)["duplicate"]
         res = ws / "results" / "PadV3Grad" / sha
         res.mkdir(parents=True)
         (res / "result.json").write_text('{"exit_code": 0}')
         (res / "validation.log").write_text("EXTENDED_PASSED 40 cases\nEXTENDED_RC=0\n")
-        gate = call_tool("parhelion_submit_gate", dict(problem="PadV3Grad", sha=sha, enqueue=True),
+        gate = call_tool("submit_gate", dict(problem="PadV3Grad", sha=sha, enqueue=True),
                          ws, role="worker", agent_id=owners[0])
         assert gate["enqueued"]
         record = json.loads((ws / "results/submit-queue.jsonl").read_text().splitlines()[-1])
@@ -154,13 +154,13 @@ def test_sprint_replay_and_candidate_feedback(isolated_mcp_env, tmp_path, monkey
         calibration = [m for m in author_inbox if m["kind"] == "calibration"]
         assert len(calibration) == 1 and json.loads(calibration[0]["body"])["sha"] == sha
         mgr.worker_report(ws, author, kind="result", summary="Calibration checked")
-        visible = call_tool("parhelion_agent_messages", {"limit": 999}, ws)["messages"]
+        visible = call_tool("agent_messages", {"limit": 999}, ws)["messages"]
         assert all(m["direction"] not in ("squad_to_worker", "squad_note") for m in visible)
         assert mgr._store(ws).get_agent(author)["unread_for_orch"] == 0
         mgr.worker_report(ws, author, kind="question", summary="Need administrator decision")
         assert mgr._store(ws).get_agent(author)["unread_for_orch"] == 1
         for owner in owners:
-            inbox = call_tool("parhelion_agent_inbox", {}, ws, role="worker", agent_id=owner)
+            inbox = call_tool("agent_inbox", {}, ws, role="worker", agent_id=owner)
             results = [m for m in inbox["messages"] if m["kind"] == "judge_result"]
             assert len(results) == int(owner == owners[0])
         from opsb_core.agents.sprint import start_sprint
@@ -199,18 +199,18 @@ def test_calibration_selects_pre_submission_evidence(tmp_path):
 
 def test_worker_mcp_case_plan_and_role(isolated_mcp_env, tmp_path):
     ws, _, sha = _make_mcp_workspace(tmp_path)
-    plan = call_tool("parhelion_test_plan", dict(problem="PadV3Grad", cases=["01", "03"]), ws, role="worker")
+    plan = call_tool("test_plan", dict(problem="PadV3Grad", cases=["01", "03"]), ws, role="worker")
     assert plan["sha"] == sha and not plan["executed"] and plan["level"] == "standard"
     assert plan["command"][-6:] == ["--level", "standard", "--case", "01", "--case", "03"]
     for name, value in (("profile", "p.json"), ("experiment", "paired"), ("timing", "all"), ("repeats", 3), ("bucket", "small")):
         with pytest.raises(ValueError, match="Workers select a level"):
-            call_tool("parhelion_test_plan", {"problem": "PadV3Grad", name: value}, ws, role="worker")
-    orch = call_tool("parhelion_test_plan", dict(problem="PadV3Grad", cases=["01"], timing="all", repeats=3,
+            call_tool("test_plan", {"problem": "PadV3Grad", name: value}, ws, role="worker")
+    orch = call_tool("test_plan", dict(problem="PadV3Grad", cases=["01"], timing="all", repeats=3,
                      experiment="paired"), ws)
     assert orch["command"][-8:] == ["--case", "01", "--experiment", "paired", "--timing", "all", "--repeats", "3"]
     assert list_tool_schemas(role="typo") == []
     with pytest.raises(ValueError, match="Unknown problem"):
-        call_tool("parhelion_test_plan", {"problem": "missing"}, ws, role="worker")
+        call_tool("test_plan", {"problem": "missing"}, ws, role="worker")
 
 
 def test_mcp_stdio_handshake_and_error_handling(isolated_mcp_env: Path, tmp_path: Path) -> None:
@@ -220,7 +220,7 @@ def test_mcp_stdio_handshake_and_error_handling(isolated_mcp_env: Path, tmp_path
         json.dumps({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": MCP_PROTOCOL_VERSION}}),
         json.dumps({"jsonrpc": "2.0", "method": "notifications/initialized"}),
         json.dumps({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}),
-        json.dumps({"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "parhelion_status", "arguments": {"include_npu": False}}}),
+        json.dumps({"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "status", "arguments": {"include_npu": False}}}),
         json.dumps({"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "nonexistent_tool", "arguments": {}}}),
         json.dumps({"jsonrpc": "2.0", "id": 5, "method": "unknown/method"}),
         "{not-valid-json",
@@ -318,7 +318,7 @@ def test_tool_table_stays_within_the_context_budget() -> None:
         size = sizes[role] = len(table.encode("utf-8"))
         assert size <= budget, (
             f"the {role} tool table is {size} B, over its {budget} B budget: shorten a description in "
-            f"opsb_core/mcp/schemas.py, move column docs into parhelion_report(view='help'), or record a new "
+            f"opsb_core/mcp/schemas.py, move column docs into report(view='help'), or record a new "
             f"budget here with the reason"
         )
     for role, count in SUBROLE_TOOL_COUNT.items():
@@ -347,7 +347,7 @@ def test_mcp_http_handler(isolated_mcp_env: Path, tmp_path: Path) -> None:
     assert body_notif is None
 
     code_ok, body_ok = handle_mcp_http_request(
-        json.dumps({"jsonrpc": "2.0", "id": 9, "method": "tools/call", "params": {"name": "parhelion_bench_diagnose", "arguments": {"problem": "PadV3Grad"}}}).encode("utf-8"),
+        json.dumps({"jsonrpc": "2.0", "id": 9, "method": "tools/call", "params": {"name": "bench_diagnose", "arguments": {"problem": "PadV3Grad"}}}).encode("utf-8"),
         ws,
     )
     assert code_ok == 200
@@ -367,7 +367,7 @@ def test_evidence_gate_kb_record_feedback_and_query(isolated_mcp_env: Path, tmp_
         {"pillar": "invalid", "title": "BadPillar", "summary": "x", "problem": "PadV3Grad", "sha": sha, "verdict": "win", "delta_raw": 1.0},
     ]:
         _, resp = handle_mcp_http_request(
-            json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "parhelion_kb_record", "arguments": bad_args}}).encode("utf-8"),
+            json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "kb_record", "arguments": bad_args}}).encode("utf-8"),
             ws,
         )
         assert resp["result"]["isError"] is True
@@ -381,7 +381,7 @@ def test_evidence_gate_kb_record_feedback_and_query(isolated_mcp_env: Path, tmp_
             "id": 2,
             "method": "tools/call",
             "params": {
-                "name": "parhelion_kb_record",
+                "name": "kb_record",
                 "arguments": {
                     "pillar": "community",
                     "title": "Zero TPipe Static UB",
@@ -404,13 +404,13 @@ def test_evidence_gate_kb_record_feedback_and_query(isolated_mcp_env: Path, tmp_
     assert rec_data["entry"]["status"] == "unverified"
 
     # 3. Query returns the recorded entry
-    q_res = call_tool("parhelion_kb_query", {"bottlenecks": ["cold-launch-tax"], "digest": True, "limit": 8}, ws)
+    q_res = call_tool("kb_query", {"bottlenecks": ["cold-launch-tax"], "digest": True, "limit": 8}, ws)
     assert any(e["id"] == entry_id for e in q_res["results"]) and "entries" not in q_res
     assert "digest" in q_res
 
     # 4. Feedback with delta_raw >= 1.5 promotes unverified -> verified
     fb_res = call_tool(
-        "parhelion_kb_feedback",
+        "kb_feedback",
         {"entry_id": entry_id, "verdict": "win", "problem": "PadV3Grad", "sha": sha, "delta_raw": 3.4},
         ws,
     )
@@ -423,7 +423,7 @@ def test_evidence_gate_kb_record_feedback_and_query(isolated_mcp_env: Path, tmp_
 
     # 5. Snippet record writes .h file, and 3 fails demote entry to anti-pattern
     snip_res = call_tool(
-        "parhelion_kb_record",
+        "kb_record",
         {
             "pillar": "snippets",
             "title": "Bad Unaligned Copy",
@@ -438,10 +438,10 @@ def test_evidence_gate_kb_record_feedback_and_query(isolated_mcp_env: Path, tmp_
     )
     snip_id = snip_res["entry"]["id"]
     assert (isolated_mcp_env / "snippets" / "code" / f"{snip_id}.h").is_file()
-    call_tool("parhelion_kb_feedback", {"entry_id": snip_id, "verdict": "fail", "problem": "PadV3Grad", "sha": sha, "delta_raw": -2.0}, ws)
-    demoted = call_tool("parhelion_kb_feedback", {"entry_id": snip_id, "verdict": "fail", "problem": "PadV3Grad", "sha": sha, "delta_raw": -1.5}, ws)
+    call_tool("kb_feedback", {"entry_id": snip_id, "verdict": "fail", "problem": "PadV3Grad", "sha": sha, "delta_raw": -2.0}, ws)
+    demoted = call_tool("kb_feedback", {"entry_id": snip_id, "verdict": "fail", "problem": "PadV3Grad", "sha": sha, "delta_raw": -1.5}, ws)
     assert demoted["entry"]["status"] == "anti-pattern"
-    q_ap = call_tool("parhelion_kb_query", {"include_anti_patterns": True, "limit": 8}, ws)
+    q_ap = call_tool("kb_query", {"include_anti_patterns": True, "limit": 8}, ws)
     assert any(ap["id"] == snip_id for ap in q_ap["anti_patterns"])
 
 
@@ -461,7 +461,7 @@ def test_escape_lock_blocks_submit_gate(isolated_mcp_env: Path, tmp_path: Path) 
                     "sha": "deadbee", "finished_at": f"2026-01-01T00:00:0{i}Z"}) + "\n"
         for i in range(3)))
 
-    blocked = call_tool("parhelion_submit_gate", {"problem": "PadV3Grad", "sha": sha, "enqueue": True}, ws)
+    blocked = call_tool("submit_gate", {"problem": "PadV3Grad", "sha": sha, "enqueue": True}, ws)
     assert blocked["gates"]["safety_ok"] is False
     assert blocked["enqueued"] is False
     assert any("ESCAPE_LOCK" in r for r in blocked["reasons"])
@@ -471,21 +471,21 @@ def test_lazy_fast_feedback_and_test_and_submit_gate(isolated_mcp_env: Path, tmp
     ws, _, sha = _make_mcp_workspace(tmp_path)
 
     # Real merged Track 1 fast_feedback integration (`available=True`)
-    pmu_real = call_tool("parhelion_pmu_card", {"problem": "PadV3Grad"}, ws)
+    pmu_real = call_tool("pmu_card", {"problem": "PadV3Grad"}, ws)
     assert pmu_real["available"] is True
     assert pmu_real["title"] == "PadV3Grad"
     assert "dominant_bottleneck" in pmu_real
     assert "markdown_card" in pmu_real
-    c3_real = call_tool("parhelion_elf_cold3_check", {"problem": "PadV3Grad"}, ws)
+    c3_real = call_tool("elf_cold3_check", {"problem": "PadV3Grad"}, ws)
     assert c3_real["available"] is True
     assert c3_real["title"] == "PadV3Grad"
     assert "elf_guard" in c3_real and "cold3_probe" in c3_real
 
     # Fallback when Track 1 is unavailable (`available=False`)
     with mock.patch.dict(sys.modules, {"opsb_core.services.fast_feedback_service": None}):
-        pmu_fb = call_tool("parhelion_pmu_card", {"problem": "PadV3Grad"}, ws)
+        pmu_fb = call_tool("pmu_card", {"problem": "PadV3Grad"}, ws)
         assert pmu_fb["available"] is False
-        c3_fb = call_tool("parhelion_elf_cold3_check", {"problem": "PadV3Grad"}, ws)
+        c3_fb = call_tool("elf_cold3_check", {"problem": "PadV3Grad"}, ws)
         assert c3_fb["available"] is False
 
     # Lazy delegation with mocked Track 1 responses
@@ -494,20 +494,20 @@ def test_lazy_fast_feedback_and_test_and_submit_gate(isolated_mcp_env: Path, tmp
     fake_ff.evaluate_elf_guard.return_value = {"status": "warn", "alerts": []}
     fake_ff.evaluate_cold3_probe.return_value = {"status": "redline", "bimodal_spike_detected": True}
     with mock.patch.dict(sys.modules, {"opsb_core.services.fast_feedback_service": fake_ff}):
-        pmu_ok = call_tool("parhelion_pmu_card", {"problem": "PadV3Grad"}, ws)
+        pmu_ok = call_tool("pmu_card", {"problem": "PadV3Grad"}, ws)
         assert pmu_ok["available"] is True
         assert pmu_ok["dominant_bottleneck"] == "mte2-bound"
-        elf_ok = call_tool("parhelion_elf_cold3_check", {"problem": "PadV3Grad"}, ws)
+        elf_ok = call_tool("elf_cold3_check", {"problem": "PadV3Grad"}, ws)
         assert elf_ok["status"] == "redline"
 
     # Dry-run test plan (never runs SSH)
-    plan = call_tool("parhelion_test_plan", {"problem": "PadV3Grad", "mode": "fast"}, ws)
+    plan = call_tool("test_plan", {"problem": "PadV3Grad", "mode": "fast"}, ws)
     assert plan["executed"] is False
     assert plan["lane"]["queue"] == "Q0"
     assert plan["command"][-2:] == ["--level", "smoke"] and "--fast" not in plan["command"]
 
     # Submit gate: blocks when no NPU validation result exists
-    gate_fail = call_tool("parhelion_submit_gate", {"problem": "PadV3Grad", "sha": sha, "enqueue": True}, ws)
+    gate_fail = call_tool("submit_gate", {"problem": "PadV3Grad", "sha": sha, "enqueue": True}, ws)
     assert gate_fail["gates"]["safety_ok"] is False
     assert gate_fail["enqueued"] is False
 
@@ -518,7 +518,7 @@ def test_lazy_fast_feedback_and_test_and_submit_gate(isolated_mcp_env: Path, tmp
     (res_dir / "validation.log").write_text("EXTENDED_PASSED 40 cases\nEXTENDED_RC=0\n", encoding="utf-8")
 
     gate_ok = call_tool(
-        "parhelion_submit_gate",
+        "submit_gate",
         {"problem": "PadV3Grad", "sha": sha, "note": "mean ~58.0", "enqueue": True},
         ws,
     )
@@ -537,9 +537,16 @@ def test_mcp_cli_subcommands(isolated_mcp_env: Path, tmp_path: Path, capsys: pyt
     args = parser.parse_args(["mcp", "list-tools", "--json"])
     assert args.func(args) == 0
     tools_out = json.loads(capsys.readouterr().out)
-    assert len(tools_out["tools"]) == 38  # v5.7.0 adds five tools and opens seat_source to the orchestrator
+    assert tools_out["role"] == "all"
+    assert len(tools_out["tools"]) == 40
 
-    args = parser.parse_args(["mcp", "call", "parhelion_status", "--args-json", '{"include_npu":false}', "--workspace", str(ws)])
+    args = parser.parse_args(["mcp", "list-tools", "--json", "--role", "orchestrator"])
+    assert args.func(args) == 0
+    scoped = json.loads(capsys.readouterr().out)
+    assert scoped["role"] == "orchestrator"
+    assert len(scoped["tools"]) == 38
+
+    args = parser.parse_args(["mcp", "call", "status", "--args-json", '{"include_npu":false}', "--workspace", str(ws)])
     assert args.func(args) == 0
     call_out = json.loads(capsys.readouterr().out)
     assert call_out["contest"]["problem_count"] == 1
@@ -547,7 +554,7 @@ def test_mcp_cli_subcommands(isolated_mcp_env: Path, tmp_path: Path, capsys: pyt
 
 def _out_of_order_requests() -> str:
     return "".join(json.dumps({"jsonrpc": "2.0", "id": i, "method": "tools/call",
-                               "params": {"name": "parhelion_status", "arguments": {}}}) + "\n" for i in (1, 2))
+                               "params": {"name": "status", "arguments": {}}}) + "\n" for i in (1, 2))
 
 
 def _slow_first(msg):

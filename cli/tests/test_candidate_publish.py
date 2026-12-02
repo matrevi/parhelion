@@ -118,13 +118,13 @@ def test_worker_test_publishes_then_resolves_the_same_sha(seat, monkeypatch):
     monkeypatch.setattr(handlers_bench.test_runs, "submit", lambda workspace, **kwargs: kwargs)
     request = dict(problem="Op", sha=candidate, level="smoke", _worker_request=True, _caller_agent_id="cod-test")
     with pytest.raises(ValueError):
-        handlers_bench.tool_parhelion_test_plan({**request, "execute": False}, ws)
+        handlers_bench.tool_test_plan({**request, "execute": False}, ws)
     record["problem"] = "different problem"
     with pytest.raises(PermissionError):
-        handlers_bench.tool_parhelion_test(request, ws)
+        handlers_bench.tool_test(request, ws)
     assert not exports
     record["problem"] = "Op"
-    assert handlers_bench.tool_parhelion_test(request, ws)["sha"] == candidate
+    assert handlers_bench.tool_test(request, ws)["sha"] == candidate
     assert git(source, "rev-parse", "sprint-solo") == candidate
-    assert handlers_bench.tool_parhelion_test(request, ws)["sha"] == candidate
+    assert handlers_bench.tool_test(request, ws)["sha"] == candidate
     assert exports == [(ws, tree, "cod-test", candidate)]

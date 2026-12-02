@@ -1,4 +1,4 @@
-"""MCP tool handlers for Triad Knowledge Base (`parhelion_kb_query`, `record`, `feedback`)."""
+"""MCP tool handlers for Triad Knowledge Base (`kb_query`, `record`, `feedback`)."""
 from __future__ import annotations
 
 import fcntl
@@ -151,7 +151,7 @@ def _format(args: dict[str, Any]) -> str:
     return mode
 
 
-def tool_parhelion_kb_query(args: dict[str, Any], workspace: Path) -> dict[str, Any]:
+def tool_kb_query(args: dict[str, Any], workspace: Path) -> dict[str, Any]:
     """Ranked KB entries; brief keeps 3 entries of 600 characters, full keeps complete entries."""
     mode = _format(args)
     default = KB_FULL_DEFAULT_LIMIT if mode == "full" else KB_DEFAULT_LIMIT
@@ -165,7 +165,7 @@ def tool_parhelion_kb_query(args: dict[str, Any], workspace: Path) -> dict[str, 
     if isinstance(out.get("anti_patterns"), list):  # anti-patterns are not paged; keep the page size
         out["anti_patterns"] = out["anti_patterns"][:limit]
     total = len(out.get("results") or [])  # the ranked list from the first entry, before paging
-    paginate_keys(out, PAGE_KEYS["parhelion_kb_query"], args, total=total,
+    paginate_keys(out, PAGE_KEYS["kb_query"], args, total=total,
                   default=default, maximum=KB_PAGE_MAX)
     if "result_count" in out:  # the counts describe the page the caller receives
         out["result_count"] = len(out.get("results") or [])
@@ -283,7 +283,7 @@ def _kb_force_unverified_enabled() -> bool:
         return True
 
 
-def tool_parhelion_kb_record(args: dict[str, Any], workspace: Path) -> dict[str, Any]:
+def tool_kb_record(args: dict[str, Any], workspace: Path) -> dict[str, Any]:
     pillar = str(args.get("pillar") or "").strip().lower()
     if pillar not in ("snippets", "hardware", "community"):
         raise ValueError("Invalid 'pillar': must be 'snippets', 'hardware', or 'community'.")
@@ -364,10 +364,10 @@ def tool_parhelion_kb_record(args: dict[str, Any], workspace: Path) -> dict[str,
     return {"ok": True, "entry": entry}
 
 
-def tool_parhelion_kb_feedback(args: dict[str, Any], workspace: Path) -> dict[str, Any]:
+def tool_kb_feedback(args: dict[str, Any], workspace: Path) -> dict[str, Any]:
     entry_id = str(args.get("entry_id") or "").strip()
     if not entry_id:
-        raise ValueError("'entry_id' is required for parhelion_kb_feedback")
+        raise ValueError("'entry_id' is required for kb_feedback")
     evidence = _validate_evidence(
         problem=str(args.get("problem") or ""), sha=str(args.get("sha") or ""), verdict=str(args.get("verdict") or ""),
         delta_raw=args.get("delta_raw"), delta_us=args.get("delta_us"), note=str(args.get("note") or ""),

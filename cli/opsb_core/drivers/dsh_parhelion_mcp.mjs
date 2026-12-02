@@ -81,7 +81,7 @@ export function planMount(agent, config = {}) {
       command: config.command || 'python3',
       args: [opsb, 'mcp', 'serve', '--workspace', root, '--role', role],
       cwd: root,
-      // parhelion_agent_wait and parhelion_test_wait block for up to 45 s.
+      // agent_wait and test_wait block for up to 45 s.
       toolCallTimeoutMs: 120000,
       failOnStartupError: false
     }

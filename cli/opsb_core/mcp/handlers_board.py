@@ -25,7 +25,7 @@ def post_board(workspace, **message):
             or _mgr().board_post(workspace, **message))
 
 
-def tool_parhelion_board_post(args, workspace):
+def tool_board_post(args, workspace):
     scope = str(args.get("scope") or "").strip()
     tag = str(args.get("tag") or "").strip().upper()
     if scope.casefold() == "global":
@@ -47,7 +47,7 @@ def read_filters(args):
                 include_global=args.get("include_global") is not False)
 
 
-def tool_parhelion_board_read(args, workspace):
+def tool_board_read(args, workspace):
     filters = read_filters(args)
     global_scope = str(filters["scope"] or "").casefold() == "global"
     scope, _ = bound_problem(args, workspace, None if global_scope else filters["scope"])
@@ -62,7 +62,7 @@ def wait_filters(args):
                 timeout_sec=args.get("timeout_sec"))
 
 
-def tool_parhelion_board_wait(args, workspace):
+def tool_board_wait(args, workspace):
     filters = wait_filters(args)
     requested = filters["scope"]
     global_scope = str(requested or "").casefold() == "global"
@@ -74,7 +74,7 @@ def tool_parhelion_board_wait(args, workspace):
             or _mgr().board_wait(workspace, **filters))
 
 
-def tool_parhelion_reviewer_gate(args, workspace):
+def tool_reviewer_gate(args, workspace):
     from scheduler.cli_bridge import SchedulerEngine
     from scheduler.health import check_preflight
 

@@ -24,7 +24,7 @@ from opsb_core.knowledge.query import (  # noqa: E402
     format_prompt_cache_digest, has_strong_evidence, query_kb,
 )
 from opsb_core.knowledge.store import VALID_PILLARS  # noqa: E402
-from opsb_core.mcp.handlers_kb import tool_parhelion_kb_query  # noqa: E402
+from opsb_core.mcp.handlers_kb import tool_kb_query  # noqa: E402
 from opsb_core.services.triad_kb_service import (  # noqa: E402
     ensure_triad_kb_seeded, record_kb_entry, record_kb_feedback,
 )
@@ -245,7 +245,7 @@ def test_query_brief_marks_local_only_hardware_as_pending(tmp_path: Path) -> Non
         digest = format_prompt_cache_digest(q, max_chars=2400)
         assert "|ev=local:1" in digest and "待验证" in digest
 
-        brief = tool_parhelion_kb_query({"pillar": "hardware", "text": "uniqueclaim"}, tmp_path)
+        brief = tool_kb_query({"pillar": "hardware", "text": "uniqueclaim"}, tmp_path)
         row = brief["results"][0]
         assert row["validation"] == "pending"
         assert row["evidence"] == {"local": 1, "paired": 0, "online_receipt": 0}
@@ -314,7 +314,7 @@ def test_evidence_class_vocabulary_is_pinned_for_p27() -> None:
     from opsb_core.mcp.schemas import TOOL_SCHEMAS
 
     assert handlers_kb.EVIDENCE_CLASSES is EVIDENCE_CLASSES  # one definition on this branch
-    for name in ("parhelion_kb_record", "parhelion_kb_feedback"):
+    for name in ("kb_record", "kb_feedback"):
         schema = next(t for t in TOOL_SCHEMAS if t["name"] == name)
         assert schema["inputSchema"]["properties"]["evidence_class"]["enum"] == ["local", "paired", "online_receipt"]
 

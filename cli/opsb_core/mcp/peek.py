@@ -1,4 +1,4 @@
-"""``parhelion_agent_peek`` (4.2 G): the orchestrator reads a worker's worktree and session tail.
+"""``agent_peek`` (4.2 G): the orchestrator reads a worker's worktree and session tail.
 
 The orchestrator used to ``cat`` a worker's files, ``tail`` its session log and run ``git diff --stat``
 by hand; every one of those calls re-sends the whole result and often needs a ``cd`` first. This module
@@ -266,7 +266,7 @@ def _fit(payload: dict[str, Any]) -> dict[str, Any]:
 
 
 def peek(args: dict[str, Any], workspace: Path) -> dict[str, Any]:
-    """``parhelion_agent_peek(agent_id, what=files|file|log_tail|diff_stat, path?, lines?)``."""
+    """``agent_peek(agent_id, what=files|file|log_tail|diff_stat, path?, lines?)``."""
     agent_id = str(args.get("agent_id") or "").strip()
     if not agent_id:
         raise PeekError("agent_id is required")

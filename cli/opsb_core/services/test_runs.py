@@ -796,7 +796,7 @@ def result_message(record: dict[str, Any], workspace: Path | str) -> str:
         return line
     from ..mcp import bound  # 4.2 E: a full digest is bounded like every other reply
 
-    text, _ = bound.bound_output("parhelion_test_result", public_view(record, full=True), workspace,
+    text, _ = bound.bound_output("test_result", public_view(record, full=True), workspace,
                                  agent_id=str(record.get("agent_id") or "") or None)
     return f"{line}\n{text}"
 

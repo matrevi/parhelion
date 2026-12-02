@@ -154,7 +154,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
     },
     # 4.3 P26: replace a stagnant seat automatically after the six-attempt stagnation event. Off by
     # default (00-PLAN D4): the platform prepares the handover and the orchestrator calls
-    # `parhelion_sprint_start(replace=[...])`; turning this on lets the platform run that call itself.
+    # `sprint_start(replace=[...])`; turning this on lets the platform run that call itself.
     # 5.1: max_aux_workers caps concurrent auxiliary seats (scout/bench_calibrator/knowledge);
     # role_models maps role -> {driver, model, fallback:[{driver, model}, ...]}.
     "agents": {

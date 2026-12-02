@@ -23,7 +23,7 @@ from opsb_core.commands.breakthrough_cmd import run_queue_list  # noqa: E402
 from opsb_core.commands.queue_cmd import run_queue  # noqa: E402
 from opsb_core.config import ConfigRepository  # noqa: E402
 from opsb_core.ipc_bridge import merge_bridge_enrichment  # noqa: E402
-from opsb_core.mcp.handlers_bench import tool_parhelion_status  # noqa: E402
+from opsb_core.mcp.handlers_bench import tool_status  # noqa: E402
 from opsb_core.services.judge_sync import compute_synchronized_pipeline  # noqa: E402
 from opsb_core.services.queue_service import compute_workspace_snapshot  # noqa: E402
 from scheduler.cli_bridge import SchedulerEngine  # noqa: E402
@@ -142,7 +142,7 @@ def test_multi_account_quota_reserve_noise_floor_consistency(iso_ph: Path, tmp_p
     assert bridge["quota"]["rate_wait_sec"] == 0
     assert bridge["config"]["noise_floor_pts"] == 1.9
 
-    # 3. compute_workspace_snapshot + merge_bridge_enrichment matches parhelion_status & opsb queue config
+    # 3. compute_workspace_snapshot + merge_bridge_enrichment matches status & opsb queue config
     cfg = ConfigRepository.load()
     snap = compute_workspace_snapshot(ws, cfg)
     merge_bridge_enrichment(snap, bridge)
@@ -154,7 +154,7 @@ def test_multi_account_quota_reserve_noise_floor_consistency(iso_ph: Path, tmp_p
     assert snap["scheduler"]["cooldown_remaining_sec"] == 0
 
     with mock.patch("opsb_core.mcp.handlers_bench.invoke_bridge", return_value=bridge):
-        mcp_st = tool_parhelion_status({"include_npu": False}, ws)
+        mcp_st = tool_status({"include_npu": False}, ws)
     assert mcp_st["scheduler"]["daily_quota_limit"] == 100
     assert mcp_st["scheduler"]["closing_reserve"] == 10
     assert mcp_st["scheduler"]["available_normal_shots"] == 99

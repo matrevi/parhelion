@@ -1,6 +1,6 @@
 """Retest interception and the near-duplicate filter (4.2 §3 target, research R7).
 
-Two checks run before a ``parhelion_test`` request reaches the device queue:
+Two checks run before a ``test`` request reaches the device queue:
 
 ``intercept``   the same SHA at the same level under the same suite version already has a formal run.
                 The stored result comes back with the ledger ids that explain it, and no device work is
@@ -248,5 +248,5 @@ def duplicate_note(found: dict[str, Any] | None) -> dict[str, Any] | None:
         "near_duplicate": found,
         "note": (f"{found['id']} already tested a nearly identical change (similarity {found['similarity']}, "
                  f"outcome {found.get('outcome') or '?'}); state the difference from it in the run's reason, "
-                 f"or read it with parhelion_ledger(view=case:<id>) / parhelion_recall"),
+                 f"or read it with ledger(view=case:<id>) / recall"),
     }

@@ -112,9 +112,9 @@ def test_architect_constants_and_role_mapping():
     assert seat_plan.seat_role("architect-3") == "architect"
     assert "architect" in seat_plan.TASKS
     task = seat_plan.TASKS["architect"]
-    assert "parhelion_inspect" in task
+    assert "inspect" in task
     assert "probe" in task
-    assert "parhelion_squad" in task
+    assert "squad" in task
 
 
 def test_explore_mode_expansion_and_normalize_specs():

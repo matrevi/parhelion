@@ -34,7 +34,7 @@ SCHEMES = (LEGACY, CORE, FULL)
 #: (0.6419 against 0.6419, paired 95% CI [-0.032, +0.032]), so ``ledger_core`` stays the default.
 DEFAULT_SCHEME = CORE
 ACTION = ("Take the highest-priority open hypothesis or unexploited insight above and say its id; call "
-          "parhelion_recall before re-deriving anything; then run the test. If you re-read a file, say why.")
+          "recall before re-deriving anything; then run the test. If you re-read a file, say why.")
 PREFIX = "Preserve this checkpoint and await the next task."
 HEADERS = {
     "rules": "RULES (verbatim; a constraint entry pins each block)",

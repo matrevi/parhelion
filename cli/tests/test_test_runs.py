@@ -300,10 +300,10 @@ def test_gate_preview_recommends_standalone_final_only_for_missing_evidence(env)
     run.mkdir(parents=True)
     report = {"title": "Demo", "sha": sha, "run_id": rid, "scheme": "reference", "formal": False,
               "compare": {"base_sha": env["sha"]}, "exit_code": 0, "summary": {"verified": True}}
-    call = f'parhelion_test(problem="Demo", sha="{sha}", level="final")'
+    call = f'test(problem="Demo", sha="{sha}", level="final")'
 
     def preview():
-        reply = call_tool("parhelion_submit_gate", {"problem": "Demo", "sha": sha[:9]}, ws)
+        reply = call_tool("submit_gate", {"problem": "Demo", "sha": sha[:9]}, ws)
         assert reply["dry_run"] and not reply["enqueued"]
         return reply
 
@@ -342,32 +342,32 @@ def test_public_view_and_compact_line_are_bounded():
 
 def test_mcp_test_tools_roles_and_alias(env):
     ws, sha, ctl = env["ws"], env["sha"], env["ctl"]
-    sub = call_tool("parhelion_test", {"problem": "Demo", "level": "smoke"}, ws, role="worker", agent_id="w-1")
+    sub = call_tool("test", {"problem": "Demo", "level": "smoke"}, ws, role="worker", agent_id="w-1")
     assert sub["status"] == "running"
     assert test_runs._load(ws, sub["request_id"])["agent_id"] == "w-1"
     with pytest.raises(PermissionError, match="own"):
-        call_tool("parhelion_test_cancel", {"request_id": sub["request_id"]}, ws, role="worker", agent_id="w-2")
-    assert call_tool("parhelion_test_cancel", {"request_id": sub["request_id"]}, ws,
+        call_tool("test_cancel", {"request_id": sub["request_id"]}, ws, role="worker", agent_id="w-2")
+    assert call_tool("test_cancel", {"request_id": sub["request_id"]}, ws,
                      role="worker", agent_id="w-1")["status"] == "cancelled"
 
-    orch = call_tool("parhelion_test", {"problem": "Demo", "cases": ["01"]}, ws)
+    orch = call_tool("test", {"problem": "Demo", "cases": ["01"]}, ws)
     assert test_runs._load(ws, orch["request_id"])["agent_id"] is None
     (ctl / "release").touch()
-    waited = call_tool("parhelion_test_wait", {"request_id": orch["request_id"], "wait_sec": 10}, ws)
+    waited = call_tool("test_wait", {"request_id": orch["request_id"], "wait_sec": 10}, ws)
     assert waited["status"] == "finished" and waited["digest"] == DIGEST
 
-    legacy = call_tool("parhelion_test_plan", {"problem": "Demo", "mode": "fast", "execute": True}, ws,
+    legacy = call_tool("test_plan", {"problem": "Demo", "mode": "fast", "execute": True}, ws,
                        role="worker", agent_id="w-1")
-    assert legacy["deprecated"] == "use parhelion_test + parhelion_test_wait"
+    assert legacy["deprecated"] == "use test + test_wait"
     assert legacy["status"] == "finished" and legacy["level"] == "smoke"
     assert _invocations(ctl)[-1]["argv"][7] == "smoke"
-    suite_all = call_tool("parhelion_test_plan", {"problem": "Demo", "suite": "all"}, ws)
+    suite_all = call_tool("test_plan", {"problem": "Demo", "suite": "all"}, ws)
     assert suite_all["level"] == "standard" and suite_all["command"][-2:] == ["--level", "standard"]
     with pytest.raises(ValueError, match="Workers select a level"):
-        call_tool("parhelion_test_plan", {"problem": "Demo", "profile": "x.json", "execute": True}, ws,
+        call_tool("test_plan", {"problem": "Demo", "profile": "x.json", "execute": True}, ws,
                   role="worker", agent_id="w-1")
     with pytest.raises(ValueError, match="preview-only"):
-        call_tool("parhelion_test_plan", {"problem": "Demo", "timing": "all", "execute": True}, ws)
+        call_tool("test_plan", {"problem": "Demo", "timing": "all", "execute": True}, ws)
 
 
 def _snapshot(count: int) -> dict:
@@ -399,7 +399,7 @@ def test_status_default_is_compact(tmp_path, monkeypatch):
     monkeypatch.setenv("PARHELION_HOME", str(tmp_path / "ph"))
     monkeypatch.setattr(handlers_bench, "compute_workspace_snapshot", lambda ws, cfg: _snapshot(14))
     monkeypatch.setattr(handlers_bench, "invoke_bridge", lambda *a, **k: None)
-    out = handlers_bench.tool_parhelion_status({}, tmp_path)
+    out = handlers_bench.tool_status({}, tmp_path)
     size = len(json.dumps(out, ensure_ascii=False, separators=(",", ":")).encode())
     assert size <= 2048, size
     assert "queue_preview" not in out
@@ -407,13 +407,13 @@ def test_status_default_is_compact(tmp_path, monkeypatch):
     assert cols == ["title", "status", "current_score", "best_score", "leader_score", "rank", "head_sha", "best_sha"]
     assert len(out["problems"]["rows"]) == 14 and out["problems"]["rows"][0][cols.index("head_sha")] == "00abcde"
 
-    with_queue = handlers_bench.tool_parhelion_status({"include_queue": True}, tmp_path)
+    with_queue = handlers_bench.tool_status({"include_queue": True}, tmp_path)
     assert len(with_queue["queue_preview"]) == 5
     assert set(with_queue["queue_preview"][0]) == {"title", "sha7", "status", "estimated_score", "delta_expected"}
 
-    verbose = handlers_bench.tool_parhelion_status({"verbose": True}, tmp_path)
+    verbose = handlers_bench.tool_status({"verbose": True}, tmp_path)
     assert verbose["problems"][0]["title"] == "NeighborList" and len(verbose["queue_preview"]) == 12
-    one = handlers_bench.tool_parhelion_status({"problem": "revinnorm"}, tmp_path)
+    one = handlers_bench.tool_status({"problem": "revinnorm"}, tmp_path)
     assert [r[0] for r in one["problems"]["rows"]] == ["RevINNorm"]
 
 
@@ -422,9 +422,9 @@ def test_diagnose_trims_residuals_and_grid(tmp_path, monkeypatch):
     snap["problems"][0]["calibration"]["high_residual_events"] = [{"i": i} for i in range(8)]
     monkeypatch.setenv("PARHELION_HOME", str(tmp_path / "ph"))
     monkeypatch.setattr(handlers_bench, "compute_workspace_snapshot", lambda ws, cfg: snap)
-    compact = handlers_bench.tool_parhelion_bench_diagnose({"problem": "NeighborList"}, tmp_path)
+    compact = handlers_bench.tool_bench_diagnose({"problem": "NeighborList"}, tmp_path)
     assert compact["high_residual_events"] == [{"i": 5}, {"i": 6}, {"i": 7}] and "coverage_grid" not in compact
-    full = handlers_bench.tool_parhelion_bench_diagnose({"problem": "NeighborList", "verbose": True}, tmp_path)
+    full = handlers_bench.tool_bench_diagnose({"problem": "NeighborList", "verbose": True}, tmp_path)
     assert full["coverage_grid"] == [[1] * 20] * 5
 
 
@@ -442,12 +442,12 @@ def test_kb_query_compact_by_default(tmp_path, monkeypatch):
                     "anti_pattern_count": 0, "query": kwargs}
 
     monkeypatch.setattr(handlers_kb, "_load_triad_kb_module", lambda: FakeKB)
-    out = handlers_kb.tool_parhelion_kb_query({"bottlenecks": ["cold-launch-tax"]}, tmp_path)
+    out = handlers_kb.tool_kb_query({"bottlenecks": ["cold-launch-tax"]}, tmp_path)
     assert out["result_count"] == 3 and len(out["results"]) == 3 and "entries" not in out
     entry = out["results"][0]
     assert set(entry) == {"id", "pillar", "title", "confidence", "tags", "summary"}
     assert len(entry["summary"]) <= 600 and entry["tags"] == ["cold-launch-tax", "S_SMALL"]
-    full = handlers_kb.tool_parhelion_kb_query({"full": True}, tmp_path)
+    full = handlers_kb.tool_kb_query({"full": True}, tmp_path)
     assert len(full["results"]) == 8 and "evidence" in full["results"][0]
 
 def test_paired_and_historical_results_remain_distinct_in_notification():

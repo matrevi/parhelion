@@ -1,4 +1,4 @@
-"""Tests of the ``parhelion_report`` views (P12): fixtures, fixed columns, budgets, roles, no network."""
+"""Tests of the ``report`` views (P12): fixtures, fixed columns, budgets, roles, no network."""
 from __future__ import annotations
 
 import json
@@ -71,7 +71,7 @@ def contest(tmp_path: Path) -> tuple[Path, dict[str, tuple[str, str]]]:
 
 
 def _report(ws: Path, **args) -> dict:
-    return call_tool("parhelion_report", args, ws)
+    return call_tool("report", args, ws)
 
 
 def _text(payload: dict) -> str:
@@ -300,34 +300,34 @@ def _bind_worker(ws: Path, agent_id: str, problem: str) -> None:
 def test_worker_reads_only_its_own_problem(contest) -> None:
     ws, _ = contest
     _bind_worker(ws, "worker-1", "Op")
-    own = call_tool("parhelion_report", {"view": "per_case"}, ws, role="worker", agent_id="worker-1")
+    own = call_tool("report", {"view": "per_case"}, ws, role="worker", agent_id="worker-1")
     assert own["problem"] == "Op"
     with pytest.raises(PermissionError, match="staffed on Op"):
-        call_tool("parhelion_report", {"view": "per_case", "problem": "Op2"}, ws, role="worker", agent_id="worker-1")
+        call_tool("report", {"view": "per_case", "problem": "Op2"}, ws, role="worker", agent_id="worker-1")
     # board and env stay open to workers, still scoped to their own problem
-    board = call_tool("parhelion_report", {"view": "board"}, ws, role="worker", agent_id="worker-1")
+    board = call_tool("report", {"view": "board"}, ws, role="worker", agent_id="worker-1")
     assert [row["title"] for row in board["problems"]] == ["Op"]
-    assert call_tool("parhelion_report", {"view": "env"}, ws, role="worker", agent_id="worker-1")["view"] == "env"
+    assert call_tool("report", {"view": "env"}, ws, role="worker", agent_id="worker-1")["view"] == "env"
     with pytest.raises(PermissionError):
-        call_tool("parhelion_report", {"view": "board", "problem": "Op2"}, ws, role="worker", agent_id="worker-1")
+        call_tool("report", {"view": "board", "problem": "Op2"}, ws, role="worker", agent_id="worker-1")
     with pytest.raises(PermissionError):
-        call_tool("parhelion_report", {"view": "env"}, ws, role="worker", agent_id="unbound-worker")
+        call_tool("report", {"view": "env"}, ws, role="worker", agent_id="unbound-worker")
 
 
 def test_report_tool_is_registered_for_both_roles() -> None:
     orchestrator = {tool["name"]: tool for tool in list_tool_schemas("orchestrator")}
     worker = {tool["name"]: tool for tool in list_tool_schemas("worker")}
-    assert "parhelion_report" in orchestrator and "parhelion_report" in worker
-    assert orchestrator["parhelion_report"]["inputSchema"]["required"] == ["view"]
-    views = orchestrator["parhelion_report"]["inputSchema"]["properties"]["view"]["enum"]
+    assert "report" in orchestrator and "report" in worker
+    assert orchestrator["report"]["inputSchema"]["required"] == ["view"]
+    views = orchestrator["report"]["inputSchema"]["properties"]["view"]["enum"]
     assert views == list(handlers_report.VIEWS)
     for view in views:
-        assert view in orchestrator["parhelion_report"]["description"]
+        assert view in orchestrator["report"]["description"]
 
 
 def test_view_help_documents_every_column_without_spilling() -> None:
     """The column docs moved out of the schema (4.2 J-2) must stay reachable from the tool itself."""
-    help_ = call_tool("parhelion_report", {"view": "help"}, Path("/tmp"))
+    help_ = call_tool("report", {"view": "help"}, Path("/tmp"))
     text = json.dumps(help_, ensure_ascii=False, separators=(",", ":"))
     assert len(text.encode("utf-8")) < 4096, "the help reply must stay under the output cap, never spill"
     assert set(help_["columns"]) == {"per_case", "diff", "history"}
@@ -337,7 +337,7 @@ def test_view_help_documents_every_column_without_spilling() -> None:
     for columns in help_["columns"].values():
         assert all(isinstance(meaning, str) and meaning for meaning in columns.values())
     # help needs no problem and no bound worker, so any caller can ask for it
-    assert call_tool("parhelion_report", {"view": "help"}, Path("/tmp"), role="worker",
+    assert call_tool("report", {"view": "help"}, Path("/tmp"), role="worker",
                      agent_id="worker-unbound")["view"] == "help"
 
 
@@ -348,4 +348,4 @@ def test_trim_enforces_the_byte_budget() -> None:
     assert handlers_report._bytes(doc) <= handlers_report.BIG
     assert doc["truncated"] is True and doc["shown"] == len(doc["cases"]) < 200
     with pytest.raises(ValueError, match="view must be one of"):
-        call_tool("parhelion_report", {"view": "nope"}, Path("/tmp"))
+        call_tool("report", {"view": "nope"}, Path("/tmp"))

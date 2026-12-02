@@ -75,7 +75,7 @@ def _seat(mesh, ws, repo, agent_id, role, **fields):
 
 
 def _review(ws, sha, decision="APPROVE", **fields):
-    return call_tool("parhelion_reviewer_gate",
+    return call_tool("reviewer_gate",
                      {"problem": TITLE, "sha": sha, "decision": decision, "rationale": "Matched validation", **fields},
                      ws, role="bench_reviewer", agent_id=REVIEWER)
 
@@ -131,10 +131,10 @@ def test_board_post_read_wait_and_busy_delivery(contest):
     try:
         assert started.wait(3)
         with ThreadPoolExecutor(max_workers=1) as workers:
-            waiting = workers.submit(call_tool, "parhelion_board_wait", {"scope": TITLE, "timeout_sec": 3}, ws)
+            waiting = workers.submit(call_tool, "board_wait", {"scope": TITLE, "timeout_sec": 3}, ws)
             with pytest.raises(TimeoutError):
                 waiting.result(timeout=0.05)
-            ignored = call_tool("parhelion_board_post", {"scope": TITLE, "tag": "INSIGHT", "body": "ordinary"}, ws)
+            ignored = call_tool("board_post", {"scope": TITLE, "tag": "INSIGHT", "body": "ordinary"}, ws)
             assert not waiting.done()
             # Separate writer uses the same durable store without the worker's runner or hub.
             result = external.board_post(ws, scope=TITLE, author_id="platform", author_role="platform",
@@ -145,7 +145,7 @@ def test_board_post_read_wait_and_busy_delivery(contest):
         assert store.get_board_cursor(ARCH)["pending_wake_seq"] == result["seq"]
         assert len(prompts) == 1
         # A filtered explicit lookup does not advance the turn-delivery cursor.
-        exact = call_tool("parhelion_board_read", {"seqs": [result["seq"]]}, ws, role="worker", agent_id=ARCH)
+        exact = call_tool("board_read", {"seqs": [result["seq"]]}, ws, role="worker", agent_id=ARCH)
         assert [row["seq"] for row in exact["messages"]] == [result["seq"]]
         release.set()
         assert synced.wait(3)
@@ -162,7 +162,7 @@ def test_board_post_read_wait_and_busy_delivery(contest):
         assert code == 200 and response["timed_out"]
         assert ignored["seq"] < result["seq"]
         with pytest.raises(PermissionError):
-            call_tool("parhelion_board_post", {"scope": "Other", "tag": "INSIGHT", "body": "x"},
+            call_tool("board_post", {"scope": "Other", "tag": "INSIGHT", "body": "x"},
                       ws, role="worker", agent_id=ARCH)
     finally:
         release.set()
@@ -194,7 +194,7 @@ def test_bench_reviewer_gate_and_clean_queue(contest, monkeypatch, capsys):
     summary = {"scheduler": {}, "problems": [], "submission_queue": []}
     merge_bridge_enrichment(summary, snapshot)
     assert summary["submission_queue"] == []
-    request = call_tool("parhelion_submit_gate", {"problem": TITLE, "sha": sha, "enqueue": True},
+    request = call_tool("submit_gate", {"problem": TITLE, "sha": sha, "enqueue": True},
                         ws, role="worker", agent_id=ARCH)
     assert request["awaiting_approval"] and not request["enqueued"]
     revised = _review(ws, sha, decision="REVISE")
@@ -235,7 +235,7 @@ def test_bench_reviewer_cross_worktree_diff_and_suite_update(contest):
         trees.append((tree, sha))
 
     def tool(name, **args):
-        return call_tool(f"parhelion_{name}", args, ws, role="bench_reviewer", agent_id=REVIEWER)
+        return call_tool(name, args, ws, role="bench_reviewer", agent_id=REVIEWER)
 
     diff = tool("inspect", kind="worktree_diff", base_sha=base)
     assert {row["seat"] for row in diff["worktrees"]} == {"track-1", "track-2"}
@@ -257,7 +257,7 @@ def test_bench_reviewer_cross_worktree_diff_and_suite_update(contest):
     permissions = tomllib.loads(render_codex_config_toml(ws, role="worker", agent_id=REVIEWER, worktree=repo,
                                                          readonly=True, readable_dirs=[repo / ".worktrees"]))
     assert permissions["permissions"]["parhelion_worker"]["filesystem"][str(repo)] == "read"
-    assert permissions["mcp_servers"]["parhelion"]["tools"]["parhelion_suite_update"]["approval_mode"] == "approve"
+    assert permissions["mcp_servers"]["parhelion"]["tools"]["suite_update"]["approval_mode"] == "approve"
     data_dir = workspace_data_dir(ws)
     old = suite.write_suite(data_dir, TITLE, {"version": 2, "timed": ["01"], "weights": {"01": 2},
                                               "buckets": {"shape": ["01"]}})
@@ -319,7 +319,7 @@ def test_receipt_auto_board_post_and_warepro_no_stale_cache(contest, monkeypatch
     monkeypatch.setattr(test_runs, "POLL_SEC", 0.01)
 
     def run():
-        queued = call_tool("parhelion_test", {"problem": TITLE, "sha": sha, "level": "standard"}, ws)
+        queued = call_tool("test", {"problem": TITLE, "sha": sha, "level": "standard"}, ws)
         assert not queued.get("reused")
         finished = test_runs.wait(ws, queued["request_id"], wait_sec=4)
         assert finished["status"] == "finished" and finished["exit_code"] == 0

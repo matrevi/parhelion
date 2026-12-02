@@ -60,8 +60,8 @@ STRATEGIC_KINDS = frozenset({"breakthrough", "stagnation", "escape_zero", "direc
 BENCH_CALIBRATOR_ROLES = blackboard.REVIEWER_ROLES
 AUX_ROLES = BENCH_CALIBRATOR_ROLES | {"scout", "knowledge"}
 REVIEWER_BRIEF = ("Read the problem blackboard for SUBMIT_REQ and RECEIPT cards. Inspect sibling seats and "
-                  "compare the committed SHA's formal test evidence. Use parhelion_reviewer_gate to approve "
-                  "or request revisions, and parhelion_suite_update to publish validated suite changes.")
+                  "compare the committed SHA's formal test evidence. Use reviewer_gate to approve "
+                  "or request revisions, and suite_update to publish validated suite changes.")
 MAX_BACKFILL_CALIBRATION = 3
 MAX_STOPPED_SEATS_PER_PROBLEM = 2
 AUTH_BILLING_FAULT = re.compile(
@@ -688,7 +688,7 @@ class AgentMeshManager:
         if fresh:
             store.append_message(
                 "platform", "worker_to_orch", "error",
-                f"驱动 {target_label} 因供应商故障暂停：{entry['reason']}。恢复后用 parhelion_sprint_start 或 parhelion_agent_spawn 重新派发。",
+                f"驱动 {target_label} 因供应商故障暂停：{entry['reason']}。恢复后用 sprint_start 或 agent_spawn 重新派发。",
                 priority="strategic", event_key=f"suspend:{key}:{str(entry['since'])[:13]}")
         with self._lock:
             runners = [
@@ -752,7 +752,7 @@ class AgentMeshManager:
                 rec = store.get_agent(agent_id)
                 if rec and rec.get("status") == "idle":
                     try:
-                        self._enqueue_to_worker(ws, rec, f"{line} Full digest: parhelion_test_wait request_id={request_id}")
+                        self._enqueue_to_worker(ws, rec, f"{line} Full digest: test_wait request_id={request_id}")
                     except Exception:
                         pass
             test_runs.mark_delivered(ws, request_id)
@@ -1280,7 +1280,7 @@ class AgentMeshManager:
         branch, sha7 = _git_branch_and_sha(wt)
         worker_prompt = (
             f"{prob_title or ws.name} · {safe_role}\n{task.strip()}\n\n"
-            "Use Parhelion for tests and candidate submissions. Use parhelion_squad to share findings with teammates."
+            "Use Parhelion for tests and candidate submissions. Use squad to share findings with teammates."
         )
         if safe_role in SEAT_CONTRACTS and (prob_title or safe_role == "knowledge"):
             # 4.3 P26 item 8: race/recon/integrator/knowledge seats get their own contract under the same
@@ -1414,7 +1414,7 @@ class AgentMeshManager:
                                           agent_id=agent_id, include_startup_pack=True, driver=str(rec.get("driver") or ""))
         return ("Your previous conversation ended (platform restart) and could not be reloaded, so this is "
                 "your seat brief again. Your worktree, branch, ledger and inbox are unchanged: read git log, "
-                "your ledger and parhelion_inbox before you continue.\n\n" + brief)
+                "your ledger and agent_inbox before you continue.\n\n" + brief)
 
     @staticmethod
     def _squad_targets(mates: dict[str, dict[str, Any]], recipient: str) -> list[str]:

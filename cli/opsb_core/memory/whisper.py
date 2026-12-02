@@ -285,7 +285,7 @@ def format_whisper_card(
     ids_arg = ",".join(f'"{cid}"' for cid in cids)
     foot = (
         f"-> Non-binding leads (verify via local probe). Full chain: .parhelion/dossier/collective.md "
-        f"or parhelion_recall(scope=\"collective\", ids=[{ids_arg}])."
+        f"or recall(scope=\"collective\", ids=[{ids_arg}])."
     )
 
     def _render_with_slot_cap(body_cap: int, trigger_cap: int) -> str:

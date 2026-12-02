@@ -4,12 +4,12 @@ At a cut the platform would have written a ledger from the events before it. Thi
 that ledger in memory with the platform's own ``ledger.auto.apply_*`` functions (so replay and
 production share one code path) from the logged tool results and judge prompts:
 
-- a ``parhelion_test`` / ``parhelion_test_wait`` result that settled -> measurement + experiment;
-- a ``parhelion_submit_gate`` call with ``enqueue`` -> a platform hypothesis (note, else the logged commit message);
+- a ``test`` / ``test_wait`` result that settled -> measurement + experiment;
+- a ``submit_gate`` call with ``enqueue`` -> a platform hypothesis (note, else the logged commit message);
 - a judge prompt ``<title> <sha7> · <status> · score <s> · submission <id>`` -> measurement + the verdict on
   the SHA's hypothesis, with the gain against the best earlier score in the log.
 
-Only platform events enter. Insights, files and conclusions a worker would write through ``parhelion_note``
+Only platform events enter. Insights, files and conclusions a worker would write through ``note``
 (P06) are not reconstructed, so this scheme measures what the platform's own records recover.
 The narrative is the logged one (the 4.2 prompt is not replayable), and the checkpoint applies the tail-keeping
 budget of ``ledger.checkpoint``.
@@ -32,7 +32,7 @@ SETTLED = ("finished", "failed")
 
 def _test_record(call: ToolCall) -> dict[str, Any] | None:
     body = actions.platform_result(call)
-    if call.name not in ("parhelion_test", "parhelion_test_wait") or body.get("status") not in SETTLED:
+    if call.short_name not in ("test", "test_wait") or body.get("status") not in SETTLED:
         return None
     sha = str(body.get("sha7") or call.args.get("sha") or "")
     if not body.get("request_id") or not gitref.valid_sha(sha):
@@ -67,7 +67,7 @@ def reconstruct(turns: list[Turn]) -> store.MemoryLedger:
             if record:
                 led.clock = lambda ts=call.ts: ts
                 auto.apply_test(led, record, subject=commits.get(record["sha"][:7], ""))
-            elif call.name == "parhelion_submit_gate" and call.args.get("enqueue"):
+            elif call.short_name == "submit_gate" and call.args.get("enqueue"):
                 body = actions.platform_result(call)
                 sha = str(body.get("sha") or call.args.get("sha") or "")
                 if gitref.valid_sha(sha):
@@ -97,7 +97,7 @@ def _stage(turns: list[Turn]) -> str:
     """What ``_stage_result`` held at the cut: the last stage report of the worker, else its last reply."""
     for turn in reversed(turns):
         for call in reversed(turn.tools):
-            if call.name == "parhelion_agent_report" and str(call.args.get("kind") or "") in STAGE_KINDS:
+            if call.short_name == "agent_report" and str(call.args.get("kind") or "") in STAGE_KINDS:
                 return str(call.args.get("summary") or "").strip()[-4000:]
     replies = [t.reply for t in turns if t.reply.strip() and t.kind != "handoff"]
     return (replies[-1][-checkpoint.STAGE_FALLBACK_CHARS:] if replies else "").strip()

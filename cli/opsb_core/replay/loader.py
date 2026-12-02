@@ -18,10 +18,14 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from ..mcp.schemas import TOOL_SCHEMAS
+from ..tool_names import unwrap_parhelion_tool
+
 HANDOFF_PREFIX = "Write a short handoff"  # until 4.2 C; 4.2 prompts start "Write a structured handoff"
 HANDOFF_PREFIXES = (HANDOFF_PREFIX, "Write a structured handoff")
 SEED_PREFIX = "Preserve this checkpoint"
 PLATFORM_TOOL_PREFIX = "parhelion_"
+PLATFORM_TOOLS = frozenset(schema["name"] for schema in TOOL_SCHEMAS)
 PEER_RE = re.compile(r"^\[[\w.-]+ → [\w.-]+\]")
 
 
@@ -41,7 +45,11 @@ class ToolCall:
 
     @property
     def is_platform(self) -> bool:
-        return self.name.startswith(PLATFORM_TOOL_PREFIX)
+        return self.name.startswith(PLATFORM_TOOL_PREFIX) or self.name in PLATFORM_TOOLS
+
+    @property
+    def short_name(self) -> str:
+        return self.name.removeprefix(PLATFORM_TOOL_PREFIX)
 
 
 @dataclass
@@ -92,11 +100,7 @@ class AgentLog:
 
 
 def normalize_tool(title: Any) -> str:
-    name = str(title or "").strip().split(" ")[0]
-    for prefix in ("mcp__parhelion__", "mcp_parhelion_", "parhelion__"):
-        if name.startswith(prefix):
-            return name[len(prefix):]
-    return name
+    return unwrap_parhelion_tool(str(title or "").strip()).partition(" ")[0]
 
 
 def classify_prompt(text: str, index: int) -> str:

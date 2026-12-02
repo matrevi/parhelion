@@ -1,8 +1,8 @@
 """Diagnostic radar cards (v5.0): at most 800 bytes, one active card per seat, every outcome logged.
 
 Each card reports quantitative physical/telemetry radar signals (per-case tbest ratio, weighted
-headroom, compile/WA signatures, scout highlights) and points to fast lab tools (`parhelion_inspect`,
-`parhelion_test(level="probe")`) without prescriptive single-step micromanagement or mandatory
+headroom, compile/WA signatures, scout highlights) and points to fast lab tools (`inspect`,
+`test(level="probe")`) without prescriptive single-step micromanagement or mandatory
 citation directives.
 
 Store: ``<workspace state>/guidance/``. ``seats.json`` holds each seat's stuck class and active card
@@ -158,7 +158,7 @@ def set_next_best(ws: Path | str, agent_id: str, card_id: str, best: dict[str, A
 
 
 def take_for_reply(ws: Path | str, agent_id: str) -> dict[str, Any] | None:
-    """The undelivered card to attach to this worker's ``parhelion_test_wait`` reply (marked delivered)."""
+    """The undelivered card to attach to this worker's ``test_wait`` reply (marked delivered)."""
     seat = read_seats(ws).get(agent_id) or {}
     card = seat.get("card") if isinstance(seat.get("card"), dict) else None
     if not card or card.get("status") != "issued":
@@ -217,8 +217,8 @@ def build(cls: str, problem: str, stuck: dict[str, Any], gap: dict[str, Any] | N
         lines = [
             head,
             f"{stuck.get('signal')}" + (f" (error signature {sig}; full text in test output)." if sig else "."),
-            f"Last passing build: {base}. Fast check: parhelion_test(level=\"probe\", build_only=True) "
-            "or parhelion_inspect(kind=\"sdk\"|\"history_diff\").",
+            f"Last passing build: {base}. Fast check: test(level=\"probe\", build_only=True) "
+            "or inspect(kind=\"sdk\"|\"history_diff\").",
         ]
         sources += ["dead-ends.md", "findings.md"]
     elif cls == "wa_loop":
@@ -232,7 +232,7 @@ def build(cls: str, problem: str, stuck: dict[str, Any], gap: dict[str, Any] | N
             (f"Diagnostic: case {case} produces no output (crash, resource limit, or env); last passing SHA {base}."
              if silent else
              f"Diagnostic: case {case} numeric/boundary mismatch; last passing SHA {base}."),
-            f"Fast check: parhelion_test(level=\"probe\", cases=[\"{case}\"]) or parhelion_inspect(kind=\"history_diff\").",
+            f"Fast check: test(level=\"probe\", cases=[\"{case}\"]) or inspect(kind=\"history_diff\").",
         ]
         sources += ["dead-ends.md", "findings.md"]
     elif cls == "scale_mismatch":
@@ -257,8 +257,8 @@ def build(cls: str, problem: str, stuck: dict[str, Any], gap: dict[str, Any] | N
             str(stuck.get("signal") or ""),
             radar,
             "Current architecture is likely ceiling-bound; full algorithm/dataflow redesign (multi-part rewrite, "
-            "zero-TPipe, execution-unit switch) is encouraged. Use parhelion_inspect (elf/sdk/stage_breakdown) "
-            "and parhelion_test(level='probe') to test bold ideas fast.",
+            "zero-TPipe, execution-unit switch) is encouraged. Use inspect (elf/sdk/stage_breakdown) "
+            "and test(level='probe') to test bold ideas fast.",
         ]
         sources += ["gap.md", *(list(kb or [])[:2] or ["prior-art.md", "hardware.md"])]
     elif cls == "plateau":
@@ -281,8 +281,8 @@ def build(cls: str, problem: str, stuck: dict[str, Any], gap: dict[str, Any] | N
             head,
             str(stuck.get("signal") or ""),
             radar,
-            "Local tuning looks saturated. Inspect ELF/L1I/SDK or stage breakdown via parhelion_inspect, "
-            "or pivot to an orthogonal algorithm/dataflow approach and validate fast with parhelion_test(level='probe').",
+            "Local tuning looks saturated. Inspect ELF/L1I/SDK or stage breakdown via inspect, "
+            "or pivot to an orthogonal algorithm/dataflow approach and validate fast with test(level='probe').",
         ]
         sources += ["gap.md", *(list(kb or [])[:2] or ["prior-art.md", "hardware.md"])]
     elif cls == "scout":
@@ -305,7 +305,7 @@ def build(cls: str, problem: str, stuck: dict[str, Any], gap: dict[str, Any] | N
         lines = [
             head,
             str(stuck.get("signal") or "No passing candidate recorded recently."),
-            f"Last passing SHA: {base}. Validate fresh ideas fast with parhelion_test(level='probe') "
+            f"Last passing SHA: {base}. Validate fresh ideas fast with test(level='probe') "
             "or consolidate the worktree toward a verifiable candidate.",
         ]
         sources += ["findings.md", "dead-ends.md"]

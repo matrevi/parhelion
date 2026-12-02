@@ -364,7 +364,7 @@ def test_the_mcp_tool_and_the_daemon_route_forward_the_envelope(env):
 
     bind_daemon_agent_manager(mgr)
     try:
-        out = call_tool("parhelion_squad", {"claim": "through the MCP handler", "refs": ["L-0009"], "to": mate,
+        out = call_tool("squad", {"claim": "through the MCP handler", "refs": ["L-0009"], "to": mate,
                                             "evidence": {"class": "local", "ref": "run-p14"}},
                         ws, role="worker", agent_id=sender)
     finally:

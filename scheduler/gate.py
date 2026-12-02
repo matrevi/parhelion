@@ -105,14 +105,14 @@ OPENING_HARD_CODES = frozenset({
 STAGE_NEXT_STEPS: dict[str, str] = {
     # S1 SAFETY
     "ESCAPE_ENV_MISMATCH": "verify local and judge environment parity, then use verify-escape or a reviewed trial",
-    "CORRUPT_RESULT_JSON": "re-run parhelion_test level=final for this SHA so result.json parses",
+    "CORRUPT_RESULT_JSON": "re-run test level=final for this SHA so result.json parses",
     "UNRESOLVED_SHA": "commit the change and hand over the full `git rev-parse HEAD` SHA",
     "SHA_MISMATCH": "hand over the SHA whose tree the validation really ran on",
     "GIT_TREE_MISMATCH": "commit the working-tree change, then re-run the validation on that commit",
-    "MISSING_LOG": "re-run parhelion_test level=final to produce validation.log",
-    "REFERENCE_SUITE_REQUIRED": "run parhelion_test level=final with the reference scheme",
+    "MISSING_LOG": "re-run test level=final to produce validation.log",
+    "REFERENCE_SUITE_REQUIRED": "run test level=final with the reference scheme",
     "FAST_LANE_ONLY": "run the full suite (level standard or final), not the fast lane",
-    "MISSING_EXTENDED_PASSED": "run parhelion_test level=final; EXTENDED_PASSED is required",
+    "MISSING_EXTENDED_PASSED": "run test level=final; EXTENDED_PASSED is required",
     "NONZERO_MISMATCH": "fix the mismatching cases and re-test",
     "GATE_BAD_LANES": "make the lanes deterministic (GATE_BAD bad=0) and re-test",
     "NON_DETERMINISTIC_GATE": "remove the non-determinism and re-test until GATE_DET identical=True",
@@ -123,7 +123,7 @@ STAGE_NEXT_STEPS: dict[str, str] = {
     "PROBLEM_BUDGET_EXCEEDED": "wait for the problem's rolling 24-hour budget to reopen",
     # S2 NOISE_FLOOR
     "OPERATOR_SKIPPED": "clear the operator skip to make this SHA eligible again",
-    "APPROVAL_REQUIRED": "request review for the exact SHA using parhelion_submit_gate with enqueue=true",
+    "APPROVAL_REQUIRED": "request review for the exact SHA using submit_gate with enqueue=true",
     "ALREADY_ACTIVE_ON_BOARD": "this SHA is already the board entry: change it, or re-roll with intent=probe",
     "BELOW_NOISE_FLOOR": "add a paired measurement that clears the floor, or send this SHA as intent=probe",
     "BELOW_BEST_IN_RESTORE": "land a SHA above the best, or send this SHA as intent=probe",
@@ -148,7 +148,7 @@ def with_next_step(stage: StageResult) -> StageResult:
     if not str(metrics.get("next_step") or "").strip():
         step = STAGE_NEXT_STEPS.get(stage.code, "")
         if not step and stage.code.startswith("EXIT_CODE_"):
-            step = "read the failing case in result.json, fix it and re-run parhelion_test"
+            step = "read the failing case in result.json, fix it and re-run test"
         metrics["next_step"] = step or (
             f"read the stage reason and address it before the next shot: {stage.reason}")
         stage.metrics = metrics
@@ -180,8 +180,8 @@ def _missing_validation_guidance(folder: pathlib.Path, repo: pathlib.Path) -> di
         except OSError:
             return {}
     return {"next_step": (
-        f"Call parhelion_test(problem={json.dumps(title, ensure_ascii=False)}, sha=\"{sha}\", level=\"final\") "
-        "without compare. When it passes with digest.formal=true, preview parhelion_submit_gate again for the same SHA."
+        f"Call test(problem={json.dumps(title, ensure_ascii=False)}, sha=\"{sha}\", level=\"final\") "
+        "without compare. When it passes with digest.formal=true, preview submit_gate again for the same SHA."
     )}
 
 

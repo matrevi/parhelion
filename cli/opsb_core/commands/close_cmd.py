@@ -72,7 +72,7 @@ def run_close_sweep(args: argparse.Namespace) -> int:
 
 
 def register_close_subcommands(sub) -> None:
-    """Register ``opsb close-sweep`` (the only P25 entry point; the view is ``parhelion_report``)."""
+    """Register ``opsb close-sweep`` (the only P25 entry point; the view is ``report``)."""
     p = sub.add_parser("close-sweep", help="Closing reconciliation: restore, merge and best/* lists")
     p.add_argument("--workspace", "-w", default=None)
     p.add_argument("--enqueue", action="store_true",

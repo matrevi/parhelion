@@ -1,4 +1,4 @@
-"""P08: ``parhelion_agent_peek`` (worktree read, log tail, diff stat, path and role limits) and the
+"""P08: ``agent_peek`` (worktree read, log tail, diff stat, path and role limits) and the
 DSH mount plugin's role decision."""
 from __future__ import annotations
 
@@ -124,12 +124,12 @@ def test_unknown_agent_and_bad_view_are_errors(contest):
 
 def test_peek_is_orchestrator_only(contest):
     ws, _ = contest
-    assert is_tool_allowed_for_role("parhelion_agent_peek", "orchestrator")
-    assert not is_tool_allowed_for_role("parhelion_agent_peek", "worker")
-    blocked = _rpc("parhelion_agent_peek", {"agent_id": "dee-1", "what": "files"}, ws, role="worker")
+    assert is_tool_allowed_for_role("agent_peek", "orchestrator")
+    assert not is_tool_allowed_for_role("agent_peek", "worker")
+    blocked = _rpc("agent_peek", {"agent_id": "dee-1", "what": "files"}, ws, role="worker")
     assert blocked["error"]["code"] == -32601
     assert "disabled for role 'worker'" in blocked["error"]["message"]
-    allowed = _rpc("parhelion_agent_peek", {"agent_id": "dee-1", "what": "files"}, ws)
+    allowed = _rpc("agent_peek", {"agent_id": "dee-1", "what": "files"}, ws)
     assert allowed["result"]["isError"] is False
     payload = json.loads(allowed["result"]["content"][0]["text"])
     assert payload["ok"] is True and payload["agent_id"] == "dee-1"

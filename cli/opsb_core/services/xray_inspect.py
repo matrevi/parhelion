@@ -240,7 +240,7 @@ def inspect_elf(
                 {"code": a.get("code"), "severity": a.get("severity"), "message": str(a.get("message") or "")[:160]}
                 for a in (guard.get("alerts") or [])[:4]
             ],
-            "suggestion": "No ELF or build artifacts found yet; run parhelion_test with build_only=True or level='probe' first.",
+            "suggestion": "No ELF or build artifacts found yet; run test with build_only=True or level='probe' first.",
         }
         return _enforce_budget(out, list_keys=("alerts",))
 
@@ -971,7 +971,7 @@ def inspect_stage_breakdown(
         "alerts": alerts,
     }
     if not available:
-        out["suggestion"] = "No PMU, cold3, or bench report found yet; run parhelion_test (level='probe' or 'smoke') first."
+        out["suggestion"] = "No PMU, cold3, or bench report found yet; run test (level='probe' or 'smoke') first."
     return _enforce_budget(out, list_keys=("slowest_cases", "alerts"))
 
 

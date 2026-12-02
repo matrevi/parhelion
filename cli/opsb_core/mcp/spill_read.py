@@ -1,4 +1,4 @@
-"""Read one window of a spilled tool result: ``parhelion_spill_read`` (4.2 E).
+"""Read one window of a spilled tool result: ``spill_read`` (4.2 E).
 
 A result above ``mcp.output_cap_bytes`` is written whole under
 ``<workspace state>/spill/<agent_id>/`` and only a head and a tail travel. This tool reads the rest
@@ -13,7 +13,7 @@ from typing import Any
 from .bound import CAP_MIN, READ_DEFAULT, READ_HEADROOM, agent_spill_dir, output_cap, spill_root
 
 
-def tool_parhelion_spill_read(args: dict[str, Any], workspace: Path) -> dict[str, Any]:
+def tool_spill_read(args: dict[str, Any], workspace: Path) -> dict[str, Any]:
     """Read ``limit`` bytes at ``offset`` of one spilled result; ``next_offset`` walks the file."""
     ws = Path(workspace).expanduser().resolve()
     raw = str(args.get("path") or "").strip()

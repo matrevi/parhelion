@@ -46,7 +46,7 @@ def _owner_map(tests: list[dict[str, Any]], logs: list[AgentLog]) -> dict[tuple[
             owner.setdefault(key, str(rec["agent_id"]))
     for log in logs:
         for call in log.tool_calls():
-            if call.name == "parhelion_submit_gate":
+            if call.short_name == "submit_gate":
                 key = (str(call.args.get("problem") or ""), str(call.args.get("sha") or "")[:7])
                 if key[0] and key[1]:
                     owner.setdefault(key, log.agent_id)

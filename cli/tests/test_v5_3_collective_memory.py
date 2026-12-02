@@ -7,7 +7,7 @@ Covers:
 4. Contrastive Triad WhisperCard (<=450 tokens / 1620 B, including CJK), cooldown, win-streak silence, novelty guard.
 5. Bi-temporal refutation -> automatic dead_end_boundary derivation.
 6. Stigmergic pheromone decay, cold-pool demotion, and >=2-problem auto-promotion to 5-Pillar Triad KB.
-7. parhelion_recall(scope="collective") + backward compatibility of scope="local".
+7. recall(scope="collective") + backward compatibility of scope="local".
 8. guidance/monitor.py (attach piggyback, follow_whisper objective attribution, dossier collective.md) & startup_pack.
 9. daemon/hot_reload.py reload of memory modules.
 """
@@ -284,7 +284,7 @@ def test_distiller_five_triggers_slicer_and_llm_fallback(ws, monkeypatch):
     assert inf3 is not None and inf3["trigger"] == "consecutive_fail_pivot"
 
     # Trigger 4: explicit_insight
-    inf4 = detect_inflection("parhelion_note", {"type": "insight", "claim": "Scalar address calc dominates 70% time"})
+    inf4 = detect_inflection("note", {"type": "insight", "claim": "Scalar address calc dominates 70% time"})
     assert inf4 is not None and inf4["trigger"] == "explicit_insight"
 
     # Trigger 5: handoff_compaction
@@ -326,7 +326,7 @@ def test_distiller_five_triggers_slicer_and_llm_fallback(ws, monkeypatch):
     res_fb = distill_event(
         ws,
         {"problem": "QuantScaleCalib", "type": "insight", "claim": "Online availableCoreNum==10 requires 32c zero-SyncAll resident tree"},
-        event_type="parhelion_note",
+        event_type="note",
         llm_fn=_broken_llm,
         verify_evidence=False,
         now=NOW,
@@ -544,7 +544,7 @@ def test_kb_promotion_keeps_receipt_verification_scoped_to_origin(ws, verified, 
 
 # ---------------------------------------------------------------- 7 & 8. Recall, Monitor Attach & Follow, Dossier, Startup Pack
 
-def test_parhelion_recall_collective_and_local_backward_compat(ws):
+def test_mcp_recall_collective_and_local_backward_compat(ws):
     c = save_crystal(ws, ThoughtCrystal(
         crystal_id="",
         kind="analog_template",
@@ -558,7 +558,7 @@ def test_parhelion_recall_collective_and_local_backward_compat(ws):
 
     # Recall by scope="collective" & ids
     by_id = call_tool(
-        "parhelion_recall", {"scope": "collective", "ids": [c.crystal_id]},
+        "recall", {"scope": "collective", "ids": [c.crystal_id]},
         ws, role="worker", agent_id="dee-fft01",
     )
     assert by_id["ok"] is True and by_id["scope"] == "collective" and by_id["count"] == 1
@@ -566,7 +566,7 @@ def test_parhelion_recall_collective_and_local_backward_compat(ws):
 
     # Recall by scope="collective" & query
     by_q = call_tool(
-        "parhelion_recall", {"scope": "collective", "query": "Brcb-W8 W_merged", "problem": "FFT3DBatchComplex"},
+        "recall", {"scope": "collective", "query": "Brcb-W8 W_merged", "problem": "FFT3DBatchComplex"},
         ws, role="worker", agent_id="dee-fft01",
     )
     assert by_q["ok"] is True and by_q["count"] >= 1
@@ -575,7 +575,7 @@ def test_parhelion_recall_collective_and_local_backward_compat(ws):
     led = lstore.Ledger(ws, "FFT3DBatchComplex", "dee-fft01")
     led.append("insight", {"claim": "radix4 twiddle table fits in UB", "actionable_next": "cache twiddles"}, source="worker")
     local_res = call_tool(
-        "parhelion_recall", {"problem": "FFT3DBatchComplex", "query": "radix4 twiddle"},
+        "recall", {"problem": "FFT3DBatchComplex", "query": "radix4 twiddle"},
         ws, role="worker", agent_id="dee-fft01",
     )
     assert local_res["ok"] is True and local_res["count"] >= 1

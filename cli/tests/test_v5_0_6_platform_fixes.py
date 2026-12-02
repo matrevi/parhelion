@@ -1,10 +1,10 @@
 """Regression tests for Parhelion v5.0.6 platform fixes.
 
 Covers:
-1. `parhelion_elf_cold3_check` / `_load_run_artifacts` falling back to `latest-bench.json` ->
+1. `elf_cold3_check` / `_load_run_artifacts` falling back to `latest-bench.json` ->
    `bench-runs/<run_id>/report.json["build_metrics"]` for `probe` / `build_only` Codex workers,
    and `runtime/npu-test.py` persisting `kernel_o_*` stats into `result-build.json`.
-2. Seeding fresh `parhelion_sprint_start` (`replace` / `solo` / `architect`) worktrees from the
+2. Seeding fresh `sprint_start` (`replace` / `solo` / `architect`) worktrees from the
    current board-champion passing SHA when available locally, without clobbering existing worktrees
    or failing when the board SHA is unavailable locally.
 3. Adaptive sub-100 us repeat boost (`3 -> 7` ONLY for `<100 us` timed cases, keeping `>=100 us`
@@ -147,7 +147,7 @@ def test_elf_guard_reads_probe_latest_bench_build_metrics_without_result_json(tm
 
     # Verify the MCP tool wrapper returns the same populated ELF metrics.
     from opsb_core.mcp.tools import call_tool
-    mcp_res = call_tool("parhelion_elf_cold3_check", {"problem": "NeighborListPbcFixedK", "sha": sha}, ws)
+    mcp_res = call_tool("elf_cold3_check", {"problem": "NeighborListPbcFixedK", "sha": sha}, ws)
     assert mcp_res["elf_guard"]["metrics"]["kernel_o_max_bytes"] == 150864
     assert mcp_res["elf_guard"]["status"] == "ok"
 

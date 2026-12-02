@@ -111,10 +111,12 @@ def p95(values: list[int]) -> int:
 
 def summarize(rows: Iterable[dict[str, Any]]) -> dict[str, Any]:
     """Per tool and per UTC hour: calls, errors, mean and p95 result bytes, args bytes, ms."""
+    from ..mcp.tools import canonical_tool_name
+
     buckets: dict[tuple[str, str], dict[str, list[Any]]] = {}
     totals: dict[str, dict[str, list[Any]]] = {}
     for r in rows:
-        tool = str(r.get("tool") or "?")
+        tool = canonical_tool_name(str(r.get("tool") or "?"))
         hour = str(r.get("ts") or "")[:13]
         for key, target in (((tool, hour), buckets), (tool, totals)):
             b = target.setdefault(key, {"result": [], "args": [], "ms": [], "err": []})

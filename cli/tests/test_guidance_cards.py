@@ -98,16 +98,16 @@ def test_test_wait_reply_carries_the_card_once_and_only_for_its_worker(ws, monke
     monkeypatch.setattr(handlers_agents, "daemon_hub", lambda w: None)
     monkeypatch.setattr(handlers_agents, "_proxy_daemon", lambda *a, **k: {"request_id": "r", "status": "finished"})
     rid = "0" * 32
-    orch = handlers_bench.tool_parhelion_test_wait({"request_id": rid}, ws)
+    orch = handlers_bench.tool_test_wait({"request_id": rid}, ws)
     assert "guide" not in orch
-    other = handlers_bench.tool_parhelion_test_wait(
+    other = handlers_bench.tool_test_wait(
         {"request_id": rid, "_worker_request": True, "_caller_agent_id": "dee-bbbbbb"}, ws)
     assert "guide" not in other
-    mine = handlers_bench.tool_parhelion_test_wait(
+    mine = handlers_bench.tool_test_wait(
         {"request_id": rid, "_worker_request": True, "_caller_agent_id": AGENT}, ws)
     assert mine["guide"]["id"] == "G-1" and "run case 05" in mine["guide"]["text"]
     assert mine["guide"]["dossier"] == ".parhelion/dossier/index.md"
-    again = handlers_bench.tool_parhelion_test_wait(
+    again = handlers_bench.tool_test_wait(
         {"request_id": rid, "_worker_request": True, "_caller_agent_id": AGENT}, ws)
     assert "guide" not in again
     card = cards.read_seats(ws)[AGENT]["card"]

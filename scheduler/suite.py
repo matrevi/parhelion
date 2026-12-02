@@ -691,7 +691,7 @@ def propose_variants(
     origin: str = "bench-calibrator",
     oracle_timeout_sec: float = 10.0,
 ) -> dict:
-    """Append-only gated calibration variant proposal (v5.1 ``parhelion_suite_propose``).
+    """Append-only gated calibration variant proposal (v5.1 ``suite_propose``).
 
     Enforces ``local/*`` IDs, immutable suite settings, per-call (<=4) and per-origin per-problem (<=20) caps,
     ``origin="bench-calibrator"`` provenance, default ``perf=False``, ``normalize_variant()``
