@@ -21,18 +21,20 @@ def judge_preflight(workspace: Path, title: str, sha: str) -> dict[str, Any]:
     decides (and starts the check in the background), so its logic is always the current file.
     A broken check never blocks an upload; only a recorded compile failure holds one.
     """
-    from ..config import SUPERVISOR_ROOT, resolve_python_exe
-    from ..device_env import device_text
+    from ..config import SUPERVISOR_ROOT, ensure_scheduler_path, resolve_python_exe
 
-    if not (device_text("judge_toolchain_root") or device_text("judge_toolchain_env")):
-        return {"action": "upload", "status": "unconfigured"}
-    cmd = [resolve_python_exe(workspace), "-m", "scheduler.judge_compile", "preflight",
-           "--workspace", str(workspace), "--title", title, "--sha", sha]
     try:
+        ensure_scheduler_path()
+        from scheduler.judge_compile import preflight_configured
+
+        if not preflight_configured():
+            return {"action": "upload", "status": "unconfigured"}
+        cmd = [resolve_python_exe(workspace), "-m", "scheduler.judge_compile", "preflight",
+               "--workspace", str(workspace), "--title", title, "--sha", sha]
         proc = subprocess.run(cmd, cwd=str(SUPERVISOR_ROOT), capture_output=True, text=True, timeout=20)
         lines = (proc.stdout or "").strip().splitlines()
         reply = json.loads(lines[-1]) if lines else {"error": (proc.stderr or "")[-300:]}
-    except (OSError, ValueError, subprocess.TimeoutExpired) as exc:
+    except (ImportError, OSError, TypeError, ValueError, subprocess.TimeoutExpired) as exc:
         reply = {"error": str(exc)}
     if isinstance(reply, dict) and reply.get("action") in ("upload", "wait", "hold"):
         return reply
@@ -79,7 +81,8 @@ def dispatch_next(runtime: Any, workspace: Path, snapshot: dict, backoff: dict, 
                 runtime.notify_subscribers()
             backoff[key] = backoff[("judge_compile_hold", key)] = now + 300
             continue
-        result = launch(cli, workspace, title, sha, item.get("note") or "", enforce_operator_mutex=True)
+        result = launch(cli, workspace, title, sha, item.get("note") or "",
+                        enforce_operator_mutex=True, queued_at=item.get("queued_at"))
         if result.get("ok"):
             backoff[key] = now + 10
             runtime.state_cache.invalidate(workspace)
@@ -87,5 +90,8 @@ def dispatch_next(runtime: Any, workspace: Path, snapshot: dict, backoff: dict, 
             return
         if result.get("operator_inflight") or result.get("duplicate_inflight") or result.get("duplicate_terminal"):
             backoff[key] = now + 5
+            continue
+        if result.get("reason") == "restore_awaiting_receipt":
+            backoff[key] = now + 15
             continue
         return

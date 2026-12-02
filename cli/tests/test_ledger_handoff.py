@@ -5,16 +5,10 @@ Fixtures and helpers come from ``test_ledger``. Fake adapters and clients only.
 from __future__ import annotations
 
 import json
-import sys
 import threading
-from pathlib import Path
 from unittest import mock
 
 import pytest
-
-CLI_DIR = Path(__file__).resolve().parents[1]
-if str(CLI_DIR) not in sys.path:
-    sys.path.insert(0, str(CLI_DIR))
 
 from opsb_core.ledger import checkpoint, handoff, seed, seed_min, store, summary  # noqa: E402
 from test_ledger import WORKER, _git, contest  # noqa: E402,F401  (``contest`` is a fixture)

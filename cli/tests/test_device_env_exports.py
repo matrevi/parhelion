@@ -22,7 +22,7 @@ if str(CLI_DIR) not in sys.path:
     sys.path.insert(0, str(CLI_DIR))
 
 from opsb_core import device_env  # noqa: E402
-from opsb_core.probe import npu_stream_probe as sp  # noqa: E402
+from opsb_core.probe import npu_probe as probe  # noqa: E402
 
 DEVICE = {
     "driver_root": "/opt/vendor",
@@ -80,8 +80,8 @@ class ProbeEnvOverrideTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as home:
             with mock.patch.dict(
                 os.environ, {**env, "OPSB_DEVICE_ISOLATED": "0"}, clear=False
-            ), mock.patch.object(sp.pathlib.Path, "home", return_value=Path(home)):
-                return sp._device_settings()
+            ), mock.patch.object(probe.pathlib.Path, "home", return_value=Path(home)):
+                return probe._device_settings()
 
     def test_json_driver_libs_override_the_default_map(self) -> None:
         libs = {"sec": "libc_sec.so", "hal": "libhal.so"}
@@ -98,7 +98,7 @@ class ProbeEnvOverrideTest(unittest.TestCase):
 
     def test_malformed_json_is_ignored_not_crashed(self) -> None:
         resolved = self._resolve(OPSB_DEVICE_DRIVER_LIBS="{not json")
-        self.assertEqual(resolved["driver_libs"], sp._DEVICE_DEFAULTS["driver_libs"])
+        self.assertEqual(resolved["driver_libs"], probe._DEVICE_DEFAULTS["driver_libs"])
 
 
 if __name__ == "__main__":
@@ -115,9 +115,9 @@ class ProbeRoundTripTest(unittest.TestCase):
         with mock.patch.object(device_env, "device_settings", return_value=dict(settings)):
             prefix = device_env.device_env_exports()
         self.assertNotIn("JUDGE_BASE", prefix)
-        probe_dir = Path(sp.__file__).resolve().parent
+        probe_dir = Path(probe.__file__).resolve().parent
         snippet = ("import json,sys;sys.path.insert(0,%r);import npu_stream_probe as m;"
-                   "print(json.dumps({k:m.DEVICE.get(k) for k in ('soc','driver_libs','driver_root')}))" % str(probe_dir))
+                   "print(json.dumps({k:m.host_probe.DEVICE.get(k) for k in ('soc','driver_libs','driver_root')}))" % str(probe_dir))
         env = {k: v for k, v in os.environ.items() if not k.startswith("OPSB_DEVICE_")}
         out = subprocess.run(["bash", "-c", prefix + "python3 -c " + shlex.quote(snippet)],
                              capture_output=True, text=True, env=env, check=True)

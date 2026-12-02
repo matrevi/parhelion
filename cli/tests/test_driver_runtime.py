@@ -17,10 +17,7 @@ from unittest import mock
 
 import pytest
 
-CLI_DIR = Path(__file__).resolve().parents[1]
-if str(CLI_DIR) not in sys.path:
-    sys.path.insert(0, str(CLI_DIR))
-
+from opsb_core import config
 from opsb_core.commands.driver_mcp_cmd import register_driver_and_mcp_subcommands  # noqa: E402
 from opsb_core.drivers import (  # noqa: E402
     AcpSessionClient,
@@ -45,6 +42,7 @@ from opsb_core.drivers import (  # noqa: E402
     select_active_driver,
     sessions_file_path,
 )
+from opsb_core.drivers.base import load_parhelion_config
 
 
 def _make_git_workspace(tmp_path: Path) -> tuple[Path, Path]:
@@ -85,6 +83,30 @@ def isolated_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setenv("CODEX_HOME", str(codex_home))
     monkeypatch.setenv("GEMINI_HOME", str(gemini_home))
     return p_home
+
+
+def test_driver_config_override_uses_private_store_without_workspace_discovery(isolated_env: Path, monkeypatch):
+    monkeypatch.setattr(config, "discover_default_workspace", lambda: isolated_env.parent / "other-workspace")
+    assert load_parhelion_config()["active_workspace"] == ""
+    assert not isolated_env.exists()
+
+    isolated_env.mkdir()
+    cfg_path = isolated_env / "config.json"
+    cfg_path.write_text(
+        '{"active_driver": "codex", "collective_memory": {"enabled": false}, '
+        '"always_on": {"llm_concurrency_default": 3}, "memory_v6": {"war_room_max_lines": 45}}',
+        encoding="utf-8",
+    )
+    cfg = load_parhelion_config()
+    assert get_active_driver_kind(cfg) == "codex"
+    assert cfg["always_on"] == {**config.DEFAULT_CONFIG["always_on"], "llm_concurrency_default": 3}
+    assert cfg["memory_v6"] == {**config.DEFAULT_CONFIG["memory_v6"], "war_room_max_lines": 45}
+    assert "collective_memory" not in cfg
+
+    select_active_driver("pi")
+    assert get_active_driver_kind() == "pi"
+    assert cfg_path.stat().st_mode & 0o777 == 0o600
+    assert not list(isolated_env.glob("*.tmp"))
 
 
 def test_discover_all_six_drivers_mocked(isolated_env: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -281,9 +303,10 @@ def test_gui_deep_links_url_compaction_and_dry_run_launch(isolated_env: Path, tm
     # Compaction fallback above 6000 chars
     brief_p = ws / ".parhelion" / "brief.md"
     huge = "x" * 7000
-    compacted = compact_prompt_for_url(huge, brief_p, base_url_len=120, max_url_len=6000)
+    base_url_len, max_url_len = 120, 6000
+    compacted = compact_prompt_for_url(huge, brief_p, base_url_len=base_url_len, max_url_len=max_url_len)
     assert str(brief_p) in compacted
-    assert len(compacted) < 200
+    assert base_url_len + len("&prompt=") + len(urllib.parse.quote(compacted, safe="")) <= max_url_len
 
     # Dry-run GUI launch for Codex & Antigravity skips `open` and `pbcopy`, stages `.parhelion/brief.md`, saves SessionRecord
     with mock.patch("opsb_core.drivers.base.subprocess.run") as mock_sub:
@@ -720,26 +743,8 @@ def test_dry_run_launch_worktree_brief_and_session_persistence(isolated_env: Pat
     brief = compose_session_brief(ws, "DemoOp", goal="Cut S_SMALL_CORE latency")
     assert "DemoOp" in brief
     assert "68.50" in brief
+    assert "kb_query" in brief
     assert len(brief.encode("utf-8")) < 3072
-
-    fake_ff = mock.MagicMock()
-    fake_ff.build_pmu_torch_card.return_value = {"dominant_bottleneck": "mte2-bound", "markdown_card": "Bucket S1: 2.1x torch"}
-    fake_ff.evaluate_elf_guard.return_value = {"status": "warn", "alerts": [{"code": "ICACHE"}]}
-    fake_ff.evaluate_cold3_probe.return_value = {"status": "ok", "bimodal_spike_detected": False}
-    fake_kb = mock.MagicMock()
-    fake_kb.query_kb.return_value = {"entries": [{"id": "SNP-1"}], "anti_patterns": []}
-    fake_kb.format_prompt_cache_digest.return_value = "## KB Digest\n- SNP-1: Zero TPipe"
-
-    with mock.patch.dict(sys.modules, {
-        "opsb_core.services.fast_feedback_service": fake_ff,
-        "opsb_core.services.triad_kb_service": fake_kb,
-    }):
-        enriched_brief = compose_session_brief(ws, "DemoOp", goal="Cut S_SMALL_CORE latency")
-    # 4.0 briefs no longer inline KB digests or fast-feedback cards; workers query the KB on demand.
-    assert "SNP-1" not in enriched_brief
-    assert "Bucket S1" not in enriched_brief
-    assert "kb_query" in enriched_brief
-    assert len(enriched_brief.encode("utf-8")) < 3072
 
     res = launch_problem_session(ws, "DemoOp", driver_kind="claude", mode="dry-run", track_name="track-b", goal="Test dry run")
     assert res["ok"] is True

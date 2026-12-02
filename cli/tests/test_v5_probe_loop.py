@@ -12,10 +12,6 @@ from unittest import mock
 
 import pytest
 
-CLI_DIR = Path(__file__).resolve().parents[1]
-if str(CLI_DIR) not in sys.path:
-    sys.path.insert(0, str(CLI_DIR))
-
 from opsb_core.ledger import retest, store  # noqa: E402
 from opsb_core.mcp import call_tool, handlers_bench  # noqa: E402
 from opsb_core.services import test_runs  # noqa: E402

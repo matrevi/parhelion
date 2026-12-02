@@ -28,8 +28,7 @@ final class DevicePoolDecodingTests: XCTestCase {
         XCTAssertEqual(try decoder.decode(DeviceHostFrame.self, from: current).hostRole, "cpu")
     }
 
-    func testSSHAndCANNLabDecodeLegacyAndCPUPools() throws {
-        let decoder = JSONDecoder()
+    func testSSHAndCANNLabDecodeLegacyAndCPUPools() async throws {
         let legacy = Data(#"{"active_host":"device-one","hosts":[]}"#.utf8)
         let current = Data("""
         {"active_host":"device-one","cpu_pool":["compute-one"],"hosts":[
@@ -37,8 +36,9 @@ final class DevicePoolDecodingTests: XCTestCase {
            "identity_file":"","host_role":"cpu","in_cpu_pool":true}
         ]}
         """.utf8)
-        XCTAssertNil(try decoder.decode(SSHHostListResponse.self, from: legacy).cpuPool)
-        let decoded = try decoder.decode(SSHHostListResponse.self, from: current)
+        let oldSSH = try await DaemonClient.decodeOffMain(SSHHostListResponse.self, from: legacy)
+        XCTAssertNil(oldSSH.cpuPool)
+        let decoded = try await DaemonClient.decodeOffMain(SSHHostListResponse.self, from: current)
         XCTAssertEqual(decoded.cpuPool, ["compute-one"])
         XCTAssertEqual(decoded.hosts.first?.hostRole, "cpu")
         XCTAssertEqual(decoded.hosts.first?.inCpuPool, true)
@@ -46,21 +46,31 @@ final class DevicePoolDecodingTests: XCTestCase {
         let status = ["ok": true, "active_host": "device-one", "pool": ["device-one"],
                       "accounts": [], "external_ssh_hosts": [], "polls": []] as [String: Any]
         let legacyStatus = try JSONSerialization.data(withJSONObject: status)
-        XCTAssertNil(try decoder.decode(CANNLabStatusResponse.self, from: legacyStatus).cpuPool)
+        let oldStatus = try await DaemonClient.decodeOffMain(CANNLabStatusResponse.self, from: legacyStatus)
+        XCTAssertNil(oldStatus.cpuPool)
         let currentStatus = try JSONSerialization.data(withJSONObject: status.merging(
             ["cpu_pool": ["compute-one"]], uniquingKeysWith: { _, new in new }
         ))
-        XCTAssertEqual(try decoder.decode(CANNLabStatusResponse.self, from: currentStatus).cpuPool, ["compute-one"])
+        let newStatus = try await DaemonClient.decodeOffMain(CANNLabStatusResponse.self, from: currentStatus)
+        XCTAssertEqual(newStatus.cpuPool, ["compute-one"])
     }
 
-    func testCANNLabPollDecodesWithOrWithoutLiveFields() throws {
-        let decoder = JSONDecoder()
+    func testCANNLabPollDecodesWithOrWithoutLiveFields() async throws {
+        func decodePoll(_ poll: [String: Any]) async throws -> CANNLabPollJob {
+            let data = try JSONSerialization.data(withJSONObject: [
+                "ok": true, "active_host": "device-one", "pool": ["device-one"],
+                "accounts": [], "external_ssh_hosts": [], "polls": [poll]
+            ])
+            let response = try await DaemonClient.decodeOffMain(CANNLabStatusResponse.self, from: data)
+            return try XCTUnwrap(response.polls.first)
+        }
+
         let status: [String: Any] = [
             "id": "poll-1234567890", "account_id": "acct-1", "env_id": "env-1", "env_name": "CANNLab CPU",
             "state": "polling", "attempt": 42, "interval_sec": 1, "max_attempts": 0,
             "timeout_sec": 10800, "auto_connect": true
         ]
-        let legacy = try decoder.decode(CANNLabPollJob.self, from: JSONSerialization.data(withJSONObject: status))
+        let legacy = try await decodePoll(status)
         XCTAssertNil(legacy.phase)
         XCTAssertNil(legacy.phaseMessage)
         XCTAssertNil(legacy.envStatus)
@@ -71,12 +81,33 @@ final class DevicePoolDecodingTests: XCTestCase {
             "phase": "booting", "phase_message": "启动已受理，监控开机...", "env_status": "BOOTING",
             "boot_rollbacks": 2, "cpu_pool": true
         ], uniquingKeysWith: { _, new in new })
-        let poll = try decoder.decode(CANNLabPollJob.self, from: JSONSerialization.data(withJSONObject: current))
+        let poll = try await decodePoll(current)
         XCTAssertEqual(poll.phase, "booting")
         XCTAssertEqual(poll.phaseMessage, "启动已受理，监控开机...")
         XCTAssertEqual(poll.envStatus, "BOOTING")
         XCTAssertEqual(poll.bootRollbacks, 2)
         XCTAssertEqual(poll.cpuPool, true)
+    }
+
+    func testCold3ReadsPublishedAliasesWithoutKeyCollisions() async throws {
+        let canonical = #""warm_median_us":8.0"#
+        let alternates = #""warmMedianUs":91.0,"warm__median_us":92.0"#
+        for warm in ["\(canonical),\(alternates)", "\(alternates),\(canonical)"] {
+            let data = Data("""
+            {"title":"Demo","sha":"abc","status":"ok","metrics":{
+              "cold_3run_mean_us":12.0, "cold3RunMeanUs":90.0, \(warm),
+              "bimodal_spike_detected":true, "explicit_cold3_cases":1, "has_telemetry":true,
+              "spike_cases":[{"case":"sample","caseName":"alternate","run1_us":12,
+                              "run2_us":8,"run3_us":8,"ratio":1.5,"diff_us":4}]
+            },"alerts":[{"code":"sample","severity":"info","message":"cold tax",
+                          "suggestedKbTags":["alternate"],"suggested_kb_tags":["canonical"]}]}
+            """.utf8)
+            let result = try await DaemonClient.decodeOffMain(Cold3Result.self, from: data)
+            XCTAssertEqual(result.metrics.cold3RunMeanUs, 12)
+            XCTAssertEqual(result.metrics.warmMedianUs, 8)
+            XCTAssertEqual(result.metrics.spikeCases.first?.caseName, "sample")
+            XCTAssertEqual(result.alerts.first?.suggestedKbTags, ["canonical"])
+        }
     }
 
     func testSimDigestSummaryDecodesStatusAndIncompatFlag() throws {

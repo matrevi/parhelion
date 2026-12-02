@@ -36,19 +36,6 @@ import subprocess
 from typing import Any
 
 
-def _dev(key: str, default: str = "") -> str:
-    """Deployment setting from `~/.parhelion/config.json` ("device").
-
-    `scheduler` may be imported without the CLI package on `sys.path`, so the
-    accessor is imported lazily and a missing CLI falls back to the neutral default.
-    """
-    try:
-        from cli.opsb_core.device_env import device_text
-        return device_text(key) or default
-    except Exception:
-        return default
-
-
 # Measured platform constants (from results/scoring-rules.md & 8-day snapshot telemetry)
 SIGMA_HIDDEN_JITTER: float = 2.70           # pts per re-run on identical source
 RESIDUAL_PRE_ACTIVE_DRIFT_HR: float = 0.015  # pts/hr residual tbest tightening over (t_active - t_cand)
@@ -230,8 +217,12 @@ def _parse_iso(ts: str | None) -> datetime.datetime | None:
 
 def resolve_sha(workspace: pathlib.Path, title: str, sha_prefix: str | None) -> str:
     """Normalize a short or symbolic SHA to its canonical 40-char commit hash."""
+    cand = sha_prefix.strip().lower() if sha_prefix else ""
+    if re.fullmatch(r"[0-9a-f]{40}", cand):
+        return cand
+
     repo = workspace / next((r["path"] for r in load_problem_manifest(workspace) if r["title"]==title),
-                            f"{_dev('work_prefix')}/{title}")
+                            f"{device_setting('work_prefix')}/{title}")
     if not sha_prefix:
         if (repo / ".git").exists():
             res = subprocess.run(
@@ -242,10 +233,6 @@ def resolve_sha(workspace: pathlib.Path, title: str, sha_prefix: str | None) -> 
             if res.returncode == 0 and res.stdout.strip():
                 return res.stdout.strip().lower()
         return ""
-
-    cand = sha_prefix.strip().lower()
-    if re.fullmatch(r"[0-9a-f]{40}", cand):
-        return cand
 
     # 1. Check results/<Title>/<40-hex> directories first (fast, zero subprocess)
     res_dir = workspace / "results" / title
@@ -260,18 +247,10 @@ def resolve_sha(workspace: pathlib.Path, title: str, sha_prefix: str | None) -> 
 
     # 2. Check outcome / queue JSONL records
     for fname in ("submit-queue-outcome.jsonl", "submit-queue.jsonl"):
-        fpath = workspace / "results" / fname
-        if fpath.is_file():
-            for line in fpath.read_text(errors="replace").splitlines():
-                if not line.strip():
-                    continue
-                try:
-                    rec = json.loads(line)
-                except ValueError:
-                    continue
-                rsha = str(rec.get("sha", "")).lower()
-                if rec.get("title") == title and len(rsha) == 40 and rsha.startswith(cand):
-                    return rsha
+        for rec in receipts.read_rows(workspace / "results" / fname):
+            rsha = str(rec.get("sha", "")).lower()
+            if rec.get("title") == title and len(rsha) == 40 and rsha.startswith(cand):
+                return rsha
 
     # 3. Fallback to git rev-parse in problem repo
     if (repo / ".git").exists():
@@ -301,8 +280,8 @@ _EXEC_ROW_RE = re.compile(
 _RUNTIME_SOC_RE = re.compile(r"^RUNTIME_SOC=(\S+)")
 
 
-from . import paired_timing, pairing, plausibility, predict_interval, ranking, receipt_predict, receipts, timing
-from .parhelion_paths import atomic_write_json, get_parhelion_home, load_problem_manifest, read_json_safe
+from . import paired_timing, pairing, plausibility, predict_interval, ranking, receipt_predict, receipts, submit_intent, timing
+from .parhelion_paths import atomic_write_json, device_setting, get_parhelion_home, load_problem_manifest, read_json_safe
 
 _FP_CACHE: dict[str, str | None] = {}
 _FP_CACHE_LOADED: bool = False
@@ -744,6 +723,7 @@ class ScoreEstimator:
         self.workspace = workspace.resolve()
         self.verified_escapes = verified_escapes if verified_escapes is not None else {}
         self._calibrator: Any = None
+        self._residuals_by_policy: dict[tuple[str, bool], list[dict[str, Any]]] = {}
         self.problems_meta = self._load_problems()
         self.public_tbest = self._load_public_tbest()
         self.frontier = self._load_frontier()
@@ -800,7 +780,7 @@ class ScoreEstimator:
                 pass
         if not out:
             for title, diff in PROBLEM_DIFFICULTY.items():
-                out[title] = {"title": title, "difficulty": diff, "path": f"{_dev('work_prefix')}/{title}"}
+                out[title] = {"title": title, "difficulty": diff, "path": f"{device_setting('work_prefix')}/{title}"}
         # The snapshot wins over both fallbacks; a workspace with no manifest still carries one.
         for title, mode in snapshot_modes.items():
             out.setdefault(title, {"title": title, "difficulty": PROBLEM_DIFFICULTY.get(title, 2)})
@@ -861,39 +841,22 @@ class ScoreEstimator:
         return front
 
     def _load_outcomes(self) -> list[dict[str, Any]]:
-        path = self.workspace / "results" / "submit-queue-outcome.jsonl"
-        if not path.is_file():
-            return []
-        records: list[dict[str, Any]] = []
-        for line in path.read_text(errors="replace").splitlines():
-            if not line.strip():
-                continue
-            try:
-                rec = json.loads(line)
-                rec["canonical_sha"] = resolve_sha(self.workspace, rec.get("title", ""), rec["sha"]) if rec.get("sha") else ""
-                records.append(rec)
-            except ValueError:
-                continue
-        best_idx: dict[str, int] = {}
-        best_rank: dict[str, tuple[int, ...]] = {}
-        for idx, rec in enumerate(records):
-            sid = str(rec.get("submission_id") or "").strip()
-            if not sid:
-                continue
-            st = str(rec.get("status") or "")
-            is_sync_err = st == "sync_error" or (st == "rejected" and ("poll error:" in str(rec.get("detail") or "").lower() or bool(sid)))
-            # A receipt with a known official score (ranking `score`, replayed `timing_score` or a
-            # normalized `official_score`) outranks one without; a normalized row wins ties.
-            rank = (0 if is_sync_err else 1, int(receipts.effective_source(rec) != "judge-reconcile"),
-                    *receipts.score_rank(rec))
-            prev = best_rank.get(sid)
-            if prev is None or rank >= prev:
-                best_rank[sid] = rank
-                best_idx[sid] = idx
-        return receipts.placed(records, best_idx)
+        def preference(row: dict[str, Any]) -> tuple[int, ...]:
+            # Estimation prefers a non-sync row even when a terminal verdict has yet to arrive.
+            return (
+                int(row.get("status") not in ("sync_error", "rejected")),
+                int(receipts.effective_source(row) != "judge-reconcile"),
+                *receipts.score_rank(row),
+            )
+
+        records = receipts.canonical(receipts.read_rows(receipts.ledger_path(self.workspace)), preference=preference)
+        for row in records:
+            sha = row.get("sha")
+            row["canonical_sha"] = resolve_sha(self.workspace, row.get("title", ""), sha) if sha else ""
+        return records
 
     def _load_snapshot(self) -> dict[str, dict[str, Any]]:
-        from cli.opsb_core.services.board_refresh_service import current_board
+        from opsb_core.services.board_refresh_service import current_board
         snap, matched, scope = current_board(self.workspace, self.problems_meta)
         self._board_scope = scope
         self._board_matched = bool(matched)
@@ -1422,26 +1385,21 @@ class ScoreEstimator:
                                          ledger.public_score, ledger.hidden_score, submitted)
         return None if cb is None else {"projected": cb["projected"], "local_quality": cb["local_quality"]}
 
-    def _receipt_residuals(self, method: str = CASE_BENCH_METHOD) -> list[dict[str, Any]]:
+    def _receipt_residuals(self, method: str = CASE_BENCH_METHOD, *,
+                           exclude_forced: bool = submit_intent.DEFAULT_EXCLUDE_FORCED) -> list[dict[str, Any]]:
         """(official score - projection) for every Pass receipt that had local evidence.
 
         The projection of ``method`` is replayed as of the submission time, so only runs finished
         before it count. Results never change once computed and are cached per receipt; keys of
         methods other than the original case-bench projection carry the method name.
         """
-        if method == CASE_BENCH_METHOD and getattr(self, "_residuals", None) is not None:
-            return self._residuals
-        by_method = getattr(self, "_residuals_by_method", None)
-        if by_method is None:
-            by_method = self._residuals_by_method = {}
-        if method in by_method:
-            return by_method[method]
+        sample_key = (method, exclude_forced)
+        if sample_key in self._residuals_by_policy:
+            return self._residuals_by_policy[sample_key]
         cache_path = self.workspace / "results" / ".case-bench-residuals.json"
         cache, _ = read_json_safe(cache_path)
         cache = cache if isinstance(cache, dict) else {}
         changed, out = False, []
-        from . import submit_intent
-
         for row in self.outcomes:
             title = row.get("title")
             score = receipts.official_score(row)  # includes receipts that did not beat the board
@@ -1450,7 +1408,7 @@ class ScoreEstimator:
             if (row.get("status") != "Pass" or not isinstance(score, (int, float)) or score <= 0
                     or submitted is None or not re.fullmatch(r"[0-9a-f]{40}", sha)):
                 continue
-            marks = submit_intent.calibration_marks(self.workspace, row)
+            marks = submit_intent.calibration_marks(self.workspace, row, exclude_forced=exclude_forced)
             if marks["excluded"]:
                 # 4.3 P23 (R5 §7): a forced or overridden shot says nothing about the estimator's
                 # own accuracy; its receipt never enters the residual sample.
@@ -1473,19 +1431,19 @@ class ScoreEstimator:
                 atomic_write_json(cache_path, cache)
             except OSError:
                 pass
-        if method == CASE_BENCH_METHOD:
-            self._residuals = out
-        by_method[method] = out
+        self._residuals_by_policy[sample_key] = out
         return out
 
     def prediction_confidence(self, title: str, as_of: datetime.datetime | None = None,
-                              method: str = CASE_BENCH_METHOD) -> dict[str, Any]:
+                              method: str = CASE_BENCH_METHOD, *,
+                              exclude_forced: bool = submit_intent.DEFAULT_EXCLUDE_FORCED) -> dict[str, Any]:
         """Effective receipt count, mean residual and residual variance (None below two samples).
 
         Receipts of this problem count once, other problems' receipts half.
         """
+        samples = self._receipt_residuals(method, exclude_forced=exclude_forced)
         weights = [(1.0 if r["title"] == title else OTHER_PROBLEM_WEIGHT, r["residual"])
-                   for r in self._receipt_residuals(method) if as_of is None or r["at"] < as_of]
+                   for r in samples if as_of is None or r["at"] < as_of]
         n_eff = sum(w for w, _ in weights)
         if n_eff <= 0:
             return {"n_eff": 0.0, "mean": 0.0, "var": None}
@@ -1596,7 +1554,7 @@ class ScoreEstimator:
             return default_base_sha, base_perf
 
         same_soc_runs.sort(key=lambda x: (x[0], str(x[1])))
-        repo = self.workspace / _dev("work_prefix") / title
+        repo = self.workspace / device_setting("work_prefix") / title
         target_fp = _code_fingerprint(repo, default_base_sha)
         if target_fp:
             for _fts, sha_d, p_info in reversed(same_soc_runs):
@@ -1625,6 +1583,8 @@ class ScoreEstimator:
         fast_cached_cal: bool = False,
         ranking_v2: bool = False,
         jitter_from_noise: bool = True,
+        *,
+        exclude_forced: bool = submit_intent.DEFAULT_EXCLUDE_FORCED,
     ) -> ScoreEstimate:
         """Estimate contemporary online score, expected delta, and uncertainty sigma.
 
@@ -1685,7 +1645,7 @@ class ScoreEstimator:
             # they name no case, so there is no A/B pairing.  Do not silently substitute the
             # host-enqueue (`exec=`) or `aclrtRecordEvent` (`dev_us`) floors for them.
             pair_kind = "prof_summary_aggregate"
-        elif same_soc and cand_perf.get("runtime_soc") == _dev("soc") and cand_perf.get("same_soc_exec_cases") and base_perf.get("same_soc_exec_cases"):
+        elif same_soc and cand_perf.get("runtime_soc") == device_setting("soc") and cand_perf.get("same_soc_exec_cases") and base_perf.get("same_soc_exec_cases"):
             # Same-SoC exec= pairing on the configured SoC (> 11.5 us above 11.1 us enqueue floor)
             floor_thresh = 11.5
             exec_floor_us = 11.1
@@ -1697,7 +1657,7 @@ class ScoreEstimator:
                     pair_cand_cases[k_c] = max(exec_floor_us, tc)
             pair_kind = f"same_soc_exec({cand_perf['runtime_soc']})"
         elif same_soc and cand_perf.get("dev_event_cases") and base_perf.get("dev_event_cases"):
-            floor_thresh = 13.0 if cand_perf.get("runtime_soc") == _dev("soc") else 7.8
+            floor_thresh = 13.0 if cand_perf.get("runtime_soc") == device_setting("soc") else 7.8
             for k_c in set(cand_perf["dev_event_cases"]).intersection(base_perf["dev_event_cases"]):
                 tb = base_perf["dev_event_cases"][k_c]
                 tc = cand_perf["dev_event_cases"][k_c]
@@ -1761,9 +1721,9 @@ class ScoreEstimator:
             and (
                 canonical_sha == ledger.active_board_sha
                 or (
-                    _code_fingerprint(self.workspace / _dev("work_prefix") / title, canonical_sha) is not None
-                    and _code_fingerprint(self.workspace / _dev("work_prefix") / title, canonical_sha)
-                    == _code_fingerprint(self.workspace / _dev("work_prefix") / title, ledger.active_board_sha)
+                    _code_fingerprint(self.workspace / device_setting("work_prefix") / title, canonical_sha) is not None
+                    and _code_fingerprint(self.workspace / device_setting("work_prefix") / title, canonical_sha)
+                    == _code_fingerprint(self.workspace / device_setting("work_prefix") / title, ledger.active_board_sha)
                 )
             )
         ):
@@ -1811,7 +1771,7 @@ class ScoreEstimator:
             effective_speedup = rp["geo"]
             local_quality = rp["coverage"] * (1.0 if min(rp["runs"]) >= 2 else 0.75)
             prior_var = jitter ** 2 + (1.0 + 3.0 * (1.0 - local_quality)) ** 2
-            conf = self.prediction_confidence(title, as_of, receipt_predict.METHOD)
+            conf = self.prediction_confidence(title, as_of, receipt_predict.METHOD, exclude_forced=exclude_forced)
             n_eff, k0 = conf["n_eff"], CONFIDENCE_PRIOR_WEIGHT
             calibration_samples = n_eff
             calibration_bias = round(n_eff / (n_eff + k0) * conf["mean"], 2)
@@ -1841,7 +1801,7 @@ class ScoreEstimator:
             effective_speedup = cb["effective_speedup"]
             local_quality = cb["local_quality"]
             prior_var = jitter ** 2 + (1.8 + 2.2 * (1.0 - local_quality)) ** 2
-            conf = self.prediction_confidence(title, as_of)
+            conf = self.prediction_confidence(title, as_of, exclude_forced=exclude_forced)
             n_eff, k0 = conf["n_eff"], CONFIDENCE_PRIOR_WEIGHT
             calibration_samples = n_eff
             calibration_bias = round(n_eff / (n_eff + k0) * conf["mean"], 2)
@@ -1982,7 +1942,7 @@ class ScoreEstimator:
         ranking_info: dict[str, Any] = {"jitter": jitter_info}
         if ranking_v2 and canonical_sha:
             repo = self.workspace / str(self.problems_meta.get(title, {}).get("path")
-                                        or f"{_dev('work_prefix')}/{title}")
+                                        or f"{device_setting('work_prefix')}/{title}")
             tiered = ranking.adjust(
                 self.workspace, title, repo, canonical_sha, base_sha or raw_base_sha, anchor_score,
                 effective_speedup, estimated_score - anchor_score, as_of=as_of)
@@ -2000,7 +1960,8 @@ class ScoreEstimator:
         )
 
         interval = predict_interval.build(self.workspace, title, receipt_rp, estimated_score, sigma,
-                                          shift=calibration_bias if receipt_rp else 0.0, as_of=as_of)
+                                          shift=calibration_bias if receipt_rp else 0.0, as_of=as_of,
+                                          exclude_forced=exclude_forced)
         return ScoreEstimate(
             title=title,
             sha=canonical_sha,

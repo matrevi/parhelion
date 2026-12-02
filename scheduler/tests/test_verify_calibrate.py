@@ -3,13 +3,16 @@ import json
 import math
 import subprocess
 import sys
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from threading import Barrier
 
 import pytest
 
 from scheduler import (case_bench as bench, case_calibration, case_map, harness_check, hidden_final,
                        plausibility, predict_interval, verdicts)
 from scheduler import suite as suites
+from scheduler.gate import GateConfig, SubmissionGate
 from scheduler.tests.test_case_bench import FAKE_SSH
 
 # The real runner exits 0 after reporting a failed case; the verdict travels in the case events.
@@ -360,6 +363,55 @@ def test_backfill_pairs_each_receipt_once(tmp_path):
     assert case_calibration.load(tmp_path, "Op")["s2"]["cases"] == {}  # the last line of an ID wins
     table = case_calibration.table(tmp_path, "Op", records=list(records.values()))
     assert table["paired_receipts"] == 1 and set(table["cases"]) == {"01", "02"}
+
+
+def test_cached_pairs_stop_using_a_receipt_marked_forced(tmp_path):
+    _calibration_ws(tmp_path)
+    before = {r["submission_id"]: r for r in case_calibration.refresh(tmp_path, "Op")}
+    assert before["s2"]["baseline"]["submission_id"] == "s1"
+    pairs_path = case_calibration.path(tmp_path, "Op")
+    for record in before.values():
+        record.pop("exclude_forced")
+    pairs_path.write_text("".join(json.dumps(record) + "\n" for record in before.values()))
+    ledger = tmp_path / "results" / "submit-queue-outcome.jsonl"
+    base, candidate = [json.loads(line) for line in ledger.read_text().splitlines()]
+    ledger.write_text(json.dumps({**base, "force": True}) + "\n" + json.dumps(candidate) + "\n")
+
+    after = {r["submission_id"]: r for r in case_calibration.refresh(tmp_path, "Op")}
+    assert set(after) == {"s2"}
+    assert after["s2"]["baseline"] is None
+    assert not after["s2"]["cases"]
+
+    legacy_mode = {r["submission_id"]: r for r in case_calibration.refresh(tmp_path, "Op", exclude_forced=False)}
+    assert legacy_mode["s2"]["baseline"]["submission_id"] == "s1"
+    assert case_calibration.load(tmp_path, "Op", exclude_forced=True)["s2"]["baseline"] is None
+    original = pairs_path.read_bytes()
+    case_calibration.refresh(tmp_path, "Op")
+    case_calibration.refresh(tmp_path, "Op", exclude_forced=False)
+    assert pairs_path.read_bytes() == original
+
+
+def test_overlapping_gate_requests_keep_their_own_calibration_policy(tmp_path, monkeypatch):
+    monkeypatch.setattr("scheduler.gate.list_eligible_account_slots", lambda: [])
+    _calibration_ws(tmp_path)
+    ledger = tmp_path / "results" / "submit-queue-outcome.jsonl"
+    base, candidate = [json.loads(line) for line in ledger.read_text().splitlines()]
+    ledger.write_text(json.dumps({**base, "force": True}) + "\n" + json.dumps(candidate) + "\n")
+    strict = SubmissionGate(tmp_path)
+    inclusive = SubmissionGate(tmp_path, config=GateConfig(calibration_excludes_forced=False))
+    barrier = Barrier(2)
+    build = predict_interval.build
+
+    def overlap(*args, **kwargs):
+        barrier.wait(timeout=5)
+        return build(*args, **kwargs)
+
+    monkeypatch.setattr(predict_interval, "build", overlap)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        a = pool.submit(strict.evaluate, "Op", "d" * 40, speedup=1.2)
+        b = pool.submit(inclusive.evaluate, "Op", "d" * 40, speedup=1.2)
+        assert a.result(timeout=8).estimate.prediction_interval["labels"]["noisy"] == []
+        assert b.result(timeout=8).estimate.prediction_interval["labels"]["noisy"] == ["01", "02"]
 
 
 def test_interval_treats_divergent_cases_as_unknown():

@@ -22,8 +22,7 @@ from ..drivers.registry import (
     set_role_model,
     WORKER_MODELS,
 )
-from ..mcp.server import serve_stdio
-from ..mcp.tools import VALID_ROLES, WORKER_SUBROLES, call_tool, list_tool_schemas
+from ..mcp.roles import VALID_ROLES, WORKER_SUBROLES, list_tool_schemas
 
 
 def _resolve_ws(explicit: str | None) -> Path:
@@ -214,6 +213,8 @@ def run_mcp(args: argparse.Namespace) -> int:
     as_json = bool(getattr(args, "json", False))
 
     if sub == "serve":
+        from ..mcp.server import serve_stdio
+
         ws = _resolve_ws(getattr(args, "workspace", None))
         role = getattr(args, "role", "orchestrator") or "orchestrator"
         agent_id = getattr(args, "agent_id", None)
@@ -246,6 +247,8 @@ def run_mcp(args: argparse.Namespace) -> int:
             print(json.dumps({"ok": False, "error": f"Invalid --args-json: {exc}"}, ensure_ascii=False))
             return 1
         try:
+            from ..mcp.tools import call_tool
+
             res = call_tool(args.tool_name, parsed_args, ws, role=role, agent_id=agent_id)
             print(json.dumps(res, ensure_ascii=False, indent=2))
             return 0

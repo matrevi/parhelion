@@ -27,7 +27,8 @@ from .case_transport import BOOTSTRAP, write_archive
 from .parhelion_paths import (
     atomic_write_json,
     atomic_write_text,
-    load_problem_manifest,
+    device_setting,
+    problem_path,
     workspace_bench_specs_dir,
 )
 
@@ -37,25 +38,12 @@ STATUSES = {"PASS", "WA", "RE", "TLE", "ERROR", "SKIP", "NOT_RUN"}
 _CATALOG_CACHE: dict[tuple[str, str, str], tuple[str, list[dict]]] = {}
 
 
-def _dev(key: str, default: str = "") -> str:
-    """Deployment setting from `~/.parhelion/config.json` ("device").
-
-    `scheduler` may be imported without the CLI package on `sys.path`, so the
-    accessor is imported lazily and a missing CLI falls back to the neutral default.
-    """
-    try:
-        from cli.opsb_core.device_env import device_text
-        return device_text(key) or default
-    except Exception:
-        return default
-
-
 def profiler_settings(level):
     """Device-profiler task timing for this level (device.profiler_levels), else None."""
-    levels = {x.strip() for x in (_dev("profiler_levels") or "standard,final").split(",") if x.strip()}
+    levels = {x.strip() for x in (device_setting("profiler_levels") or "standard,final").split(",") if x.strip()}
     if level not in levels:
         return None
-    return {"bin": _dev("profiler_bin") or "profiler", "acl_flag": _dev("profiler_acl_flag") or "--acl"}
+    return {"bin": device_setting("profiler_bin") or "profiler", "acl_flag": device_setting("profiler_acl_flag") or "--acl"}
 
 
 def digest(value):
@@ -470,16 +458,16 @@ def run(
         "timeout": proto["timeout"],
         "tier": proto["tier"],
         "job_timeout": min(proto["timeout"] * len(selected), 1800),
-        "arch": os.getenv("NPU_ARCH", _dev("arch")),
+        "arch": os.getenv("NPU_ARCH", device_setting("arch")),
         "device": os.getenv("OPSB_DEVICE_ID", "0"),
-        "lock": _dev("work_root") + "/" + _dev("work_prefix") + "-device0.lock",
-        "case_cache_bytes": _dev("case_cache_bytes") or None,  # global LRU budget on the device host
+        "lock": device_setting("work_root") + "/" + device_setting("work_prefix") + "-device0.lock",
+        "case_cache_bytes": device_setting("case_cache_bytes") or None,  # global LRU budget on the device host
         # Device-host directories for the case cache and its scratch; empty keeps the runtime
         # defaults. They must share a filesystem for hard links (case_cache copies otherwise).
-        "case_cache_dir": _dev("case_cache_dir") or None,
-        "case_tmp_dir": _dev("case_tmp_dir") or None,
+        "case_cache_dir": device_setting("case_cache_dir") or None,
+        "case_tmp_dir": device_setting("case_tmp_dir") or None,
         "profiler": profiler_settings(base),
-        "merge_batches": _dev("merge_batches") != "off",  # share one lock hold with other problems
+        "merge_batches": device_setting("merge_batches") != "off",  # share one lock hold with other problems
     }
     if base == "standard" and not custom and not base_sha:
         cfg["early_abort"] = early_abort_config(ws, title, sha, cases)
@@ -607,8 +595,8 @@ def _execute_run(repo, cfg, report, engine, modules, runner, dest, stream):
             if offload.get("compile_error"):
                 log.write(offload["compile_log"])
                 raise ValueError(offload["compile_error"])
-            toolchain_dir = _dev("toolchain_dir").rstrip("/")
-            env_script = os.getenv("OPSB_TOOLCHAIN_ENV", _dev("toolchain_env") or
+            toolchain_dir = device_setting("toolchain_dir").rstrip("/")
+            env_script = os.getenv("OPSB_TOOLCHAIN_ENV", device_setting("toolchain_env") or
                                    (toolchain_dir + "/set_env.sh" if toolchain_dir else ""))
             while True:
                 loader = None
@@ -1415,10 +1403,10 @@ def formal_evidence(folder, repo, record):
 
 
 def problem_repo(ws, title):
-    for row in load_problem_manifest(ws):
-        if row["title"] == title:
-            return ws / row["path"]
-    raise ValueError(f"Unknown problem: {title}")
+    repo = problem_path(ws, title)
+    if repo is None:
+        raise ValueError(f"Unknown problem: {title}")
+    return repo
 
 
 def list_cases(ws, title, repo, rev, profile_path=None):

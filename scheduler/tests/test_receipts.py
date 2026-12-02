@@ -141,6 +141,9 @@ def test_estimator_dedupe_picks_the_backfilled_row(tmp_path):
 
     ws = _workspace(tmp_path)
     receipt_backfill.run(ws, apply=True)
+    # Valid JSON without an object is journal noise, just like an incomplete line.
+    with receipts.ledger_path(ws).open("a") as journal:
+        journal.write("null\n[]\n{incomplete\n")
     est = ScoreEstimator.__new__(ScoreEstimator)
     est.workspace = ws
     loaded = est._load_outcomes()
@@ -153,6 +156,16 @@ def test_estimator_dedupe_picks_the_backfilled_row(tmp_path):
     raw = receipts.read_rows(ws / "results" / "submit-queue-outcome.jsonl")
     assert [r["submission_id"] for r in receipts.canonical(raw)] == order
     assert [r["submission_id"] for r in collapse_reconciled_outcomes(raw)] == order
+
+
+def test_reconciliation_keeps_the_winning_slot_except_for_backfills():
+    pending = {"submission_id": "s1", "status": "sync_error"}
+    marker = {"status": "skipped"}
+    pass_row = {"submission_id": "s1", "status": "Pass", "score": 42}
+    assert receipts.canonical([pending, marker, pass_row]) == [pass_row, marker]
+    assert collapse_reconciled_outcomes([pending, marker, pass_row]) == [marker, pass_row]
+    backfill = {**pass_row, "source": receipts.BACKFILL_SOURCE}
+    assert collapse_reconciled_outcomes([pending, marker, backfill]) == [backfill, marker]
 
 
 def test_breaker_counts_failed_verdicts_not_passes_below_the_board(tmp_path):

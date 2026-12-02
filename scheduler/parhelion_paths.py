@@ -33,17 +33,33 @@ import uuid
 from typing import Any
 
 
-def _dev(key: str, default: str = "") -> str:
+def device_setting(key: str, default: str = "") -> str:
     """Deployment setting from `~/.parhelion/config.json` ("device").
 
     `scheduler` may be imported without the CLI package on `sys.path`, so the
     accessor is imported lazily and a missing CLI falls back to the neutral default.
     """
     try:
-        from cli.opsb_core.device_env import device_text
+        from opsb_core.device_env import device_text
         return device_text(key) or default
     except Exception:
         return default
+
+
+def detect_default_workspace() -> pathlib.Path:
+    """Locate a scheduler workspace from the environment, current directory or legacy checkout."""
+    env_ws = os.environ.get("OPSB_WORKSPACE")
+    if env_ws:
+        return pathlib.Path(env_ws).expanduser().resolve()
+    cwd = pathlib.Path.cwd().resolve()
+    legacy_manifest = pathlib.Path(device_setting("work_prefix")) / "problems.json"
+    for anc in [cwd, *cwd.parents]:
+        if (anc / "opsb.workspace.json").is_file() or (anc / legacy_manifest).is_file():
+            return anc
+    candidate = pathlib.Path(__file__).resolve().parents[2]
+    if (candidate / legacy_manifest).is_file():
+        return candidate
+    return cwd
 
 
 def sanitize_json_value(obj: Any) -> Any:
@@ -341,7 +357,7 @@ def load_problem_manifest(workspace: pathlib.Path | str) -> list[dict[str, Any]]
         if out:
             return out
 
-    prefix = _dev("work_prefix")
+    prefix = device_setting("work_prefix")
     legacy, legacy_ok = read_json_safe(ws / prefix / "problems.json")
     if legacy_ok and isinstance(legacy, list):
         out = []
@@ -359,3 +375,25 @@ def load_problem_manifest(workspace: pathlib.Path | str) -> list[dict[str, Any]]
         if out:
             return out
     return []
+
+
+def judge_problem_id(workspace: pathlib.Path, title: str) -> str | None:
+    """Find the exact title's Judge ID, falling back to the legacy manifest if needed."""
+    for path in (workspace / "opsb.workspace.json", workspace / device_setting("work_prefix") / "problems.json"):
+        data, _ = read_json_safe(path)
+        entries = data.get("problems") if isinstance(data, dict) else data
+        if isinstance(entries, list):
+            for row in entries:
+                if isinstance(row, dict) and row.get("title") == title and row.get("problem_id"):
+                    return str(row["problem_id"])
+    return None
+
+
+def problem_path(workspace: pathlib.Path, title: str, *, case_sensitive: bool = True) -> pathlib.Path | None:
+    """Find an exact registered title or, when requested, a case-insensitive match."""
+    manifest = load_problem_manifest(workspace)
+    row = next((row for row in manifest if row["title"] == title), None)
+    if row is None and not case_sensitive:
+        folded = title.casefold()
+        row = next((row for row in manifest if row["title"].casefold() == folded), None)
+    return workspace / str(row.get("path") or title) if row is not None else None

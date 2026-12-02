@@ -8,6 +8,7 @@ import subprocess
 import sys
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from unittest import mock
 
@@ -199,8 +200,23 @@ def test_receipt_in_existing_sha_dir_immediately_detected_in_hot_and_cold(iso_en
     fp_after = ent.compute_cold_fingerprint()
     assert fp_after != fp_before
 
-    with mock.patch.object(ent, "_get_remote_info_nonblocking", return_value=None):
-        pipe, _ = ent.build_hot_pipeline_and_scheduler()
+    query_entered, query_release = threading.Event(), threading.Event()
+
+    def lookup(*_args, **_kwargs):
+        query_entered.set()
+        query_release.wait(timeout=5.0)
+        return None
+
+    with ThreadPoolExecutor(max_workers=1) as executor, mock.patch(
+        "opsb_core.daemon.state_cache._query_remote_submission_cached", side_effect=lookup,
+    ):
+        future = executor.submit(ent.build_hot_pipeline_and_scheduler)
+        try:
+            assert query_entered.wait(timeout=3.0)
+            pipe, _ = future.result(timeout=3.0)
+        finally:
+            query_release.set()
+    assert pipe["phase"] == "remote_queued"
     assert f"ConcatD|{sha[:7]}" in pipe["inflight_keys"]
     assert any(a["id"] == f"act-primary-ConcatD-{sha[:7]}" and a["remote_submission_id"] == "sid-fresh" for a in pipe["active_submissions"])
 

@@ -14,10 +14,6 @@ from unittest import mock
 
 import pytest
 
-CLI_DIR = Path(__file__).resolve().parents[1]
-if str(CLI_DIR) not in sys.path:
-    sys.path.insert(0, str(CLI_DIR))
-
 from opsb_core.agents.adapters import BaseWorkerAdapter, emit_context  # noqa: E402
 from opsb_core.agents.manager import AgentMeshManager, _WorkerRunner, compact_threshold  # noqa: E402
 from opsb_core.drivers.base import resolve_workspace_state_dir  # noqa: E402

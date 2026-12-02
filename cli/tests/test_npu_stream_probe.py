@@ -1,39 +1,69 @@
 """Unit tests for `opsb_core.probe.npu_stream_probe` (DCMI mock, fallback TTL, /proc/locks, NDJSON stream)."""
 from __future__ import annotations
 
+import ast
 import json
 import os
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
 CLI_DIR = Path(__file__).resolve().parents[1]
 if str(CLI_DIR) not in sys.path:
     sys.path.insert(0, str(CLI_DIR))
 
+from opsb_core.probe import npu_probe  # noqa: E402
 from opsb_core.probe import npu_stream_probe as sp  # noqa: E402
 
 
 class TestNpuStreamProbe(unittest.TestCase):
-    def test_no_flock_calls_exist_in_stream_probe(self) -> None:
-        import ast
+    def test_cpu_projection_preserves_stream_and_persisted_samples(self) -> None:
+        previous = {"cpu": (100, 200), "cpu0": (60, 100)}
+        current = {"cpu": (110, 240), "cpu0": (70, 115), "cpu1": (50, 90)}
+        session = SimpleNamespace(cores=2, _prev_cpu_stat=previous)
+        load = {"load_1m": 1.25, "load_5m": 1.0, "load_15m": 0.75,
+                "running_threads": 2, "total_threads": 100}
+        with tempfile.TemporaryDirectory() as tmp:
+            history = Path(tmp) / ".opsb" / "cpu_stat_prev.json"
+            history.parent.mkdir()
+            original = json.dumps({"ts": 999, "stat": previous})
+            history.write_text(original)
+            with (
+                mock.patch.object(Path, "home", return_value=Path(tmp)),
+                mock.patch.object(npu_probe.time, "time", return_value=1000),
+                mock.patch.object(npu_probe.os, "cpu_count", return_value=2),
+                mock.patch.object(npu_probe, "read_load_average", return_value=load),
+                mock.patch.object(npu_probe, "_parse_proc_stat", return_value=current),
+                mock.patch.object(sp, "_parse_proc_stat", return_value=current),
+            ):
+                streamed = sp.StreamProbeSession._read_cpu_and_load_mem(session)
+                self.assertEqual(session._prev_cpu_stat, current)
+                self.assertEqual(history.read_text(), original)
+                self.assertEqual(npu_probe.read_cpu_and_load(), streamed)
+                self.assertEqual(json.loads(history.read_text())["stat"], {key: list(ticks) for key, ticks in current.items()})
+            self.assertEqual(streamed, {"cores": 2, **load, "usage_pct": 75.0, "per_core_pct": [33.3, 0.0]})
 
-        src = Path(sp.__file__).read_text(encoding="utf-8")
-        tree = ast.parse(src)
-        for node in ast.walk(tree):
-            if isinstance(node, ast.Import):
-                for alias in node.names:
-                    self.assertNotEqual(alias.name, "fcntl")
-            elif isinstance(node, ast.ImportFrom):
-                self.assertNotEqual(node.module, "fcntl")
-            elif isinstance(node, ast.Call):
-                func = node.func
-                if isinstance(func, ast.Attribute):
-                    self.assertNotEqual(func.attr, "flock")
-                elif isinstance(func, ast.Name):
-                    self.assertNotEqual(func.id, "flock")
+    def test_deployed_probes_use_read_only_standalone_boundaries(self) -> None:
+        for probe in (npu_probe, sp):
+            with self.subTest(probe=probe.__name__):
+                tree = ast.parse(Path(probe.__file__).read_text(encoding="utf-8"))
+                for node in ast.walk(tree):
+                    if isinstance(node, ast.Import):
+                        for alias in node.names:
+                            self.assertIn(alias.name.split(".")[0], sys.stdlib_module_names | {"npu_probe"})
+                            self.assertNotEqual(alias.name, "fcntl")
+                    elif isinstance(node, ast.ImportFrom):
+                        if node.level:
+                            self.assertEqual([alias.name for alias in node.names], ["npu_probe"])
+                        else:
+                            self.assertIn(node.module, sys.stdlib_module_names)
+                            self.assertNotEqual(node.module, "fcntl")
+                    elif isinstance(node, ast.Call):
+                        self.assertNotEqual(getattr(node.func, "attr", None), "flock")
+                        self.assertNotEqual(getattr(node.func, "id", None), "flock")
 
     def test_parse_proc_locks_holder_and_waiter(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -108,7 +138,7 @@ class TestNpuStreamProbe(unittest.TestCase):
         }
         with (
             mock.patch.object(sp.DcmiProbe, "init", return_value=False),
-            mock.patch.object(sp, "read_npu_smi_fallback", return_value=fake_smi) as m_smi,
+            mock.patch.object(npu_probe, "read_npu_smi", return_value=fake_smi) as m_smi,
             mock.patch.object(sp, "read_locks_procfs", return_value=[]),
             mock.patch.object(sp, "read_processes_procfs", return_value={}),
             mock.patch.object(sp, "_parse_proc_stat", return_value={"cpu": (100, 200)}),
@@ -122,7 +152,7 @@ class TestNpuStreamProbe(unittest.TestCase):
             self.assertEqual(f1["primary_npu"]["power_w"], 98.5)
             self.assertEqual(f1["primary_npu"]["aivector_pct"], 44)
             # Second call within 3s must hit in-memory cache without re-spawning npu-smi
-            self.assertEqual(m_smi.call_count, 1)
+            m_smi.assert_called_once_with(persist_id_hint=False)
 
     def test_dcmi_backend_and_stream_ndjson(self) -> None:
         fake_dcmi_payload = {

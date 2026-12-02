@@ -56,21 +56,8 @@ from .estimator import (
 from . import close_sweep
 from . import receipts
 from . import submit_intent
-from .parhelion_paths import list_eligible_account_slots
+from .parhelion_paths import device_setting, list_eligible_account_slots
 from .probes import OPENING_PROBES, compile_evidence, submitted_attempts
-
-
-def _dev(key: str, default: str = "") -> str:
-    """Deployment setting from `~/.parhelion/config.json` ("device").
-
-    `scheduler` may be imported without the CLI package on `sys.path`, so the
-    accessor is imported lazily and a missing CLI falls back to the neutral default.
-    """
-    try:
-        from cli.opsb_core.device_env import device_text
-        return device_text(key) or default
-    except Exception:
-        return default
 
 
 STATUS_TAGS: tuple[str, ...] = (
@@ -247,7 +234,7 @@ class GateConfig:
     probe_min_prob: float = 0.3
     # Forced and overridden receipts stay out of the estimator residuals and the per-case calibration
     # table (R5 §7). Off: they count again, as in 4.2.1.
-    calibration_excludes_forced: bool = True
+    calibration_excludes_forced: bool = submit_intent.DEFAULT_EXCLUDE_FORCED
     # 4.3 P24 (docs/v4.3/P24-escape-health.md). Each switch restores the 4.2.1 behaviour when flipped.
     # A WA/RE whose reproducer variants pass on the bad SHA's own formal final runs releases the lock
     # for every other SHA (EXPLORE, half priority) and only keeps the bad SHA itself out.
@@ -582,6 +569,30 @@ class SubmissionGate:
                 pass
         return passed
 
+    def _has_online_pass(self, title: str, sha: str, as_of: datetime.datetime | None) -> bool:
+        """Find an exact Pass visible on the replay submission clock or in live history."""
+        def available(when: datetime.datetime | None) -> bool:
+            return as_of is None or (
+                when is not None and (when.tzinfo is None) == (as_of.tzinfo is None) and when < as_of
+            )
+
+        key = (title, sha)
+        if key in self._prior_online_pass_shas and available(self._prior_online_pass_shas[key]):
+            return True
+
+        # Stage 1 also accepts Pass receipts without a positive score.
+        for row in self.estimator.outcomes:
+            if row.get("title") != title or row.get("status") != "Pass":
+                continue
+            if (row.get("canonical_sha") or row.get("sha")) != sha:
+                continue
+            if as_of is None:
+                return True
+            stamp = row.get("submitted_at") or row.get("finished_at")
+            if isinstance(stamp, str) and available(_parse_iso(stamp)):
+                return True
+        return False
+
 
     def _result_record(self, title: str, sha: str) -> tuple[dict[str, Any], str]:
         base = self.workspace / "results" / title
@@ -667,7 +678,7 @@ class SubmissionGate:
         return None
 
     def _check_kernel_cross_core_tokens(self, title: str, sha: str) -> list[str]:
-        repo = self.workspace / (self.estimator.problems_meta.get(title, {}).get("path") or f"{_dev('work_prefix')}/{title}")
+        repo = self.workspace / (self.estimator.problems_meta.get(title, {}).get("path") or f"{device_setting('work_prefix')}/{title}")
         if not (repo / ".git").exists() or not sha:
             return []
         ls_proc = subprocess.run(
@@ -696,7 +707,7 @@ class SubmissionGate:
         return sorted(found)
 
     def _verify_git_commit_exists(self, title: str, sha: str) -> tuple[bool, str]:
-        repo = self.workspace / (self.estimator.problems_meta.get(title, {}).get("path") or f"{_dev('work_prefix')}/{title}")
+        repo = self.workspace / (self.estimator.problems_meta.get(title, {}).get("path") or f"{device_setting('work_prefix')}/{title}")
         if not (repo / ".git").exists():
             return True, "no_git_repo_fixture"
         cat = subprocess.run(
@@ -818,18 +829,13 @@ class SubmissionGate:
                 reason=f"SHA '{sha}' does not resolve to a 40-char validated commit",
             )
 
-        if allow_online_pass and (
-            (title, sha) in self._prior_online_pass_shas
-            or any(row.get("title") == title and row.get("status") == "Pass"
-                   and (row.get("canonical_sha") or row.get("sha")) == sha
-                   for row in self.estimator.outcomes)
-        ):
+        if allow_online_pass and self._has_online_pass(title, sha, as_of):
             return StageResult("SAFETY", True, "ONLINE_PASS", "Exact SHA has an official Pass receipt")
 
         val_dir = self.workspace / "results" / title / sha
         res_file = val_dir / "result.json"
         log_file = val_dir / "validation.log"
-        repo = self.workspace / (self.estimator.problems_meta.get(title, {}).get("path") or f"{_dev('work_prefix')}/{title}")
+        repo = self.workspace / (self.estimator.problems_meta.get(title, {}).get("path") or f"{device_setting('work_prefix')}/{title}")
 
         if not res_file.is_file():
             in_flight = log_file.is_file()
@@ -1509,8 +1515,6 @@ class SubmissionGate:
         ``intent`` (4.3 P23) is ``exploit`` (the 4.2.1 gate), ``probe`` or ``restore``;
         ``probe_used`` lets the replay price a hypothetical probe series against the budget.
         """
-        # The estimator and the calibration table read this through submit_intent, below the gate.
-        submit_intent.EXCLUDE_FORCED = bool(self.config.calibration_excludes_forced)
         canonical_sha = resolve_sha(self.workspace, title, sha)
         ov = self._find_override(title, canonical_sha)
         ov_action = ov.get("action")
@@ -1528,6 +1532,7 @@ class SubmissionGate:
             # 4.3 P29: measured judge jitter (on) and the two-tier cross-generation prediction (off).
             jitter_from_noise=self.config.jitter_sigma_from_judge_noise,
             ranking_v2=self.config.ranking_v2,
+            exclude_forced=bool(self.config.calibration_excludes_forced),
         )
         ledger = self.estimator.get_problem_ledger(
             title,

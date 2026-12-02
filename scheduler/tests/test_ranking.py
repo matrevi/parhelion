@@ -52,6 +52,12 @@ def test_best_board_replays_pass_during_captain_ranking_cache_miss(tmp_path):
     assert (latest.board_status, latest.current_score) == ("board-unknown", 0)
 
 
+def test_ranking_git_reads_do_not_depend_on_the_ledger():
+    from scripts.architecture_audit import import_edges, reachable
+
+    assert "opsb_core.ledger.gitref" not in reachable(import_edges(), "scheduler.ranking")
+
+
 def git(repo: pathlib.Path, *args: str) -> str:
     return subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True,
                           check=True).stdout.strip()

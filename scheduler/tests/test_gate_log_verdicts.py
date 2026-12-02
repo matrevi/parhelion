@@ -22,8 +22,8 @@ import unittest
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2]))
 
-from cli.opsb_core.device_env import device_text  # noqa: E402
 from scheduler.feedback_log import feedback_log_path, tail_feedback  # noqa: E402
+from opsb_core.device_env import device_text  # noqa: E402
 from scheduler.gate import SubmissionGate, parse_log_verdicts  # noqa: E402
 
 FIXTURES = pathlib.Path(__file__).resolve().parent / "fixtures"

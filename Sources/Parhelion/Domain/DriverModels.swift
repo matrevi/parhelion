@@ -2,17 +2,12 @@ import Foundation
 
 // MARK: - Unified Harness Driver Models
 
-struct DriverDoctorResponse: Codable {
+struct DriverDoctorResponse: SnakeCaseResponse {
     let activeDriver: String
     let diagnostics: [DriverDiagnosticModel]
-
-    enum CodingKeys: String, CodingKey {
-        case activeDriver = "active_driver"
-        case diagnostics
-    }
 }
 
-struct DriverDiagnosticModel: Codable, Identifiable, Hashable {
+struct DriverDiagnosticModel: Decodable, Identifiable, Hashable {
     var id: String { kind }
     let kind: String
     let displayName: String
@@ -47,16 +42,9 @@ struct DriverDiagnosticModel: Codable, Identifiable, Hashable {
 
     enum CodingKeys: String, CodingKey {
         case kind, installed, version, detail, active, available
-        case workerModel = "worker_model"
-        case displayName = "display_name"
-        case binaryPath = "binary_path"
-        case authOk = "auth_ok"
+        case workerModel, displayName, binaryPath, authOk
         case protocolName = "protocol"
-        case guiInstalled = "gui_installed"
-        case guiAppPath = "gui_app_path"
-        case guiBundleId = "gui_bundle_id"
-        case guiVersion = "gui_version"
-        case urlScheme = "url_scheme"
+        case guiInstalled, guiAppPath, guiBundleId, guiVersion, urlScheme
     }
 
     init(from decoder: Decoder) throws {
@@ -81,29 +69,19 @@ struct DriverDiagnosticModel: Codable, Identifiable, Hashable {
 }
 
 /// `opsb driver available --json`: the Harnesses workers and scouts may use.
-struct DriverAvailableResponse: Codable {
+struct DriverAvailableResponse: SnakeCaseResponse {
     let ok: Bool?
     let availableDrivers: [String]?
     let error: String?
-
-    enum CodingKeys: String, CodingKey {
-        case ok, error
-        case availableDrivers = "available_drivers"
-    }
 }
 
-struct DriverSelectResponse: Codable {
+struct DriverSelectResponse: SnakeCaseResponse {
     let ok: Bool?
     let activeDriver: String?
     let error: String?
-
-    enum CodingKeys: String, CodingKey {
-        case ok, error
-        case activeDriver = "active_driver"
-    }
 }
 
-struct DriverSyncResponse: Codable {
+struct DriverSyncResponse: SnakeCaseResponse {
     let ok: Bool?
     let driver: String?
     let workspace: String?
@@ -112,17 +90,9 @@ struct DriverSyncResponse: Codable {
     let projectId: String?
     let createdNewProject: Bool?
     let error: String?
-
-    enum CodingKeys: String, CodingKey {
-        case ok, driver, workspace, error
-        case skillsDir = "skills_dir"
-        case mcpConfigPath = "mcp_config_path"
-        case projectId = "project_id"
-        case createdNewProject = "created_new_project"
-    }
 }
 
-struct DriverSessionModel: Codable, Identifiable, Hashable {
+struct DriverSessionModel: Decodable, Identifiable, Hashable {
     var id: String { "\(driver)-\(sessionId)-\(nativeSessionId)" }
     let sessionId: String
     let driver: String
@@ -171,23 +141,10 @@ struct DriverSessionModel: Codable, Identifiable, Hashable {
 
     enum CodingKeys: String, CodingKey {
         case driver, workspace, problem, worktree, status, pid, killed, source, model
-        case sessionId = "session_id"
-        case nativeSessionId = "native_session_id"
-        case createdAt = "created_at"
-        case updatedAt = "updated_at"
-        case briefPreview = "brief_preview"
-        case launchMode = "launch_mode"
-        case deepLink = "deep_link"
-        case projectId = "project_id"
-        case briefPath = "brief_path"
-        case observedSteps = "observed_steps"
-        case tokensUsed = "tokens_used"
-        case presenceLockHeld = "presence_lock_held"
-        case agentName = "agent_name"
-        case parentConversationId = "parent_conversation_id"
-        case lastTool = "last_tool"
-        case guiLive = "gui_live"
-        case gitBranch = "git_branch"
+        case sessionId, nativeSessionId, createdAt, updatedAt
+        case briefPreview, launchMode, deepLink, projectId, briefPath
+        case observedSteps, tokensUsed, presenceLockHeld, agentName, parentConversationId
+        case lastTool, guiLive, gitBranch
     }
 
     init(from decoder: Decoder) throws {
@@ -221,7 +178,7 @@ struct DriverSessionModel: Codable, Identifiable, Hashable {
     }
 }
 
-struct DriverSessionsResponse: Codable {
+struct DriverSessionsResponse: SnakeCaseResponse {
     let ok: Bool?
     let workspace: String?
     let includeGui: Bool?
@@ -229,8 +186,7 @@ struct DriverSessionsResponse: Codable {
     let error: String?
 
     enum CodingKeys: String, CodingKey {
-        case ok, workspace, sessions, error
-        case includeGui = "include_gui"
+        case ok, workspace, sessions, error, includeGui
     }
 
     init(from decoder: Decoder) throws {
@@ -244,7 +200,7 @@ struct DriverSessionsResponse: Codable {
 }
 
 /// DSH workspace registration result for a GUI launch (folder shown in DeepSeek Harness).
-struct DshWorkspaceInfo: Codable {
+struct DshWorkspaceInfo: Decodable {
     let ok: Bool?
     let workspaceId: String?
     let path: String?
@@ -252,30 +208,17 @@ struct DshWorkspaceInfo: Codable {
     let sessionLinked: Bool?
     let needsReload: Bool?
     let restarted: Bool?
-
-    enum CodingKeys: String, CodingKey {
-        case ok, path, created, restarted
-        case workspaceId = "workspace_id"
-        case sessionLinked = "session_linked"
-        case needsReload = "needs_reload"
-    }
 }
 
 /// DSH pre-seeded conversation result: the brief queued as the session's first user message.
-struct DshSeedInfo: Codable {
+struct DshSeedInfo: Decodable {
     let ok: Bool?
     let sessionId: String?
     let briefQueued: Bool?
     let reason: String?
-
-    enum CodingKeys: String, CodingKey {
-        case ok, reason
-        case sessionId = "session_id"
-        case briefQueued = "brief_queued"
-    }
 }
 
-struct DriverLaunchResponse: Codable {
+struct DriverLaunchResponse: SnakeCaseResponse {
     let ok: Bool
     let session: DriverSessionModel?
     let mode: String?
@@ -291,17 +234,4 @@ struct DriverLaunchResponse: Codable {
     let dshWorkspace: DshWorkspaceInfo?
     let dshSeed: DshSeedInfo?
     let error: String?
-
-    enum CodingKeys: String, CodingKey {
-        case ok, session, mode, command, worktree, error
-        case launchMode = "launch_mode"
-        case dryRun = "dry_run"
-        case mcpConfigPath = "mcp_config_path"
-        case deepLink = "deep_link"
-        case projectId = "project_id"
-        case briefPath = "brief_path"
-        case clipboardCopied = "clipboard_copied"
-        case dshWorkspace = "dsh_workspace"
-        case dshSeed = "dsh_seed"
-    }
 }

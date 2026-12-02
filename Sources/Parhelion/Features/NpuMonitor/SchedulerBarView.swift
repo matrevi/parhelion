@@ -164,12 +164,6 @@ struct SchedulerBarView: View {
 
     @ViewBuilder
     private func judgeStatusPill(judgeElapsed: Int) -> some View {
-        let now = Date()
-        let optimisticLaunching = store.launchingSubmits.values
-            .filter { $0.expiresAt > now }
-            .sorted { $0.startedEpoch < $1.startedEpoch }
-            .first
-
         if let pipe = pipeline, pipe.isBusy {
             let title = pipe.activeTitle ?? lang.tr("当前任务", "Active Op")
             let jid = pipe.remoteJudgeId.map { "#\($0) · " } ?? ""
@@ -192,11 +186,6 @@ struct SchedulerBarView: View {
             default:
                 SemanticPill(text: "\(title) (\(pipe.phase))", icon: "gearshape.2.fill")
             }
-        } else if let launching = optimisticLaunching {
-            SemanticPill(
-                text: lang.tr("正在启动提交: \(launching.title)…", "Launching Submit: \(launching.title)…"),
-                icon: "paperplane.fill"
-            )
         } else if let settlingKey = store.settlingInflightKeys.sorted().first,
                   let settling = store.settlingActive(for: settlingKey) {
             SemanticPill(

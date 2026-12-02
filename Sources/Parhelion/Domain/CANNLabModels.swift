@@ -1,6 +1,6 @@
 import Foundation
 
-struct CANNLabStatusResponse: Codable {
+struct CANNLabStatusResponse: SnakeCaseResponse {
     let ok: Bool
     let activeHost: String
     let pool: [String]
@@ -9,17 +9,9 @@ struct CANNLabStatusResponse: Codable {
     var polls: [CANNLabPollJob]
     let externalSshHosts: [SSHHostEntry]
     let generatedAt: String?
-
-    enum CodingKeys: String, CodingKey {
-        case ok, pool, accounts, polls
-        case cpuPool = "cpu_pool"
-        case activeHost = "active_host"
-        case externalSshHosts = "external_ssh_hosts"
-        case generatedAt = "generated_at"
-    }
 }
 
-struct CANNLabAccount: Codable, Identifiable {
+struct CANNLabAccount: Decodable, Identifiable {
     let id: String
     let label: String
     let useSystemHome: Bool
@@ -33,50 +25,27 @@ struct CANNLabAccount: Codable, Identifiable {
     let observedUsage: CANNLabObservedUsage?
     var environments: [CANNLabEnvironment]
     let envError: String?
-
-    enum CodingKeys: String, CodingKey {
-        case id, label, authenticated, username, quota, environments
-        case useSystemHome = "use_system_home"
-        case profileDir = "profile_dir"
-        case portBase = "port_base"
-        case hasWebToken = "has_web_token"
-        case loginSession = "login_session"
-        case observedUsage = "observed_usage"
-        case envError = "env_error"
-    }
 }
 
-struct CANNLabLoginSession: Codable {
+struct CANNLabLoginSession: Decodable {
     let accountId: String
     let status: String
     let mode: String?
     let authUrl: String?
     let user: String?
     let error: String?
-
-    enum CodingKeys: String, CodingKey {
-        case status, mode, user, error
-        case accountId = "account_id"
-        case authUrl = "auth_url"
-    }
 }
 
-struct CANNLabQuota: Codable {
+struct CANNLabQuota: Decodable {
     let quotaStatus: String
     let points: Double?
     let items: [CANNLabQuotaItem]
     let providers: [CANNLabProviderCount]?
     let fetchedAt: String?
     let error: String?
-
-    enum CodingKeys: String, CodingKey {
-        case points, items, providers, error
-        case quotaStatus = "quota_status"
-        case fetchedAt = "fetched_at"
-    }
 }
 
-struct CANNLabQuotaItem: Codable, Identifiable {
+struct CANNLabQuotaItem: Decodable, Identifiable {
     var id: String { key }
     let key: String
     let type: String
@@ -88,35 +57,19 @@ struct CANNLabQuotaItem: Codable, Identifiable {
     let total: Double?
     let percent: Double
     let status: String
-
-    enum CodingKeys: String, CodingKey {
-        case key, type, label, remaining, used, total, percent, status
-        case unitKind = "unit_kind"
-        case unitLabel = "unit_label"
-    }
 }
 
-struct CANNLabProviderCount: Codable {
+struct CANNLabProviderCount: Decodable {
     let name: String
     let runningCount: Int
-
-    enum CodingKeys: String, CodingKey {
-        case name
-        case runningCount = "running_count"
-    }
 }
 
-struct CANNLabObservedUsage: Codable {
+struct CANNLabObservedUsage: Decodable {
     let observedCardHours: Double?
     let observedCoreHours: Double?
-
-    enum CodingKeys: String, CodingKey {
-        case observedCardHours = "observed_card_hours"
-        case observedCoreHours = "observed_core_hours"
-    }
 }
 
-struct CANNLabEnvironment: Codable, Identifiable {
+struct CANNLabEnvironment: Decodable, Identifiable {
     let id: String
     let name: String
     let username: String
@@ -140,29 +93,9 @@ struct CANNLabEnvironment: Codable, Identifiable {
     let inCpuPool: Bool?
     let observedHours: Double
     let runningSince: String?
-
-    enum CodingKeys: String, CodingKey {
-        case id, name, username, status, desc, tunnel
-        case workspaceFolder = "workspace_folder"
-        case statusCode = "status_code"
-        case computeType = "compute_type"
-        case deploymentMode = "deployment_mode"
-        case npuCount = "npu_count"
-        case npuModel = "npu_model"
-        case createTime = "create_time"
-        case errorCode = "error_code"
-        case errorKind = "error_kind"
-        case errorMessage = "error_message"
-        case sshAlias = "ssh_alias"
-        case isPrimary = "is_primary"
-        case inPool = "in_pool"
-        case inCpuPool = "in_cpu_pool"
-        case observedHours = "observed_hours"
-        case runningSince = "running_since"
-    }
 }
 
-struct CANNLabTunnel: Codable {
+struct CANNLabTunnel: Decodable {
     let id: String
     let status: String
     let envId: String
@@ -170,19 +103,10 @@ struct CANNLabTunnel: Codable {
     let localPort: Int?
     let workerPid: Int?
     let startedAt: String?
-
-    enum CodingKeys: String, CodingKey {
-        case id, status
-        case envId = "env_id"
-        case envName = "env_name"
-        case localPort = "local_port"
-        case workerPid = "worker_pid"
-        case startedAt = "started_at"
-    }
 }
 
-struct CANNLabPollJob: Codable, Identifiable {
-    struct Connection: Codable {
+struct CANNLabPollJob: Decodable, Identifiable {
+    struct Connection: Decodable {
         let ok: Bool
     }
 
@@ -213,28 +137,4 @@ struct CANNLabPollJob: Codable, Identifiable {
     let lastError: String?
     let lastErrorKind: String?
     let lastHint: String?
-
-    enum CodingKeys: String, CodingKey {
-        case id, state, attempt, phase, alias, activate, pool
-        case phaseMessage = "phase_message"
-        case envStatus = "env_status"
-        case bootRollbacks = "boot_rollbacks"
-        case cpuPool = "cpu_pool"
-        case connectResult = "connect_result"
-        case accountId = "account_id"
-        case envId = "env_id"
-        case envName = "env_name"
-        case intervalSec = "interval_sec"
-        case maxAttempts = "max_attempts"
-        case timeoutSec = "timeout_sec"
-        case autoConnect = "auto_connect"
-        case localPort = "local_port"
-        case startedAt = "started_at"
-        case lastAttemptAt = "last_attempt_at"
-        case nextAttemptAt = "next_attempt_at"
-        case finishedAt = "finished_at"
-        case lastError = "last_error"
-        case lastErrorKind = "last_error_kind"
-        case lastHint = "last_hint"
-    }
 }

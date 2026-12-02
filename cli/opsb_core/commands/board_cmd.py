@@ -8,8 +8,6 @@ import sys
 
 from ..agents.blackboard import BOARD_TAGS
 from ..config import ConfigRepository
-from ..mcp.tools import call_tool
-from ..worker_access import forward_worker_request
 
 
 def run_board(args: argparse.Namespace) -> int:
@@ -22,6 +20,8 @@ def run_board(args: argparse.Namespace) -> int:
         tool = f"board_{args.board_cmd}"
         agent_id = os.environ.get("PARHELION_AGENT_ID")
         if os.environ.get("PARHELION_MCP_ROLE") == "worker" and agent_id:
+            from ..worker_access import forward_worker_request
+
             response = forward_worker_request(workspace, agent_id, {
                 "jsonrpc": "2.0", "id": 1, "method": "tools/call",
                 "params": {"name": tool, "arguments": options},
@@ -31,6 +31,8 @@ def run_board(args: argparse.Namespace) -> int:
                 raise ValueError(str(response.get("error") or result.get("content")))
             reply = json.loads(result["content"][0]["text"])
         else:
+            from ..mcp.tools import call_tool
+
             reply = call_tool(tool, options, workspace)
     except (ValueError, PermissionError, RuntimeError) as exc:
         print(str(exc), file=sys.stderr)

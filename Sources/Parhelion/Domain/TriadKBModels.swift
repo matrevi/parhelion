@@ -53,7 +53,7 @@ enum TriadPortabilityFilter: String, CaseIterable, Identifiable {
     }
 }
 
-struct TriadKBEvidence: Codable, Identifiable, Hashable {
+struct TriadKBEvidence: Decodable, Identifiable, Hashable {
     var id: String { "\(problem)-\(sha)-\(verdict)-\(recordedAt ?? "")" }
     let workspace: String?
     let problem: String
@@ -72,10 +72,8 @@ struct TriadKBEvidence: Codable, Identifiable, Hashable {
 
     enum CodingKeys: String, CodingKey {
         case workspace, problem, sha, speedup, verdict, note, repro
-        case deltaRaw = "delta_raw"
-        case deltaUs = "delta_us"
-        case recordedAt = "recorded_at"
-        case evidenceClass = "evidence_class", nDraws = "n_draws", sigmaPts = "sigma_pts"
+        case deltaRaw, deltaUs, recordedAt
+        case evidenceClass, nDraws, sigmaPts
     }
 
     init(from decoder: Decoder) throws {
@@ -96,7 +94,7 @@ struct TriadKBEvidence: Codable, Identifiable, Hashable {
     }
 }
 
-struct TriadKBEntry: Codable, Identifiable, Hashable {
+struct TriadKBEntry: Decodable, Identifiable, Hashable {
     let id: String
     let legacyId: String?
     let pillar: String
@@ -165,22 +163,11 @@ struct TriadKBEntry: Codable, Identifiable, Hashable {
         case id, pillar, title, summary, category, tags, bottlenecks, regimes, dtypes
         case portability, status, confidence, wins, fails, evidence, content
         case problem, difficulty, sha, timestamp
-        case priorAlpha = "prior_alpha"
-        case priorBeta = "prior_beta"
-        case legacyId = "legacy_id"
-        case relatedSnippets = "related_snippets"
-        case docPath = "doc_path"
-        case absDocPath = "abs_doc_path"
-        case baselineSha = "baseline_sha"
-        case scoreBefore = "score_before"
-        case scoreAfter = "score_after"
-        case deltaRaw = "delta_raw"
-        case deltaWeighted = "delta_weighted"
-        case queryScore = "query_score"
-        case overlapScore = "overlap_score"
-        case matchedReasons = "matched_reasons"
-        case mechanismConfirmed = "mechanism_confirmed", trigger, cost
-        case failureDomain = "failure_domain", applicableProblems = "applicable_problems", retractedBy = "retracted_by"
+        case priorAlpha, priorBeta, legacyId, relatedSnippets, docPath, absDocPath
+        case baselineSha, scoreBefore, scoreAfter, deltaRaw, deltaWeighted
+        case queryScore, overlapScore, matchedReasons
+        case mechanismConfirmed, trigger, cost
+        case failureDomain, applicableProblems, retractedBy
     }
 
     init(from decoder: Decoder) throws {
@@ -228,26 +215,21 @@ struct TriadKBEntry: Codable, Identifiable, Hashable {
     }
 }
 
-struct TriadKBListResponse: Codable {
+struct TriadKBListResponse: SnakeCaseResponse {
     let ok: Bool
     let parhelionHome: String?
     let pillar: String?
     let count: Int
     let entries: [TriadKBEntry]
-
-    enum CodingKeys: String, CodingKey {
-        case ok, pillar, count, entries
-        case parhelionHome = "parhelion_home"
-    }
 }
 
-struct TriadKBShowResponse: Codable {
+struct TriadKBShowResponse: SnakeCaseResponse {
     let ok: Bool
     let entry: TriadKBEntry?
     let error: String?
 }
 
-struct TriadKBQueryResponse: Codable {
+struct TriadKBQueryResponse: SnakeCaseResponse {
     let ok: Bool
     let parhelionHome: String?
     let totalScanned: Int?
@@ -261,33 +243,18 @@ struct TriadKBQueryResponse: Codable {
     var resolvedEntries: [TriadKBEntry] {
         results ?? entries ?? []
     }
-
-    enum CodingKeys: String, CodingKey {
-        case ok, results, entries
-        case parhelionHome = "parhelion_home"
-        case totalScanned = "total_scanned"
-        case pillarCounts = "pillar_counts"
-        case resultCount = "result_count"
-        case antiPatternCount = "anti_pattern_count"
-        case antiPatterns = "anti_patterns"
-    }
 }
 
-struct TriadKBFeedbackResponse: Codable {
+struct TriadKBFeedbackResponse: SnakeCaseResponse {
     let ok: Bool
     let entry: TriadKBEntry?
     let action: String?
     let transition: String?
     let createdSnippetId: String?
     let error: String?
-
-    enum CodingKeys: String, CodingKey {
-        case ok, entry, action, transition, error
-        case createdSnippetId = "created_snippet_id"
-    }
 }
 
-struct KBEvolutionEvent: Codable, Identifiable, Hashable {
+struct KBEvolutionEvent: Decodable, Identifiable, Hashable {
     var id: String { eventId }
     let eventId: String
     let timestamp: String
@@ -299,39 +266,19 @@ struct KBEvolutionEvent: Codable, Identifiable, Hashable {
     let revertedEventId: String?
     let createdSnippetId: String?
     let evidence: TriadKBEvidence?
-
-    enum CodingKeys: String, CodingKey {
-        case timestamp, action, transition, pillar, reverted, evidence
-        case eventId = "event_id"
-        case entryId = "entry_id"
-        case revertedEventId = "reverted_event_id"
-        case createdSnippetId = "created_snippet_id"
-    }
 }
 
-struct KBEvolutionHistoryResponse: Codable {
+struct KBEvolutionHistoryResponse: SnakeCaseResponse {
     let ok: Bool
     let logPath: String
     let totalEvents: Int
     let events: [KBEvolutionEvent]
-
-    enum CodingKeys: String, CodingKey {
-        case ok, events
-        case logPath = "log_path"
-        case totalEvents = "total_events"
-    }
 }
 
-struct KBRollbackResponse: Codable {
+struct KBRollbackResponse: SnakeCaseResponse {
     let ok: Bool
     let revertedEventId: String?
     let entryId: String?
     let pillar: String?
     let error: String?
-
-    enum CodingKeys: String, CodingKey {
-        case ok, pillar, error
-        case revertedEventId = "reverted_event_id"
-        case entryId = "entry_id"
-    }
 }

@@ -2,12 +2,10 @@
 from __future__ import annotations
 
 import json
+import os
+import subprocess
 import sys
 from pathlib import Path
-
-CLI_DIR = Path(__file__).resolve().parents[1]
-if str(CLI_DIR) not in sys.path:
-    sys.path.insert(0, str(CLI_DIR))
 
 from opsb_core import device_hosts  # noqa: E402
 
@@ -59,3 +57,33 @@ def test_a_pin_overrides_the_roster_order_only_for_a_known_host(tmp_path):
     assert device_hosts.host_for(cfg, ws, "Alpha") == "npu2"
     assert device_hosts.host_for(cfg, ws, "Beta") == "npu2"  # unknown pin: back to the roster order
     assert device_hosts.host_for(cfg, ws, "NotInRoster") in ("npu", "npu2")
+
+
+def test_cold_host_routing_reads_legacy_metadata_without_loading_board_services(tmp_path):
+    legacy = tmp_path / "fixture"
+    legacy.mkdir()
+    (legacy / "problems.json").write_text(json.dumps([{"title": title} for title in TITLES]))
+    script = """
+import sys
+from pathlib import Path
+
+sys.path.insert(0, sys.argv[1])
+from opsb_core import device_hosts
+
+workspace = Path(sys.argv[2])
+cfg = {"npu_ssh_hosts": ["npu", "npu2"]}
+assert device_hosts.host_for(cfg, workspace, "Beta") == "npu2"
+assert "opsb_core.services.contest_service" not in sys.modules
+
+from opsb_core.services import contest_service, workspace_meta
+assert contest_service.resolve_workspace_meta is workspace_meta.resolve_workspace_meta
+assert contest_service.default_contest_title is workspace_meta.default_contest_title
+"""
+    cli_dir = str(Path(__file__).resolve().parents[1])
+    env = dict(os.environ, PARHELION_HOME=str(tmp_path), OPSB_DEVICE_ISOLATED="0",
+               OPSB_DEVICE_WORK_PREFIX="fixture")
+    result = subprocess.run(
+        [sys.executable, "-I", "-B", "-c", script, cli_dir, str(tmp_path)],
+        env=env, capture_output=True, text=True, timeout=10,
+    )
+    assert result.returncode == 0, result.stderr

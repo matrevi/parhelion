@@ -99,17 +99,6 @@ extension ContestStore {
         }
     }
 
-    func approveCandidate(problem: String, sha: String, note: String) async {
-        do {
-            try await repository.approveSubmission(workspace: selectedWorkspace, problem: problem, sha: sha, note: note)
-            bannerMessage = tr("已批准入队 \(problem) \(String(sha.prefix(7)))", "Approved & enqueued \(problem) \(String(sha.prefix(7)))")
-            await daemonClient.invalidate(workspace: selectedWorkspace)
-            await refreshLocal(force: true)
-        } catch {
-            errorMessage = error.localizedDescription
-        }
-    }
-
     func skipCandidate(problem: String, sha: String) async {
         do {
             try await repository.skipSubmission(workspace: selectedWorkspace, problem: problem, sha: sha, reason: "held via Parhelion")
@@ -174,17 +163,6 @@ extension ContestStore {
             await daemonClient.invalidate(workspace: selectedWorkspace)
             await refreshLocal(force: true)
             await reloadBackfillStatus(force: true)
-        } catch {
-            errorMessage = error.localizedDescription
-        }
-    }
-
-    func drainQueueOnce() async {
-        bannerMessage = "Running rate-limited queue consumer…"
-        do {
-            bannerMessage = try await repository.drainQueueOnce(workspace: selectedWorkspace)
-            await daemonClient.invalidate(workspace: selectedWorkspace)
-            await refreshLocal(force: true)
         } catch {
             errorMessage = error.localizedDescription
         }

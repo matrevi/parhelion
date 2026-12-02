@@ -10,7 +10,7 @@ extension OpsRepository {
     }
 
     func fetchCANNLabPolls() async throws -> [CANNLabPollJob] {
-        struct Response: Decodable { let polls: [CANNLabPollJob] }
+        struct Response: SnakeCaseResponse { let polls: [CANNLabPollJob] }
         let response: Response = try await decodeCLI(["cannlab", "poll", "list", "--json"], timeout: 3.0)
         return response.polls
     }

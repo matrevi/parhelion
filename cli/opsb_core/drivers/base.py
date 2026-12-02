@@ -54,26 +54,13 @@ def load_parhelion_config() -> dict[str, Any]:
     ph = resolve_parhelion_home()
     if ph == _cfg.PARHELION_HOME:
         return _cfg.ConfigRepository.load()
-    cfg = _cfg._merge_config(_cfg.read_json(ph / "config.json"))
-    ws_list = [str(w) for w in (cfg.get("workspaces") or []) if str(w).strip()]
-    active = str(cfg.get("active_workspace") or "").strip()
-    if active and active not in ws_list:
-        ws_list.insert(0, active)
-    cfg["active_workspace"], cfg["workspaces"] = active, ws_list
-    return cfg
+    return _cfg.ConfigRepository.load(isolated_home=ph)
 
 
 def save_parhelion_config(cfg: dict[str, Any]) -> None:
     """Persist config.json atomically respecting runtime PARHELION_HOME overrides."""
     ph = resolve_parhelion_home()
-    if ph == _cfg.PARHELION_HOME:
-        _cfg.ConfigRepository.save(cfg)
-        return
-    ph.mkdir(mode=0o700, parents=True, exist_ok=True)
-    cfg_path = ph / "config.json"
-    tmp = cfg_path.with_suffix(".tmp")
-    tmp.write_text(json.dumps(cfg, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-    os.replace(tmp, cfg_path)
+    _cfg.ConfigRepository.save(cfg, home=ph if ph != _cfg.PARHELION_HOME else None)
 
 
 def which_binary(candidates: tuple[str, ...] | list[str]) -> str:

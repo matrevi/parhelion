@@ -64,8 +64,6 @@ final class ContestStore: ObservableObject {
     // Hot/cold reconciliation (see `ContestStore+Sync.swift`)
     /// `title|short_sha` keys that just left the hot inflight set but are not yet confirmed by a newer cold snapshot.
     @Published var settlingInflightKeys: Set<String> = []
-    /// Optimistic "submit just requested" records bridging the click → hot-inflight gap.
-    @Published var launchingSubmits: [String: LaunchingSubmission] = [:]
     /// Optimistic auto-consumer toggle; wins over hot/cold until the hot frame confirms it (or it expires).
     @Published var autoConsumerOverride: Bool?
     var autoConsumerOverrideUntil: Date = .distantPast

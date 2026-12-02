@@ -13,9 +13,9 @@ one record pairs, per mapped case (scheduler.case_map):
 - the baseline used: the board SHA at submission time (scheduler.receipt_predict.board_sha),
   else the newest earlier judged SHA.
 
-Records live in ``results/<title>/.calibration-pairs.jsonl``, one per ``submission_id`` (a later
-line for the same ID replaces the earlier one; replaying receipts appends nothing). A record is
-recomputed only when the case map's method or pairing key changes.
+Records live in ``results/<title>/.calibration-pairs.jsonl``, one per submission and calibration
+policy. A later line for the same key replaces the earlier one. Legacy records without a policy
+belong to the default policy, where forced receipts are excluded as both samples and baselines.
 
 Per case and per problem: sign agreement over decisive pairs (both changes beyond noise), the
 Spearman rank correlation, and the regression rate (of the local wins, the share the judge saw
@@ -32,7 +32,7 @@ import pathlib
 import statistics
 from typing import Any
 
-from . import case_map, judge_cases, pairing, plausibility, receipts, verdicts
+from . import case_map, judge_cases, pairing, plausibility, receipts, submit_intent, verdicts
 
 FILE = ".calibration-pairs.jsonl"
 JUDGE_BAND = 0.03
@@ -40,15 +40,15 @@ MIN_DECISIVE = 3
 TRUST_AGREE, TRUST_REGRESS = 0.75, 0.2
 DIVERGE_AGREE, DIVERGE_REGRESS = 0.5, 0.5
 LABELS = ("trusted", "noisy", "divergent")
-_MEMO: dict[tuple[str, str, str, str], dict[str, Any]] = {}
+_MEMO: dict[tuple[str, str, str, str, frozenset[str]], dict[str, Any]] = {}
 
 
 def path(ws: pathlib.Path, title: str) -> pathlib.Path:
     return ws / "results" / title / FILE
 
 
-def load(ws: pathlib.Path, title: str) -> dict[str, dict[str, Any]]:
-    """Stored records by submission ID; the last line of an ID wins."""
+def load(ws: pathlib.Path, title: str, *, exclude_forced: bool | None = None) -> dict[str, dict[str, Any]]:
+    """Load the last record per receipt, optionally within a single policy."""
     out: dict[str, dict[str, Any]] = {}
     try:
         lines = path(ws, title).read_text(encoding="utf-8").splitlines()
@@ -59,7 +59,9 @@ def load(ws: pathlib.Path, title: str) -> dict[str, dict[str, Any]]:
             row = json.loads(line)
         except ValueError:
             continue
-        if isinstance(row, dict) and row.get("submission_id"):
+        if (isinstance(row, dict) and row.get("submission_id")
+                and (exclude_forced is None
+                     or row.get("exclude_forced", submit_intent.DEFAULT_EXCLUDE_FORCED) == exclude_forced)):
             out[str(row["submission_id"])] = row
     return out
 
@@ -135,41 +137,56 @@ def pair_record(ws, title, o, obs, doc, board: str | None) -> dict[str, Any]:
 
 
 def refresh(ws: pathlib.Path, title: str, *, write: bool = True,
-            as_of: datetime.datetime | None = None) -> list[dict[str, Any]]:
+            as_of: datetime.datetime | None = None,
+            exclude_forced: bool = submit_intent.DEFAULT_EXCLUDE_FORCED) -> list[dict[str, Any]]:
     """Every record of the problem, computing the missing ones; new lines are appended on ``write``."""
-    stored = load(ws, title)
+    stored = load(ws, title, exclude_forced=exclude_forced)
+    rows = receipts.load(ws, title)
+    obs = judge_cases.observations(ws, title, rows)
+
+    # A cached pair may predate the force flag being recovered by reconciliation.
+    by_sid = {str(r.get("submission_id") or ""): r for r in rows if r.get("submission_id")}
+    samples = stored | {o["submission_id"]: o for o in obs}
+    baselines = {sid: _baseline_id(record) for sid, record in stored.items()}
+    for base_sid in baselines.values():
+        if base_sid in by_sid:
+            samples.setdefault(base_sid, by_sid[base_sid])
+    marks = {
+        sid: submit_intent.calibration_marks(
+            ws, by_sid.get(sid) or {"title": title, "sha": sample.get("sha")}, exclude_forced=exclude_forced,
+        )
+        for sid, sample in samples.items()
+    }
+    excluded = frozenset(sid for sid, mark in marks.items() if mark["excluded"])
+    stored = {sid: record for sid, record in stored.items() if sid not in excluded and baselines[sid] not in excluded}
+    obs = [o for o in obs if o["submission_id"] not in excluded]
+
     try:
         doc = case_map.current(ws, title, write=False)
     except (OSError, ValueError, KeyError, TypeError):
+        doc = {}
+    if not case_map.usable(doc):
         return [r for r in stored.values() if _before(r, as_of)]
-    rows = receipts.load(ws, title)
-    obs = judge_cases.observations(ws, title, rows)
-    from . import submit_intent
+
     from .receipt_predict import board_sha
 
-    # 4.3 P23 (R5 §7): a forced or overridden shot is not evidence about the local prediction, so it
-    # leaves the per-case table; a probe stays and is marked, because it is a normal gated shot.
-    by_sid = {str(r.get("submission_id") or ""): r for r in rows if r.get("submission_id")}
-    marks = {o["submission_id"]: submit_intent.calibration_marks(
-        ws, by_sid.get(o["submission_id"]) or {"title": title, "sha": o["sha"]}) for o in obs}
-    obs = [o for o in obs if not marks[o["submission_id"]]["excluded"]]
-
     fresh = []
+    mapping = _signature(doc)
     for o in obs:
-        if not case_map.usable(doc) or not _before(o, as_of):
+        if not _before(o, as_of):
             continue
-        known = stored.get(o["submission_id"])
-        if known is not None and known.get("map") == _signature(doc):
+        sid = o["submission_id"]
+        known = stored.get(sid)
+        if known is not None and known.get("map") == mapping and known.get("intent") == marks[sid]["intent"]:
             continue
-        # A record depends only on evidence before its receipt: computed once per process and map.
-        memo = (str(ws), title, o["submission_id"], json.dumps(_signature(doc)))
+        memo = (str(ws), title, sid, json.dumps(mapping), excluded)
         if memo not in _MEMO:
             _MEMO[memo] = pair_record(ws, title, o, obs, doc, board_sha(ws, title, judge_cases.parse_iso(o["at"])))
-        record = {**_MEMO[memo], "intent": marks[o["submission_id"]]["intent"]}
-        stored[o["submission_id"]] = record
+        record = {**_MEMO[memo], "intent": marks[sid]["intent"], "exclude_forced": exclude_forced}
+        stored[sid] = record
         fresh.append(record)
     if write and fresh and path(ws, title).parent.is_dir() and as_of is None:
-        _append(ws, title, fresh)
+        _append(ws, title, fresh, exclude_forced=exclude_forced)
     return [r for r in stored.values() if _before(r, as_of)]
 
 
@@ -178,14 +195,22 @@ def _before(record: dict[str, Any], as_of: datetime.datetime | None) -> bool:
     return as_of is None or (stamp is not None and stamp < as_of)
 
 
-def _append(ws: pathlib.Path, title: str, records: list[dict[str, Any]]) -> None:
+def _baseline_id(record: dict[str, Any]) -> str:
+    baseline = record.get("baseline")
+    return str(baseline.get("submission_id") or "") if isinstance(baseline, dict) else ""
+
+
+def _append(ws: pathlib.Path, title: str, records: list[dict[str, Any]], *, exclude_forced: bool) -> None:
     target = path(ws, title)
     with target.with_name(FILE + ".lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        present = load(ws, title)
+        present = load(ws, title, exclude_forced=exclude_forced)
         now = datetime.datetime.now(datetime.timezone.utc).isoformat()
-        lines = [json.dumps({**r, "computed_at": now}, sort_keys=True, allow_nan=False) for r in records
-                 if present.get(r["submission_id"], {}).get("map") != r["map"]]
+        lines = []
+        for record in records:
+            known = present.get(record["submission_id"], {})
+            if any(known.get(key) != record[key] for key in ("map", "baseline", "intent")):
+                lines.append(json.dumps({**record, "computed_at": now}, sort_keys=True, allow_nan=False))
         if lines:
             with target.open("a", encoding="utf-8") as out:
                 out.write("\n".join(lines) + "\n")
@@ -248,9 +273,11 @@ def label(st: dict[str, Any]) -> str:
 
 
 def table(ws: pathlib.Path, title: str, *, write: bool = False, as_of: datetime.datetime | None = None,
-          records: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+          records: list[dict[str, Any]] | None = None,
+          exclude_forced: bool = submit_intent.DEFAULT_EXCLUDE_FORCED) -> dict[str, Any]:
     """Per-case and per-problem statistics and labels from the calibration records."""
-    records = refresh(ws, title, write=write, as_of=as_of) if records is None else records
+    if records is None:
+        records = refresh(ws, title, write=write, as_of=as_of, exclude_forced=exclude_forced)
     by_case: dict[str, list[dict[str, Any]]] = {}
     judge_of: dict[str, str] = {}
     for record in records:

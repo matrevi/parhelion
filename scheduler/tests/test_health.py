@@ -191,7 +191,7 @@ def test_no_compile_record_skips_the_risk(home, ws):
 # ---- the snapshot helpers, the remote runner and the case-bench record -----------------------------
 
 def test_judge_rules_reads_seconds_and_iterations(ws):
-    from cli.opsb_core.services import judge_rules
+    from opsb_core.services import judge_rules
 
     _snapshot(ws, iterations="5", time_limit={"field": "time_limit_ms", "value": 420_000})
     assert judge_rules.time_limit_sec(ws, "Op") == 420.0
@@ -367,13 +367,22 @@ def test_an_approved_probe_is_not_held_by_the_judge_time_risk():
     assert "judge time risk" in probe.reason and probe.metrics["health"]["time_risk"]["risk"] is True
 
 
-def test_preflight_rules_check_committed_tree_strip_comments_and_respect_max_matches(tmp_path, monkeypatch):
+@pytest.mark.parametrize("layout", ["unregistered", "current", "legacy"])
+def test_preflight_rules_check_committed_tree_strip_comments_and_respect_max_matches(tmp_path, monkeypatch, layout):
     import subprocess
     from scheduler import health
 
     ws = tmp_path / "ws"
-    repo = ws / "Op"
+    repo = ws / ("Op" if layout == "unregistered" else "operators/Op")
     repo.mkdir(parents=True)
+    if layout == "current":
+        (ws / "opsb.workspace.json").write_text(json.dumps({
+            "problems": [{"title": "Op", "path": "operators/Op"}],
+        }), encoding="utf-8")
+    elif layout == "legacy":
+        (ws / "operators" / "problems.json").write_text(
+            json.dumps([{"title": "Op"}]), encoding="utf-8",
+        )
     subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
     subprocess.run(["git", "config", "user.email", "t@example.com"], cwd=repo, check=True)
     subprocess.run(["git", "config", "user.name", "T"], cwd=repo, check=True)
@@ -399,12 +408,16 @@ def test_preflight_rules_check_committed_tree_strip_comments_and_respect_max_mat
     subprocess.run(["git", "add", "kernel.asc"], cwd=repo, check=True)
     subprocess.run(["git", "commit", "-qm", "bad"], cwd=repo, check=True)
     sha_bad = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, text=True).strip()
+    subprocess.run(["git", "replace", sha_clean, sha_bad], cwd=repo, check=True)
 
     ph = tmp_path / "ph"
     ph.mkdir()
     monkeypatch.setenv("PARHELION_HOME", str(ph))
+    monkeypatch.setenv("OPSB_DEVICE_ISOLATED", "0")
+    monkeypatch.delenv("OPSB_DEVICE_WORK_PREFIX", raising=False)
     (ph / "config.json").write_text(json.dumps({
         "device": {
+            "work_prefix": "operators",
             "kernel_preflight_rules": [
                 {
                     "id": "ban-standalone",
@@ -442,7 +455,8 @@ def test_preflight_rules_check_committed_tree_strip_comments_and_respect_max_mat
     clean_view = health.check(ws, "Op", sha_clean)
     assert clean_view["preflight_violations"] == []
 
-    bad_view = health.check(ws, "Op", sha_bad)
+    title = "Op" if layout == "unregistered" else "oP"
+    bad_view = health.check(ws, title, sha_bad)
     assert bad_view["checked"] is True and bad_view["status"] == "redline"
     ids = {v["rule_id"]: v["severity"] for v in bad_view["preflight_violations"]}
     assert ids == {"ban-standalone": "block", "max-one-hybrid": "block", "soft-warn": "warn"}
@@ -537,3 +551,22 @@ def test_preflight_excludes_readonly_harness_files_but_scans_editable_sources(tm
     bad_header = health.check_preflight(ws, "Op", sha_bad_header)
     assert any(v["code"] == "KERNEL_PREFLIGHT_BLOCK" and v["rule_id"] == "CANN9_BANNED_OPS" and v["file"] == "helper.h"
                for v in bad_header)
+
+
+@pytest.mark.parametrize("repo_path", ["absolute", "relative", "symlink", "title"])
+def test_preflight_never_reads_repositories_outside_workspace(tmp_path, repo_path):
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    outside = tmp_path / "outside"
+    (outside / ".git").mkdir(parents=True)
+    title = "Op"
+    if repo_path == "title":
+        title = "../outside"
+    else:
+        (ws / "alias").symlink_to(outside, target_is_directory=True)
+        path = {"absolute": str(outside), "relative": "../outside", "symlink": "alias"}[repo_path]
+        (ws / "opsb.workspace.json").write_text(json.dumps({"problems": [{"title": title, "path": path}]}))
+
+    with mock.patch("scheduler.health.subprocess.run") as git:
+        assert health.check_preflight(ws, title, BASE) == []
+    git.assert_not_called()

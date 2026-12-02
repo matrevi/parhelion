@@ -18,7 +18,6 @@ import unittest
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2]))
 
-from cli.opsb_core.device_env import device_text  # noqa: E402
 from scheduler.backfill import (  # noqa: E402
     LANE_BACKFILL,
     TICKET_TIER,
@@ -37,6 +36,7 @@ from scheduler.backfill import (  # noqa: E402
     session_key_for,
     ticket_rank,
 )
+from opsb_core.device_env import device_text  # noqa: E402
 
 from scheduler.parhelion_paths import workspace_bench_specs_dir
 

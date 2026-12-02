@@ -198,7 +198,181 @@ def evaluate_build_signature(
     return cur_sig, reasons
 
 
-REMOTE_3PHASE = r'''
+# Each SSH program carries this stdlib-only collector in its own source.
+REMOTE_ELF_COLLECTOR = r'''
+import glob, json, os, re, subprocess
+
+
+def _elf_tool(*args):
+    """Return None on a tool exception and empty text on an unsuccessful exit."""
+    try:
+        proc = subprocess.run(list(args), capture_output=True, text=True, timeout=2.0)
+        return proc.stdout if proc.returncode == 0 else ''
+    except Exception:
+        return None
+
+
+def _elf_text_symbols(output):
+    for line in output.splitlines():
+        cols = line.strip().split(None, 2)
+        if len(cols) == 3 and cols[1] in ('T', 'W', 't', 'w'):
+            yield cols[0], cols[2]
+
+
+def _is_kernel_symbol(name):
+    return '<' in name or 'tiling' in name.lower() or 'kernel' in name.lower() or '_Z' in name
+
+
+def _scan_kernel_templates(root, legacy, tpl_env, tpl_prefix):
+    suffixes = {'.h', '.hpp', '.cpp', '.cc', '.cxx', '.c'}
+    if not legacy:
+        suffixes.add('.asc')
+    macros = 'IMPL_OP|EXEC_KERNEL|DISPATCH_KERNEL|INSTANTIATE_KERNEL|GET_TPL_TILING_KEY'
+    if legacy:
+        macros += '|' + re.escape(tpl_prefix) + r'[A-Z0-9_]*DECL'
+    tiling_keys = set()
+    macro_count = explicit_count = template_count = 0
+    for path in sorted(root.rglob('*')):
+        if not path.is_file() or path.suffix.lower() not in suffixes:
+            continue
+        if not legacy and any(part.startswith('build') for part in path.parts):
+            continue
+        try:
+            text = path.read_text(encoding='utf-8', errors='replace')
+        except OSError:
+            continue
+        text = re.sub(r'/\*.*?\*/', '', text, flags=re.S)
+        text = re.sub(r'//.*?$', '', text, flags=re.M)
+        for match in re.finditer(r'\b(?:TILING_KEY_IS|REGISTER_TILING_KEY)\s*\(\s*([^)]+)\)', text):
+            tiling_keys.add(re.sub(r'\s+', '', match.group(1)))
+            macro_count += 1
+        if legacy:
+            for match in re.finditer(r'\b' + re.escape(tpl_env) + r'(?:_[A-Z0-9_]+)?\s*\(\s*([^)]*)\)', text):
+                tiling_keys.add(tpl_env + ':' + re.sub(r'\s+', '', match.group(1)))
+                macro_count += 1
+        else:
+            explicit_count += len(re.findall(r'(?m)^\s*template\s+(?:class|struct|void|__global__|__aicore__)\b', text))
+        macro_count += len(re.findall(r'\b(?:' + macros + r')\s*\(', text))
+        template_count += len(re.findall(r'\btemplate\s*<', text))
+    if tiling_keys or macro_count or explicit_count:
+        return max(len(tiling_keys), macro_count) + explicit_count
+    return template_count
+
+
+def _kernel_elf_metrics(repo, emit, *, build_dir=None, tpl_env='', tpl_prefix=''):
+    legacy = build_dir is None
+    count = max_bytes = sum_bytes = max_text_bytes = template_instantiations = 0
+    object_sizes, symbol_sizes = {}, {}
+    template_symbols = set()
+    top_symbols = []
+    template_source = 'none'
+    try:
+        if legacy:
+            paths = sorted(glob.glob(str(repo / 'build/packages/vendors/*_custom/op_impl/ai_core/tbe/kernel/**/*.o'), recursive=True))
+            if not paths:
+                paths = sorted(glob.glob(str(repo / 'build/op_kernel/**/*.o'), recursive=True))
+        else:
+            paths = (path for path in sorted(build_dir.rglob('*.o')) if path.is_file())
+        for path in paths:
+            obj = str(path)
+            basename = os.path.basename(obj)
+            try:
+                file_size = os.path.getsize(obj)
+            except OSError:
+                continue
+            count += 1
+            sum_bytes += file_size
+            max_bytes = max(max_bytes, file_size)
+            # Legacy reports the last occurrence; template reports the largest.
+            object_sizes[basename] = file_size if legacy else max(object_sizes.get(basename, 0), file_size)
+
+            for line in (_elf_tool('size', '-A', obj) or '').splitlines():
+                cols = line.split()
+                if len(cols) >= 2 and cols[0] == '.text' and cols[1].isdigit():
+                    try:
+                        text_bytes = int(cols[1])
+                    except ValueError:
+                        break
+                    max_text_bytes = max(max_text_bytes, text_bytes)
+
+            has_symbol_size = False
+            for raw_size, name in _elf_text_symbols(_elf_tool('nm', '-C', '--defined-only', '--size-sort', obj) or ''):
+                try:
+                    symbol_size = int(raw_size, 16)
+                except ValueError:
+                    continue
+                if symbol_size > 0:
+                    key = (basename, name)
+                    symbol_sizes[key] = max(symbol_sizes.get(key, 0), symbol_size)
+                    has_symbol_size = True
+                if not legacy and _is_kernel_symbol(name):
+                    template_symbols.add(name)
+                    template_source = 'nm'
+            if not has_symbol_size:
+                for line in (_elf_tool('readelf', '-sW', obj) or '').splitlines():
+                    cols = line.split()
+                    if len(cols) >= 8 and cols[3] == 'FUNC' and cols[6] != 'UND':
+                        try:
+                            symbol_size = int(cols[2], 0)
+                        except ValueError:
+                            continue
+                        if symbol_size > 0:
+                            key = (basename, cols[-1])
+                            symbol_sizes[key] = max(symbol_sizes.get(key, 0), symbol_size)
+            if legacy:
+                # Only the legacy build also looks for unsized names and objdump symbols.
+                names = _elf_tool('nm', '-C', '--defined-only', obj)
+                if names:
+                    template_source = 'nm'
+                    template_symbols.update(name for _, name in _elf_text_symbols(names) if _is_kernel_symbol(name))
+                elif names == '':
+                    objdump = _elf_tool('objdump', '-t', obj)
+                    if objdump:
+                        template_source = 'objdump'
+                        for line in objdump.splitlines():
+                            if '.text' in line and ('_Z' in line or 'tiling' in line.lower() or 'kernel' in line.lower()):
+                                template_symbols.add(line.split()[-1])
+
+        top_symbols = [
+            {'symbol': name[:180], 'bytes': size, 'file': basename}
+            for (basename, name), size in sorted(symbol_sizes.items(), key=lambda row: row[1], reverse=True)[:8]
+        ]
+        template_instantiations = len(template_symbols)
+        source_root = repo / 'op_kernel' if legacy else repo
+        if not template_instantiations and (not legacy or source_root.is_dir()):
+            template_instantiations = _scan_kernel_templates(source_root, legacy, tpl_env, tpl_prefix)
+            if legacy or template_instantiations:
+                template_source = 'source_scan'
+        top_files = dict(sorted(object_sizes.items(), key=lambda row: row[1], reverse=True)[:8])
+        if count or template_instantiations:
+            emit('KERNEL_BINARY_STATS ' + json.dumps({
+                'count': count,
+                'max_bytes': max_bytes,
+                'sum_bytes': sum_bytes,
+                'max_text_bytes': max_text_bytes,
+                'max_hot_symbol_bytes': top_symbols[0]['bytes'] if top_symbols else 0,
+                'top_symbols': top_symbols,
+                'template_instantiations': template_instantiations,
+                'template_source': template_source,
+                'files': top_files,
+            }, sort_keys=True))
+    except Exception:
+        top_files = dict(sorted(object_sizes.items(), key=lambda row: row[1], reverse=True)[:8]) if legacy else {}
+
+    return {
+        'kernel_o_count': count,
+        'kernel_o_max_bytes': max_bytes,
+        'kernel_o_sum_bytes': sum_bytes,
+        'kernel_o_max_text_bytes': max_text_bytes,
+        'kernel_o_files': top_files,
+        'max_hot_symbol_bytes': top_symbols[0]['bytes'] if top_symbols else 0,
+        'top_symbols': top_symbols,
+        'template_instantiations': template_instantiations,
+    }
+'''
+
+
+REMOTE_3PHASE = REMOTE_ELF_COLLECTOR + r'''
 import datetime, fcntl, glob, hashlib, json, os, pathlib, re, shutil, signal, subprocess, sys, tempfile, threading, time
 
 cfg = json.load(sys.stdin)
@@ -492,151 +666,8 @@ fi
     except Exception:
         pass
 
-    # Phase A compiled kernel ELF `.o` telemetry (0s NPU lock; tracks 3-run cold-start bloat)
-    kernel_o_count = 0
-    kernel_o_max_bytes = 0
-    kernel_o_sum_bytes = 0
-    kernel_o_max_text_bytes = 0
-    kernel_o_files = {}
-    template_instantiations = 0
-    template_instantiation_source = 'none'
-    obj_template_syms = set()
-    sym_size_map = {}
-    top_symbols = []
-    max_hot_symbol_bytes = 0
-    try:
-        o_paths = sorted(glob.glob(str(repo / 'build/packages/vendors/*_custom/op_impl/ai_core/tbe/kernel/**/*.o'), recursive=True))
-        if not o_paths:
-            o_paths = sorted(glob.glob(str(repo / 'build/op_kernel/**/*.o'), recursive=True))
-        for op in o_paths:
-            op_base = os.path.basename(op)
-            try:
-                sz = os.path.getsize(op)
-            except OSError:
-                continue
-            kernel_o_count += 1
-            kernel_o_sum_bytes += sz
-            if sz > kernel_o_max_bytes:
-                kernel_o_max_bytes = sz
-            kernel_o_files[op_base] = sz
-            try:
-                sp = subprocess.run(['size', '-A', op], capture_output=True, text=True, timeout=2.0)
-                if sp.returncode == 0:
-                    for sl in sp.stdout.splitlines():
-                        parts = sl.split()
-                        if len(parts) >= 2 and parts[0] == '.text' and parts[1].isdigit():
-                            tb = int(parts[1])
-                            if tb > kernel_o_max_text_bytes:
-                                kernel_o_max_text_bytes = tb
-            except Exception:
-                pass
-            # Collect per-function symbol sizes (`nm --size-sort` first, `readelf -sW` fallback)
-            got_sym_sizes = False
-            try:
-                nms_p = subprocess.run(['nm', '-C', '--defined-only', '--size-sort', op], capture_output=True, text=True, timeout=2.0)
-                if nms_p.returncode == 0 and nms_p.stdout:
-                    for nml in nms_p.stdout.splitlines():
-                        cols = nml.strip().split(None, 2)
-                        if len(cols) == 3 and cols[1] in ('T', 'W', 't', 'w'):
-                            try:
-                                sbytes = int(cols[0], 16)
-                            except ValueError:
-                                continue
-                            sname = cols[2]
-                            if sbytes > 0:
-                                key = (op_base, sname)
-                                sym_size_map[key] = max(sym_size_map.get(key, 0), sbytes)
-                                got_sym_sizes = True
-            except Exception:
-                pass
-            if not got_sym_sizes:
-                try:
-                    re_p = subprocess.run(['readelf', '-sW', op], capture_output=True, text=True, timeout=2.0)
-                    if re_p.returncode == 0 and re_p.stdout:
-                        for rel_l in re_p.stdout.splitlines():
-                            cols = rel_l.split()
-                            if len(cols) >= 8 and cols[3] == 'FUNC' and cols[6] != 'UND':
-                                try:
-                                    sbytes = int(cols[2], 0)
-                                except ValueError:
-                                    continue
-                                sname = cols[-1]
-                                if sbytes > 0 and sname:
-                                    key = (op_base, sname)
-                                    sym_size_map[key] = max(sym_size_map.get(key, 0), sbytes)
-                except Exception:
-                    pass
-            # Count compiled template / tiling-key symbols via nm or objdump
-            try:
-                nm_p = subprocess.run(['nm', '-C', '--defined-only', op], capture_output=True, text=True, timeout=2.0)
-                if nm_p.returncode == 0 and nm_p.stdout:
-                    template_instantiation_source = 'nm'
-                    for nml in nm_p.stdout.splitlines():
-                        cols = nml.strip().split(None, 2)
-                        if len(cols) == 3 and cols[1] in ('T', 'W', 't', 'w'):
-                            sym = cols[2]
-                            if '<' in sym or 'tiling' in sym.lower() or 'kernel' in sym.lower() or '_Z' in sym:
-                                obj_template_syms.add(sym)
-                else:
-                    od_p = subprocess.run(['objdump', '-t', op], capture_output=True, text=True, timeout=2.0)
-                    if od_p.returncode == 0 and od_p.stdout:
-                        template_instantiation_source = 'objdump'
-                        for odl in od_p.stdout.splitlines():
-                            if '.text' in odl and ('_Z' in odl or 'tiling' in odl.lower() or 'kernel' in odl.lower()):
-                                obj_template_syms.add(odl.strip().split()[-1])
-            except Exception:
-                pass
-
-        if sym_size_map:
-            top_symbols = [
-                {'symbol': s[:180], 'bytes': b, 'file': f}
-                for (f, s), b in sorted(sym_size_map.items(), key=lambda kv: kv[1], reverse=True)[:8]
-            ]
-            max_hot_symbol_bytes = top_symbols[0]['bytes']
-
-        if obj_template_syms:
-            template_instantiations = len(obj_template_syms)
-        else:
-            # Source scan fallback in op_kernel/
-            ok_dir = repo / 'op_kernel'
-            if ok_dir.is_dir():
-                tk_set = set()
-                macro_cnt = 0
-                tmpl_cnt = 0
-                for kp in sorted(ok_dir.rglob('*')):
-                    if not kp.is_file() or kp.suffix.lower() not in ('.h', '.hpp', '.cpp', '.cc', '.cxx', '.c'):
-                        continue
-                    try:
-                        ktxt = kp.read_text(encoding='utf-8', errors='replace')
-                    except OSError:
-                        continue
-                    ktxt = re.sub(r'/\*.*?\*/', '', ktxt, flags=re.S)
-                    ktxt = re.sub(r'//.*?$', '', ktxt, flags=re.M)
-                    for km in re.finditer(r'\b(?:TILING_KEY_IS|REGISTER_TILING_KEY)\s*\(\s*([^)]+)\)', ktxt):
-                        tk_set.add(re.sub(r'\s+', '', km.group(1)))
-                        macro_cnt += 1
-                    for km in re.finditer(r'\b' + re.escape(tpl_env) + r'(?:_[A-Z0-9_]+)?\s*\(\s*([^)]*)\)', ktxt):
-                        tk_set.add(tpl_env + ':' + re.sub(r'\s+', '', km.group(1)))
-                        macro_cnt += 1
-                    macro_cnt += len(re.findall(r'\b(?:IMPL_OP|EXEC_KERNEL|DISPATCH_KERNEL|INSTANTIATE_KERNEL|' + re.escape(tpl_prefix) + r'[A-Z0-9_]*DECL|GET_TPL_TILING_KEY)\s*\(', ktxt))
-                    tmpl_cnt += len(re.findall(r'\btemplate\s*<', ktxt))
-                template_instantiations = max(len(tk_set), macro_cnt) if (tk_set or macro_cnt) else tmpl_cnt
-                template_instantiation_source = 'source_scan'
-
-        if kernel_o_count > 0 or template_instantiations > 0:
-            emit('KERNEL_BINARY_STATS ' + json.dumps({
-                'count': kernel_o_count,
-                'max_bytes': kernel_o_max_bytes,
-                'sum_bytes': kernel_o_sum_bytes,
-                'max_text_bytes': kernel_o_max_text_bytes,
-                'max_hot_symbol_bytes': max_hot_symbol_bytes,
-                'top_symbols': top_symbols,
-                'template_instantiations': template_instantiations,
-                'template_source': template_instantiation_source,
-                'files': dict(sorted(kernel_o_files.items(), key=lambda kv: kv[1], reverse=True)[:8]),
-            }, sort_keys=True))
-    except Exception:
-        pass
+    # Collect kernel ELF telemetry during CPU preparation, before taking the device lock.
+    elf_metrics = _kernel_elf_metrics(repo, emit, tpl_env=tpl_env, tpl_prefix=tpl_prefix)
 
     # Phase A persistent extended-suite input & golden cache (0s NPU lock; 0.00s on cache hit!)
     ext_py = repo / 'validation' / 'extended.py'
@@ -677,14 +708,7 @@ fi
             'title': title, 'sha': sha, 'exit_code': 0, 'build_only': True,
             'phase': 'A_CPU_BUILD', 'phase_a_cpu_sec': phase_a_sec,
             'phase_b_die_sec': 0.0,
-            'kernel_o_count': kernel_o_count,
-            'kernel_o_max_bytes': kernel_o_max_bytes,
-            'kernel_o_sum_bytes': kernel_o_sum_bytes,
-            'kernel_o_max_text_bytes': kernel_o_max_text_bytes,
-            'kernel_o_files': dict(sorted(kernel_o_files.items(), key=lambda kv: kv[1], reverse=True)[:8]),
-            'max_hot_symbol_bytes': max_hot_symbol_bytes,
-            'top_symbols': top_symbols,
-            'template_instantiations': template_instantiations,
+            **elf_metrics,
             'finished_at': datetime.datetime.now(datetime.timezone.utc).isoformat(),
         }
         (logdir / res_name).write_text(json.dumps(build_res, indent=2) + '\n')
@@ -1262,14 +1286,7 @@ res_payload = {
     'npu_exec_sec': npu_exec_sec,
     'acl_host_sec': acl_host_sec,
     'arena_cases_inproc': arena_inproc,
-    'kernel_o_count': kernel_o_count,
-    'kernel_o_max_bytes': kernel_o_max_bytes,
-    'kernel_o_sum_bytes': kernel_o_sum_bytes,
-    'kernel_o_max_text_bytes': kernel_o_max_text_bytes,
-    'kernel_o_files': dict(sorted(kernel_o_files.items(), key=lambda kv: kv[1], reverse=True)[:8]),
-    'max_hot_symbol_bytes': max_hot_symbol_bytes,
-    'top_symbols': top_symbols,
-    'template_instantiations': template_instantiations,
+    **elf_metrics,
     'first_iter_us': first_iter_us,
     'cold_3run_mean_us': cold_3run_mean_us,
     'cold_spread_median_us': cold_spread_median_us,
@@ -1337,7 +1354,7 @@ def load_problem_manifest(workspace: Path) -> list[dict]:
     return []
 
 
-REMOTE_TEMPLATE = r"""
+REMOTE_TEMPLATE = REMOTE_ELF_COLLECTOR + r"""
 import glob, json, os, pathlib, shlex, shutil, subprocess, sys, tempfile, time, fcntl
 
 cfg = json.load(sys.stdin)
@@ -1499,140 +1516,13 @@ with tempfile.TemporaryDirectory(prefix='git-auth-') as auth, (root / (title + '
         bash(f'python3 sample.py generate --directory {build_dir.name}', cwd=repo)
     phase_a = round(time.monotonic() - t_a, 3)
 
-    kernel_o_count = 0
-    kernel_o_max_bytes = 0
-    kernel_o_sum_bytes = 0
-    kernel_o_max_text_bytes = 0
-    kernel_o_files = {}
-    max_hot_symbol_bytes = 0
-    top_symbols = []
-    template_instantiations = 0
-    template_instantiation_source = 'none'
-    try:
-        import re as _re
-        sym_size_map = {}
-        obj_template_syms = set()
-        for op_path in sorted(build_dir.rglob('*.o')):
-            if not op_path.is_file():
-                continue
-            op = str(op_path)
-            op_base = op_path.name
-            try:
-                sz = op_path.stat().st_size
-            except OSError:
-                continue
-            kernel_o_count += 1
-            kernel_o_sum_bytes += sz
-            if sz > kernel_o_max_bytes:
-                kernel_o_max_bytes = sz
-            kernel_o_files[op_base] = max(kernel_o_files.get(op_base, 0), sz)
-            try:
-                sp = subprocess.run(['size', '-A', op], capture_output=True, text=True, timeout=2.0)
-                if sp.returncode == 0:
-                    for sl in sp.stdout.splitlines():
-                        parts = sl.split()
-                        if len(parts) >= 2 and parts[0] == '.text' and parts[1].isdigit():
-                            tb = int(parts[1])
-                            if tb > kernel_o_max_text_bytes:
-                                kernel_o_max_text_bytes = tb
-            except Exception:
-                pass
-            got_sym_sizes = False
-            try:
-                nms_p = subprocess.run(['nm', '-C', '--defined-only', '--size-sort', op], capture_output=True, text=True, timeout=2.0)
-                if nms_p.returncode == 0 and nms_p.stdout:
-                    for nml in nms_p.stdout.splitlines():
-                        cols = nml.strip().split(None, 2)
-                        if len(cols) == 3 and cols[1] in ('T', 'W', 't', 'w'):
-                            try:
-                                sbytes = int(cols[0], 16)
-                            except ValueError:
-                                continue
-                            sname = cols[2]
-                            if sbytes > 0:
-                                key = (op_base, sname)
-                                sym_size_map[key] = max(sym_size_map.get(key, 0), sbytes)
-                                got_sym_sizes = True
-                            if '<' in sname or 'tiling' in sname.lower() or 'kernel' in sname.lower() or '_Z' in sname:
-                                obj_template_syms.add(sname)
-                                template_instantiation_source = 'nm'
-            except Exception:
-                pass
-            if not got_sym_sizes:
-                try:
-                    re_p = subprocess.run(['readelf', '-sW', op], capture_output=True, text=True, timeout=2.0)
-                    if re_p.returncode == 0 and re_p.stdout:
-                        for rel_l in re_p.stdout.splitlines():
-                            cols = rel_l.split()
-                            if len(cols) >= 8 and cols[3] == 'FUNC' and cols[6] != 'UND':
-                                try:
-                                    sbytes = int(cols[2], 0)
-                                except ValueError:
-                                    continue
-                                sname = cols[-1]
-                                if sbytes > 0 and sname:
-                                    key = (op_base, sname)
-                                    sym_size_map[key] = max(sym_size_map.get(key, 0), sbytes)
-                except Exception:
-                    pass
-        if sym_size_map:
-            top_symbols = [
-                {'symbol': s[:180], 'bytes': b, 'file': f}
-                for (f, s), b in sorted(sym_size_map.items(), key=lambda kv: kv[1], reverse=True)[:8]
-            ]
-            max_hot_symbol_bytes = top_symbols[0]['bytes']
-        if obj_template_syms:
-            template_instantiations = len(obj_template_syms)
-        else:
-            tk_set, macro_cnt, explicit_cnt, tmpl_cnt = set(), 0, 0, 0
-            for kp in sorted(repo.rglob('*')):
-                if not kp.is_file() or kp.suffix.lower() not in ('.asc', '.h', '.hpp', '.cpp', '.cc', '.cxx', '.c'):
-                    continue
-                if any(part.startswith('build') for part in kp.parts):
-                    continue
-                try:
-                    ktxt = kp.read_text(encoding='utf-8', errors='replace')
-                except OSError:
-                    continue
-                ktxt = _re.sub(r'/\*.*?\*/', '', ktxt, flags=_re.S)
-                ktxt = _re.sub(r'//.*?$', '', ktxt, flags=_re.M)
-                for km in _re.finditer(r'\b(?:TILING_KEY_IS|REGISTER_TILING_KEY)\s*\(\s*([^)]+)\)', ktxt):
-                    tk_set.add(_re.sub(r'\s+', '', km.group(1)))
-                    macro_cnt += 1
-                macro_cnt += len(_re.findall(r'\b(?:IMPL_OP|EXEC_KERNEL|DISPATCH_KERNEL|INSTANTIATE_KERNEL|GET_TPL_TILING_KEY)\s*\(', ktxt))
-                explicit_cnt += len(_re.findall(r'(?m)^\s*template\s+(?:class|struct|void|__global__|__aicore__)\b', ktxt))
-                tmpl_cnt += len(_re.findall(r'\btemplate\s*<', ktxt))
-            template_instantiations = (max(len(tk_set), macro_cnt) + explicit_cnt) if (tk_set or macro_cnt or explicit_cnt) else tmpl_cnt
-            if template_instantiations > 0:
-                template_instantiation_source = 'source_scan'
-        top_o_files = dict(sorted(kernel_o_files.items(), key=lambda kv: kv[1], reverse=True)[:8])
-        if kernel_o_count > 0 or template_instantiations > 0:
-            print('KERNEL_BINARY_STATS ' + json.dumps({
-                'count': kernel_o_count,
-                'max_bytes': kernel_o_max_bytes,
-                'sum_bytes': kernel_o_sum_bytes,
-                'max_text_bytes': kernel_o_max_text_bytes,
-                'max_hot_symbol_bytes': max_hot_symbol_bytes,
-                'top_symbols': top_symbols,
-                'template_instantiations': template_instantiations,
-                'template_source': template_instantiation_source,
-                'files': top_o_files,
-            }, sort_keys=True), flush=True)
-    except Exception:
-        top_o_files = {}
+    elf_metrics = _kernel_elf_metrics(repo, lambda line: print(line, flush=True), build_dir=build_dir)
 
     metrics = {
         'layout': 'template',
         'phase_a_cpu_sec': phase_a,
         'soc': soc,
-        'kernel_o_count': kernel_o_count,
-        'kernel_o_max_bytes': kernel_o_max_bytes,
-        'kernel_o_sum_bytes': kernel_o_sum_bytes,
-        'kernel_o_max_text_bytes': kernel_o_max_text_bytes,
-        'kernel_o_files': top_o_files,
-        'max_hot_symbol_bytes': max_hot_symbol_bytes,
-        'top_symbols': top_symbols,
-        'template_instantiations': template_instantiations,
+        **elf_metrics,
     }
     if cfg.get('build_only'):
         metrics['build_only'] = True
@@ -1712,6 +1602,12 @@ def _stream_remote(script: str, cfg: dict, destination: Path, log_basename: str,
                 print(line, end="", flush=True)
         return proc.wait(), remote_metrics
 
+KERNEL_BINARY_METRIC_KEYS = (
+    "kernel_o_count", "kernel_o_max_bytes", "kernel_o_sum_bytes", "kernel_o_max_text_bytes",
+    "kernel_o_files", "max_hot_symbol_bytes", "top_symbols", "template_instantiations",
+)
+
+
 def run_3phase_validation(
     title: str,
     sha_override: str | None = None,
@@ -1750,10 +1646,9 @@ def run_3phase_validation(
     if supervisor and str(supervisor) not in sys.path:
         sys.path.insert(0, str(supervisor))
     if supervisor and not sync_only:
-        from cli.opsb_core.config import ConfigRepository
-        from cli.opsb_core.device_hosts import cpu_hosts
+        from scheduler.offload_plan import is_cpu_host
 
-        on_cpu = npu_host in cpu_hosts(ConfigRepository.load())
+        on_cpu = is_cpu_host(npu_host)
         if on_cpu and not build_only:
             raise ValueError("NPU timing requires an NPU execution host")
         is_template = (
@@ -1881,8 +1776,7 @@ def run_3phase_validation(
         )
         for k in (
             "phase_a_cpu_sec", "npu_exec_sec", "timing_source", "verified", "soc", "build_only",
-            "kernel_o_count", "kernel_o_max_bytes", "kernel_o_sum_bytes", "kernel_o_max_text_bytes",
-            "kernel_o_files", "max_hot_symbol_bytes", "top_symbols", "template_instantiations",
+            *KERNEL_BINARY_METRIC_KEYS,
         ):
             if template_metrics.get(k) is not None:
                 result[k] = template_metrics[k]
@@ -1931,9 +1825,7 @@ def run_3phase_validation(
     for k in (
         "phase_a_cpu_sec", "phase_b_die_sec", "phase_c_cpu_sec", "hold_sec",
         "npu_exec_sec", "acl_host_sec", "arena_cases_inproc",
-        "kernel_o_count", "kernel_o_max_bytes", "kernel_o_sum_bytes", "kernel_o_max_text_bytes",
-        "kernel_o_files", "max_hot_symbol_bytes", "top_symbols",
-        "template_instantiations",
+        *KERNEL_BINARY_METRIC_KEYS,
         "first_iter_us", "cold_3run_mean_us", "cold_spread_median_us", "cold3", "cold3_stats",
     ):
         if k in remote_metrics and remote_metrics[k] is not None:

@@ -4,6 +4,7 @@ from __future__ import annotations
 import dataclasses
 import datetime
 import json
+import os
 import pathlib
 import subprocess
 import sys
@@ -11,10 +12,12 @@ import tempfile
 import unittest
 from unittest import mock
 
+import pytest
+
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2]))
 
-from cli.opsb_core.device_env import device_text  # noqa: E402
 from scheduler import submit_intent  # noqa: E402
+from opsb_core.device_env import device_text  # noqa: E402
 from scheduler.estimator import ScoreEstimate, ScoreEstimator, _normal_cdf  # noqa: E402
 from scheduler.gate import (  # noqa: E402
     GATE_SWITCHES, GateConfig, STAGE_NEXT_STEPS, StageResult, SubmissionGate, with_next_step,
@@ -100,6 +103,70 @@ def _pass_row(sha: str, score: float, *, when: str, title: str = "IntOp", sid: s
            "submission_id": sid or f"sid-{sha[:5]}-{when}", "submitted_at": when, "queued_at": when}
     row.update(extra)
     return row
+
+
+def _write_online_pass(ws: pathlib.Path, source: str, when: str | None) -> None:
+    evidence = ws / "results" / "scoring-evidence"
+    evidence.mkdir(parents=True)
+    row = {"title": "IntOp", "sha": BASE, "status": "Pass"}
+    if source == "score-table":
+        if when is not None:
+            row["at"] = when
+        (evidence / "my-score-table.json").write_text(json.dumps([row]), encoding="utf-8")
+        return
+    row["submission_id"] = "official-pass"
+    if source != "unscored-receipt":
+        row["score"] = 50.0
+    if when is not None:
+        row["finished_at" if source == "finished-receipt" else "submitted_at"] = when
+    (evidence.parent / "submit-queue-outcome.jsonl").write_text(json.dumps(row) + "\n", encoding="utf-8")
+
+
+REPLAY_CUTOFF = datetime.datetime(2026, 11, 26, 12, tzinfo=UTC)
+
+
+@pytest.mark.parametrize("source", ["scored-receipt", "unscored-receipt", "finished-receipt", "score-table"])
+@pytest.mark.parametrize("when, code", [
+    ("2026-11-26T12:01:00Z", "NO_VALIDATION_RECORD"),
+    ("2026-11-26T13:00:00+01:00", "NO_VALIDATION_RECORD"),
+    (None, "NO_VALIDATION_RECORD"),
+    ("unknown", "NO_VALIDATION_RECORD"),
+    ("2026-11-26T11:59:00", "NO_VALIDATION_RECORD"),
+    ("2026-11-26T11:59:00Z", "ONLINE_PASS"),
+])
+def test_online_pass_requires_prior_dated_evidence_for_replay(tmp_path, source, when, code):
+    _write_online_pass(tmp_path, source, when)
+    gate = SubmissionGate(tmp_path)
+    assert gate.evaluate_safety("IntOp", BASE, REPLAY_CUTOFF, allow_online_pass=True).code == code
+    assert gate.evaluate_safety("IntOp", BASE, allow_online_pass=True).code == "ONLINE_PASS"
+    collision = BASE[:7] + OTHER[7:]
+    assert gate.evaluate_safety("IntOp", collision, allow_online_pass=True).code == "NO_VALIDATION_RECORD"
+
+
+@pytest.mark.parametrize("request_options", [{"force": True}, {"intent": "restore"}])
+def test_gate_replay_cannot_use_a_future_pass_to_clear_safety(tmp_path, request_options):
+    (tmp_path / "opsb.workspace.json").write_text(json.dumps({
+        "problems": [{"title": "IntOp", "path": "IntOp"}],
+    }), encoding="utf-8")
+    _write_online_pass(tmp_path, "scored-receipt", "2026-11-26T12:01:00Z")
+    gate = SubmissionGate(tmp_path, config=GateConfig(submit_intents=True))
+
+    verdict = gate._evaluate_impl("IntOp", BASE, as_of=REPLAY_CUTOFF, **request_options)
+    assert verdict.stages[0].code == "NO_VALIDATION_RECORD"
+    assert not verdict.approved
+
+
+@pytest.mark.parametrize("submitted_at, code", [
+    ("2026-11-26T11:59:00Z", "ONLINE_PASS"),
+    ("2026-11-26T12:01:00Z", "SAFETY_OK"),
+])
+def test_gate_replay_uses_submission_clock_and_local_validation_fallback(tmp_path, submitted_at, code):
+    ws, title, sha = _make_workspace(tmp_path, receipts=[
+        _pass_row("@cand", 50.0, when=submitted_at, finished_at="2026-11-26T12:02:00Z"),
+    ], validated=())
+    gate = SubmissionGate(ws)
+    result = gate.evaluate_safety(title, sha, REPLAY_CUTOFF, allow_online_pass=True)
+    assert result.passed and result.code == code
 
 
 def _verdict(root: pathlib.Path, *, intent: str = "exploit", estimate: ScoreEstimate | None = None,
@@ -421,6 +488,29 @@ class OpeningWindowTest(unittest.TestCase):
 
 
 class CalibrationExclusionTest(unittest.TestCase):
+    def test_queue_lookup_tracks_journal_replacement_and_keeps_exact_claim_priority(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            ws, title, sha = _make_workspace(pathlib.Path(td))
+            queue = submit_intent.queue_path(ws)
+            first = {"title": title, "sha": sha, "queued_at": "1", "force": True, "intent": "probe"}
+            second = {**first, "queued_at": "2", "force": False, "intent": "restore"}
+            queue.write_text("".join(json.dumps(row) + "\n" for row in (first, second)))
+            historical = {"title": title, "sha": sha, "queued_at": "1"}
+            self.assertEqual(submit_intent.calibration_marks(ws, historical), {"excluded": True, "intent": "probe"})
+            fallback = {"title": title, "sha": sha}
+            self.assertEqual(submit_intent.calibration_marks(ws, fallback), {"excluded": False, "intent": "restore"})
+
+            version = queue.stat()
+            replacement = queue.with_suffix(".new")
+            replacement.write_text("".join(json.dumps({**row, "sha": BASE}) + "\n" for row in (first, second)))
+            os.utime(replacement, ns=(version.st_atime_ns, version.st_mtime_ns))
+            replacement.replace(queue)
+            updated = queue.stat()
+            self.assertEqual((updated.st_mtime_ns, updated.st_size), (version.st_mtime_ns, version.st_size))
+            self.assertEqual(submit_intent.calibration_marks(ws, historical), {"excluded": False, "intent": "exploit"})
+            self.assertEqual(submit_intent.calibration_marks(ws, {**historical, "sha": BASE}),
+                             {"excluded": True, "intent": "probe"})
+
     def test_forced_receipts_leave_the_estimator_residuals(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             forced = _pass_row(BASE, 55.0, when="2026-11-20T00:00:00Z", force=True)
@@ -444,12 +534,10 @@ class CalibrationExclusionTest(unittest.TestCase):
             for one in (BASE, OTHER):
                 (ws / "results" / title / one / "bench-runs").mkdir(parents=True)
             estimator = ScoreEstimator(ws)
-            try:
-                submit_intent.EXCLUDE_FORCED = False
-                with mock.patch.object(estimator, "_replay_projection", return_value={"projected": 40.0}):
-                    rows = estimator._receipt_residuals()
-            finally:
-                submit_intent.EXCLUDE_FORCED = True
+            with mock.patch.object(estimator, "_replay_projection", return_value={"projected": 40.0}):
+                self.assertEqual(estimator.prediction_confidence(title)["n_eff"], 1.0)
+                rows = estimator._receipt_residuals(exclude_forced=False)
+                self.assertEqual(estimator.prediction_confidence(title)["n_eff"], 1.0)
             self.assertEqual(sorted(r["residual"] for r in rows), [14.0, 15.0])
             self.assertIn("calibration_excludes_forced", GATE_SWITCHES)
 
@@ -570,7 +658,7 @@ class GateViewTest(unittest.TestCase):
         }
 
     def test_probe_and_restore_codes_get_their_badge_and_next_step(self) -> None:
-        from cli.opsb_core.services import gate_view
+        from opsb_core.services import gate_view
 
         probe = self._verdict_dict("PROBE_INTENT", tag="PROBE", next_step="roll back with x")
         self.assertEqual(gate_view.badge(probe), "PROBE")
@@ -581,7 +669,7 @@ class GateViewTest(unittest.TestCase):
         self.assertEqual(gate_view.badge(critical), "CRITICAL RESTORE")
 
     def test_a_held_restore_reads_as_a_hold(self) -> None:
-        from cli.opsb_core.services import gate_view
+        from opsb_core.services import gate_view
 
         held = self._verdict_dict("RESTORE_INTENT", tag="HOLD_LOW_GAIN", passed=False)
         self.assertEqual(gate_view.badge(held), "HOLD: LOW GAIN")

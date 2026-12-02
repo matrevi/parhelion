@@ -27,32 +27,6 @@ enum SubmissionKey {
     }
 }
 
-struct LaunchingSubmission: Equatable {
-    let key: String
-    let title: String
-    let sha: String
-    let shortSha: String
-    let startedEpoch: Double
-    let expiresAt: Date
-
-    func asActiveItem() -> ActiveSubmissionItem {
-        ActiveSubmissionItem(
-            id: "launching-\(key)",
-            title: title,
-            sha: sha,
-            shortSha: shortSha,
-            phase: "launching",
-            accountId: "primary",
-            accountLabel: "Launching",
-            remoteSubmissionId: nil,
-            remoteJudgeId: nil,
-            remoteStatus: nil,
-            startedEpoch: startedEpoch,
-            elapsedSec: 0
-        )
-    }
-}
-
 /// Hot/cold reconciliation state machine (kept out of `HotTelemetryStore` to keep it lightweight).
 extension ContestStore {
     /// Keys the hot pipeline currently reports as inflight/active.
@@ -68,13 +42,9 @@ extension ContestStore {
         return live
     }
 
-    /// All keys currently owned by the active submission deck (live + launching + settling).
+    /// All live and settling keys currently owned by the active submission deck.
     func activeDeckKeys(_ pipe: LivePipelineState?) -> Set<String> {
-        let now = Date()
-        let activeLaunching = launchingSubmits.values.filter { $0.expiresAt > now }.map(\.key)
-        return liveInflightKeys(pipe)
-            .union(settlingInflightKeys)
-            .union(activeLaunching)
+        liveInflightKeys(pipe).union(settlingInflightKeys)
     }
 
     /// Called for every accepted hot frame. A key that leaves the hot inflight set enters
@@ -93,8 +63,6 @@ extension ContestStore {
         settlingSince = settlingSince.filter { now.timeIntervalSince($0.value) < 45 }
         hotLiveInflightKeys = live
 
-        let remainingLaunching = launchingSubmits.filter { !live.contains($0.key) && $0.value.expiresAt > now }
-        if remainingLaunching != launchingSubmits { launchingSubmits = remainingLaunching }
         publishSettling()
     }
 
@@ -131,28 +99,7 @@ extension ContestStore {
         settlingSince = [:]
         lastActiveByKey = [:]
         if !settlingInflightKeys.isEmpty { settlingInflightKeys = [] }
-        if !launchingSubmits.isEmpty { launchingSubmits = [:] }
         clearAutoConsumerOverride()
-    }
-
-    // MARK: - Optimistic submit launch
-
-    func markLaunching(problem: String, sha: String) {
-        let now = Date()
-        let shortSha = String(sha.prefix(7))
-        let key = SubmissionKey.make(problem, sha)
-        launchingSubmits[key] = LaunchingSubmission(
-            key: key,
-            title: problem,
-            sha: sha,
-            shortSha: shortSha,
-            startedEpoch: now.timeIntervalSince1970,
-            expiresAt: now.addingTimeInterval(25.0)
-        )
-    }
-
-    func clearLaunching(_ key: String) {
-        if launchingSubmits[key] != nil { launchingSubmits[key] = nil }
     }
 
     // MARK: - Optimistic auto-consumer toggle

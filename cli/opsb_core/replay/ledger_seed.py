@@ -20,9 +20,9 @@ import re
 from typing import Any
 
 from ..ledger import auto, checkpoint, gitref, store, summary
+from ..ledger.checkpoint import CHECKPOINT_TAIL
 from . import actions, probes
-from .loader import SEED_PREFIX, ToolCall, Turn
-from .seeds import CHECKPOINT_TAIL, CutContext, register
+from .loader import SEED_PREFIX, CutContext, ToolCall, Turn
 
 RECEIPT_LINE = re.compile(r"^(?P<title>\S+) (?P<sha>[0-9a-f]{7,40}) · (?P<status>[A-Za-z ]+?) · score (?P<score>\S+) · "
                           r"submission (?P<sid>\S+)", re.M)
@@ -110,6 +110,3 @@ def build_ledger_core(ctx: CutContext) -> str:
     keep = checkpoint.build(_card(ctx.cut.seed), _stage(before), checkpoint.SEED_BUDGET_DEFAULT)
     parts = [f"{SEED_PREFIX} and await the next task.", ctx.cut.handoff, block, "Last reported result:\n" + keep]
     return "\n".join(p for p in parts if p)
-
-
-register("ledger_core", build_ledger_core)

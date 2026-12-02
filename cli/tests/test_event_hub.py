@@ -7,6 +7,7 @@ import http.client
 import json
 import os
 import statistics
+import subprocess
 import sys
 import threading
 import time
@@ -15,10 +16,6 @@ from pathlib import Path
 from unittest import mock
 
 import pytest
-
-CLI_DIR = Path(__file__).resolve().parents[1]
-if str(CLI_DIR) not in sys.path:
-    sys.path.insert(0, str(CLI_DIR))
 
 from opsb_core.agents import event_hub as eh  # noqa: E402
 from opsb_core.agents.manager import AgentMeshManager  # noqa: E402
@@ -276,40 +273,91 @@ def _post(port: int, path: str, payload: dict, timeout: float = 15) -> tuple[int
     return resp.status, body
 
 
-def test_daemon_http_routes_and_proxy_fallback(env) -> None:
-    from opsb_core.daemon.npu_stream import NpuStreamManager
+@pytest.fixture()
+def daemon_http(env):
     from opsb_core.daemon.server import OpsbDaemonRuntime, _make_handler, _ThreadingHTTPServer
+
     ws, mgr, store = env
-    with mock.patch.object(NpuStreamManager, "start", return_value=None), \
-            mock.patch.object(NpuStreamManager, "stop", return_value=None):
-        runtime = OpsbDaemonRuntime(workspace=ws, ssh_host="npu", port=0, token="tok")
-        runtime.agent_mesh = mgr
-        bind_daemon_agent_manager(mgr)
-        stop = threading.Event()
-        server = _ThreadingHTTPServer(("127.0.0.1", 0), _make_handler(runtime, stop))
-        port = int(server.server_address[1])
-        threading.Thread(target=server.serve_forever, daemon=True).start()
+    runtime = OpsbDaemonRuntime(workspace=ws, ssh_host="npu", port=0, token="tok")
+    runtime.agent_mesh = mgr
+    bind_daemon_agent_manager(mgr)
+    stop = threading.Event()
+    with _ThreadingHTTPServer(("127.0.0.1", 0), _make_handler(runtime, stop)) as server:
+        runtime.port = server.server_address[1]
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
         try:
-            status, first = _post(port, "/v1/events/wait", {"workspace": str(ws), "timeout": 0.1})
-            assert status == 200 and first["changed"] is False
-            threading.Timer(0.3, lambda: (store.append_message("dee-bbbbbb", "worker_to_orch", "result", "ok"),
-                                          mgr._notify())).start()
-            status, got = _post(port, "/v1/events/wait", {"workspace": str(ws), "since": first["rev"], "timeout": 10})
-            assert status == 200 and got["changed"] and "dee-bbbbbb result: ok" in got["events"][0]
-            rid = _record(ws, "finished")
-            status, view = _post(port, "/v1/events/test_wait", {"workspace": str(ws), "request_id": rid, "wait_sec": 5})
-            assert status == 200 and view["status"] == "finished"
-            assert _post(port, "/v1/events/test_wait", {"workspace": str(ws)})[0] == 400
-            # A stdio process proxies to the daemon; a daemon without the route returns 404 -> local fallback.
-            bind_daemon_agent_manager(None)
-            state = {"port": port, "token": "tok"}
-            with mock.patch.dict(os.environ, {"PARHELION_DISABLE_DAEMON_PROXY": "0"}), \
-                    mock.patch("opsb_core.daemon.server.read_daemon_state", return_value=state), \
-                    mock.patch("opsb_core.daemon.server.probe_daemon_health", return_value={"ok": True}):
-                proxied = call_tool("wait", {"timeout": 0.1}, ws, role="orchestrator")
-                assert proxied["rev"].split(":")[0] == mgr.event_hub(ws).boot_id
-                assert handlers_agents._proxy_daemon("POST", "/v1/events/absent", ws, {}, missing_ok=True) is None
+            yield ws, mgr, store, runtime.port
         finally:
             stop.set()
             server.shutdown()
-            server.server_close()
+            thread.join()
+
+
+def test_daemon_http_wait_routes(daemon_http) -> None:
+    ws, mgr, store, port = daemon_http
+    status, first = _post(port, "/v1/events/wait", {"workspace": str(ws), "timeout": 0.1})
+    assert status == 200 and first["changed"] is False
+    threading.Timer(0.3, lambda: (store.append_message("dee-bbbbbb", "worker_to_orch", "result", "ok"),
+                                  mgr._notify())).start()
+    status, got = _post(port, "/v1/events/wait", {"workspace": str(ws), "since": first["rev"], "timeout": 10})
+    assert status == 200 and got["changed"] and "dee-bbbbbb result: ok" in got["events"][0]
+    rid = _record(ws, "finished")
+    status, view = _post(port, "/v1/events/test_wait", {"workspace": str(ws), "request_id": rid, "wait_sec": 5})
+    assert status == 200 and view["status"] == "finished"
+    assert _post(port, "/v1/events/test_wait", {"workspace": str(ws)})[0] == 400
+
+
+def test_stdio_proxy_does_not_load_daemon_runtime(daemon_http) -> None:
+    ws, mgr, _, port = daemon_http
+    home = ws.parent / "home"
+    home.mkdir(exist_ok=True)
+    (home / "daemon.json").write_text(json.dumps({"pid": os.getpid(), "port": port, "token": "tok"}))
+    cli_dir = Path(__file__).resolve().parents[1]
+    script = """
+import io
+import json
+import sys
+from pathlib import Path
+
+sys.path.insert(0, sys.argv[1])
+from opsb_core.mcp import serve_stdio
+from opsb_core.mcp.handlers_agents import _proxy_daemon
+
+workspace = Path(sys.argv[2]) / "results" / ".."
+request = {"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+           "params": {"name": "wait", "arguments": {"timeout": 0.1}}}
+reply = io.StringIO()
+assert serve_stdio(workspace, stdin=io.StringIO(json.dumps(request)), stdout=reply) == 0
+result = json.loads(reply.getvalue())["result"]
+assert not result["isError"], result
+view = json.loads(result["content"][0]["text"])
+assert view["rev"].split(":")[0] == sys.argv[3], view
+
+missing = "/v1/events/absent"
+assert _proxy_daemon("POST", missing, workspace, {}, missing_ok=True) is None
+try:
+    _proxy_daemon("POST", missing, workspace, {})
+except RuntimeError as exc:
+    assert str(exc) == f"not found: {missing}", exc
+else:
+    raise AssertionError("missing route did not propagate a daemon error")
+
+assert "opsb_core.daemon.hot_reload" in sys.modules
+assert "opsb_core.daemon.client" in sys.modules
+runtime = {"opsb_core.daemon.server", "opsb_core.daemon.agent_routes", "opsb_core.daemon.state_cache"}
+assert not runtime.intersection(sys.modules), runtime.intersection(sys.modules)
+
+from opsb_core.daemon import get_daemon_status
+from opsb_core.daemon.server import get_daemon_status as server_get_status
+assert get_daemon_status is server_get_status
+assert get_daemon_status()["running"]
+"""
+    result = subprocess.run(
+        [sys.executable, "-I", "-c", script, str(cli_dir), str(ws), mgr.event_hub(ws).boot_id],
+        cwd=cli_dir.parent,
+        env={**os.environ, "PARHELION_HOME": str(home), "PARHELION_DISABLE_DAEMON_PROXY": "0",
+             "OPSB_MCP_HOT_RELOAD": "1", "no_proxy": "127.0.0.1"},
+        capture_output=True, text=True, timeout=15,
+    )
+    assert result.returncode == 0, result.stderr

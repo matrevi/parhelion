@@ -15,9 +15,6 @@ from unittest import mock
 import pytest
 
 CLI_DIR = Path(__file__).resolve().parents[1]
-if str(CLI_DIR) not in sys.path:
-    sys.path.insert(0, str(CLI_DIR))
-
 from opsb_core.ledger import auto, checkpoint, gitref, handoff, model, rows as builders, store, summary, view  # noqa: E402
 
 DIGEST = {

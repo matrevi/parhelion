@@ -18,12 +18,6 @@ struct SupervisorSnapshot: Codable {
         case submissionQueue = "submission_queue"
         case npu, auth, skills, workspaces, language
     }
-
-    func updatingNpu(_ newNpu: NpuTelemetry) -> SupervisorSnapshot {
-        var copy = self
-        copy.npu = newNpu
-        return copy
-    }
 }
 
 struct ContestSummary: Codable {

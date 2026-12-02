@@ -1,9 +1,22 @@
-"""Git metadata reader: refs and HEAD straight from the files (<0.1ms), one bounded subprocess for ancestry."""
+"""Read Git refs and HEAD directly and run bounded Git commands."""
 from __future__ import annotations
 
 import subprocess
 import time
 from pathlib import Path
+
+
+GIT_TIMEOUT_SEC = 5.0
+
+
+def git_out(repo: Path | str, *args: str, stdin: str | None = None) -> str | None:
+    """Return Git stdout on success, or None when the command fails or times out."""
+    try:
+        proc = subprocess.run(["git", "-C", str(repo), *args], input=stdin, capture_output=True, text=True,
+                              timeout=GIT_TIMEOUT_SEC, stdin=None if stdin is not None else subprocess.DEVNULL)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return proc.stdout if proc.returncode == 0 else None
 
 
 def read_head_fast(repo_dir: Path) -> tuple[str, int | None, str]:

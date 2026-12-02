@@ -1,12 +1,11 @@
 """Orphan `submission-receipt.json` discovery, session resolution & title recency helpers (V3-028)."""
 from __future__ import annotations
 
-import json
 from pathlib import Path
 from typing import Any
 
 from ..config import parse_iso, read_json, read_jsonl, utc_now
-from ..device_env import device_text
+from .auth_service import read_cookie_session
 from .judge_score_fetch import TERMINAL_JUDGE_STATUSES
 
 
@@ -17,24 +16,6 @@ def _account_labels_map() -> dict[str, str]:
         return {str(a["id"]): str(a.get("label") or a["id"]) for a in list_judge_accounts() if a.get("id")}
     except Exception:
         return {}
-
-
-def read_cookie_session(session_file: Path) -> tuple[str, str, str] | None:
-    """Read `(base_url, cookie_header, user_id)` from a saved Judge session JSON."""
-    if not session_file.is_file():
-        return None
-    try:
-        data = json.loads(session_file.read_text(encoding="utf-8"))
-    except Exception:
-        return None
-    base = str(data.get("base_url") or device_text("judge_base")).rstrip("/")
-    uid = str(data.get("user_id") or "")
-    cookies = [
-        f"{r['name']}={r['value']}"
-        for r in (data.get("cookies") or [])
-        if isinstance(r, dict) and r.get("name") and r.get("value") is not None
-    ]
-    return (base, "; ".join(cookies), uid) if cookies else None
 
 
 def resolve_sessions_for_account(account_id: str) -> list[tuple[str, str, str]]:
@@ -113,22 +94,30 @@ def find_orphan_receipts(
         dt = parse_iso(submitted_at)
         if not dt:
             continue
-        if max_age_hours > 0 and (now - dt).total_seconds() > max_age_hours * 3600.0:
+        discovered_at = parse_iso(rd.get("recovered_at")) if rd.get("intent") == "restore" else None
+        age_from = discovered_at if discovered_at and discovered_at.tzinfo else dt
+        if max_age_hours > 0 and (now - age_from).total_seconds() > max_age_hours * 3600.0:
             continue
         title = r_file.parents[1].name
         sha = str(rd.get("validated_commit") or r_file.parent.name).strip()
         aid = str(rd.get("account_id") or "primary").strip() or "primary"
-        s7 = sha[:7].lower()
-        q_match = next(
-            (q for q in reversed(q_rows) if q.get("title") == title and str(q.get("sha") or "").lower().startswith(s7)),
-            None,
-        )
+        sha_lower = sha.lower()
+        queued_at = rd.get("queued_at")
+        q_match = None
+        for q in reversed(q_rows):
+            q_sha = str(q.get("sha") or "").lower()
+            if q.get("title") != title or not q_sha.startswith(sha_lower[:7]):
+                continue
+            if queued_at and (q.get("queued_at") != queued_at or not sha_lower.startswith(q_sha)):
+                continue
+            q_match = q
+            break
         seen_sids.add(sid)
         row: dict[str, Any] = {
             "title": title,
             "sha": sha,
             "note": str((q_match or {}).get("note") or "reconciled from orphan submission receipt"),
-            "queued_at": str((q_match or {}).get("queued_at") or submitted_at),
+            "queued_at": str(queued_at or (q_match or {}).get("queued_at") or submitted_at),
             "submitted_at": submitted_at,
             "submission_id": sid,
             "account_id": aid,
@@ -140,6 +129,10 @@ def find_orphan_receipts(
             row["estimated_score"] = q_match["estimated_score"]
         if (q_match or {}).get("force") is not None:
             row["force"] = bool(q_match["force"])
+        if queued_at and q_match and q_match.get("agent_id"):
+            row["agent_id"] = q_match["agent_id"]
+        if rd.get("intent"):
+            row["intent"] = rd["intent"]
         orphans.append(row)
 
     orphans.sort(key=lambda r: str(r.get("submitted_at") or ""), reverse=True)

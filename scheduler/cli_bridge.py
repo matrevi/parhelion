@@ -36,6 +36,7 @@ from . import candidate_archive, case_map, close_sweep, judge_align_cmd, judge_c
 from .npu_scheduler import NpuTaskScheduler
 from .parhelion_paths import (
     atomic_write_json,
+    detect_default_workspace,
     ensure_workspace_data_dirs,
     get_parhelion_home,
     read_json_safe,
@@ -47,35 +48,7 @@ from .parhelion_paths import (
 )
 
 
-def _dev(key: str, default: str = "") -> str:
-    """Deployment setting from `~/.parhelion/config.json` ("device").
-
-    `scheduler` may be imported without the CLI package on `sys.path`, so the
-    accessor is imported lazily and a missing CLI falls back to the neutral default.
-    """
-    try:
-        from cli.opsb_core.device_env import device_text
-        return device_text(key) or default
-    except Exception:
-        return default
-
-
-def _detect_default_workspace() -> pathlib.Path:
-    env_ws = os.environ.get("OPSB_WORKSPACE")
-    if env_ws:
-        return pathlib.Path(env_ws).expanduser().resolve()
-    cwd = pathlib.Path.cwd().resolve()
-    legacy_manifest = pathlib.Path(_dev("work_prefix")) / "problems.json"
-    for anc in [cwd, *cwd.parents]:
-        if (anc / "opsb.workspace.json").is_file() or (anc / legacy_manifest).is_file():
-            return anc
-    candidate = pathlib.Path(__file__).resolve().parents[2]
-    if (candidate / legacy_manifest).is_file():
-        return candidate
-    return cwd
-
-
-DEFAULT_WORKSPACE = _detect_default_workspace()
+DEFAULT_WORKSPACE = detect_default_workspace()
 PACKAGE_DIR = pathlib.Path(__file__).resolve().parent
 DEFAULT_STATE_DIR = workspace_state_dir(DEFAULT_WORKSPACE)
 
@@ -84,25 +57,11 @@ def _utc_now() -> str:
     return datetime.datetime.now(datetime.timezone.utc).isoformat()
 
 
-def _read_jsonl(path: pathlib.Path) -> list[dict[str, Any]]:
-    if not path.is_file():
-        return []
-    out: list[dict[str, Any]] = []
-    for line in path.read_text(errors="replace").splitlines():
-        if line.strip():
-            try:
-                out.append(json.loads(line))
-            except ValueError:
-                continue
-    return out
-
-
 def _pending_queue_row(workspace: pathlib.Path, title: str, sha: str) -> dict[str, Any] | None:
     """The queue row of (title, sha) still waiting for a verdict, if any: when queued and how."""
-    results = workspace / "results"
     finished = {(o.get("title"), (o.get("sha") or "")[:7], o.get("queued_at"))
-                for o in _read_jsonl(results / "submit-queue-outcome.jsonl")}
-    rows = [q for q in _read_jsonl(results / "submit-queue.jsonl")
+                for o in receipts.journal_rows(receipts.ledger_path(workspace))}
+    rows = [q for q in submit_intent.queue_rows(workspace)
             if q.get("title") == title and (q.get("sha") or "")[:7] == sha[:7]
             and (title, sha[:7], q.get("queued_at")) not in finished]
     if not rows:
@@ -114,7 +73,7 @@ def _pending_queue_row(workspace: pathlib.Path, title: str, sha: str) -> dict[st
 
 def _append_jsonl(path: pathlib.Path, record: dict[str, Any]) -> bool:
     if path.name == "submit-queue.jsonl":
-        from cli.opsb_core.services.queue_service import enqueue_once
+        from opsb_core.services.queue_service import enqueue_once
         return enqueue_once(path.parent.parent, record)
     path.parent.mkdir(parents=True, exist_ok=True)
     line = json.dumps(sanitize_json_value(record), ensure_ascii=False, allow_nan=False) + "\n"
@@ -258,6 +217,10 @@ class SchedulerEngine:
         self.state_file = self.state_dir / "scheduler_state.json"
         self.npu_host = npu_host
         self._state_corrupt: bool = False
+        self._load_policy()
+        self.refresh_models()
+
+    def _load_policy(self) -> None:
         self._raw_state = self._load_state()
         cfg_dict = dict(self._raw_state.get("config", {}))
         ph_sched = read_parhelion_scheduler_config()
@@ -280,7 +243,6 @@ class SchedulerEngine:
         self.overrides: dict[str, dict[str, Any]] = dict(self._raw_state.get("overrides", {}))
         self.held_items: dict[str, dict[str, Any]] = dict(self._raw_state.get("held_items", {}))
         self.verified_escapes: dict[str, dict[str, Any]] = dict(self._raw_state.get("verified_escapes", {}))
-        self.refresh_models()
 
     def refresh_models(self) -> None:
         # Capture before loading the model so a concurrent receipt or board update invalidates the next view.
@@ -447,6 +409,46 @@ class SchedulerEngine:
                         out[k] = ts
         return out
 
+    def _classify_queue_records(
+        self,
+        queue_rows: list[dict[str, Any]],
+        outcomes: list[dict[str, Any]],
+        skipped_short: dict[tuple[str, str], str],
+    ) -> tuple[set[tuple[str, str]], list[tuple[str, str, dict[str, Any]]]]:
+        """Return completed commit keys and pending claims in journal order."""
+        done_exact = {
+            (row["title"],
+             (row.get("canonical_sha") or resolve_sha(self.workspace, row["title"], row.get("sha"))).lower(),
+             row.get("queued_at"))
+            for row in outcomes
+        }
+        done_sha = {(title, sha) for title, sha, _ in done_exact}
+        pending = []
+        for row in queue_rows:
+            title = row.get("title", "")
+            sha = resolve_sha(self.workspace, title, row.get("sha")).lower()
+            queued_at = row.get("queued_at")
+            forced = bool(row.get("force"))
+            restore = submit_intent.is_restore_claim(row, enabled=self.config.submit_intents)
+            if (title, sha, queued_at) in done_exact:
+                continue
+            if restore and any(submit_intent.exact_claim_outcomes(self.workspace, title, sha, queued_at)):
+                continue  # A richer row for the same submission ID can supersede the attempt in history.
+            skip_ts = skipped_short.get((title, sha[:7])) if len(sha) >= 7 else None
+            if skip_ts is not None and (not (forced or restore) or skip_ts >= str(queued_at or "")):
+                continue
+            if not (forced or restore) and (title, sha) in done_sha:
+                continue
+            pending.append((title, sha, row))
+        return done_sha, pending
+
+    def _evaluate_pending_claim(self, title: str, sha: str, row: dict[str, Any]):
+        restore = submit_intent.is_restore_claim(row, enabled=self.config.submit_intents)
+        return self.gate.evaluate(
+            title=title, sha=sha, speedup=row.get("speedup"), note=row.get("note", ""),
+            force=bool(row.get("force")) and not restore, intent="restore" if restore else "exploit",
+        )
+
     def _candidate_archive(self, unsubmitted: list[dict[str, Any]], queue: list[dict[str, Any]]) -> dict[str, Any]:
         """Offer every gate verdict seen in this status pass to the top-K archive (R12)."""
         offered = list(unsubmitted)
@@ -543,16 +545,15 @@ class SchedulerEngine:
     def build_submit_queue_view(self, limit_history: int = 25, *, quota: QuotaStatus | None = None) -> list[dict[str, Any]]:
         """Build unified `submit_queue` items with canonical `status_tag` and gate telemetry."""
         results = self.workspace / "results"
-        q_rows = _read_jsonl(results / "submit-queue.jsonl")
+        q_rows = submit_intent.queue_rows(self.workspace)
         outcomes = self.estimator.outcomes
         skipped_short = self._skipped_short_map()
         history_cache = _QueueViewCache(self.state_dir / "history_est_cache.json", 250)
         held_cache = _QueueViewCache(self.state_dir / "held_verdict_cache.json", 200)
         pending_cache = _QueueViewCache(self.state_dir / "pending_verdict_cache.json", 64)
         excludes_forced = bool(self.gate.config.calibration_excludes_forced)
-        submit_intent.EXCLUDE_FORCED = excludes_forced
         # Older receipts can get their intent and force flags from the queue.
-        calibration_marks = tuple(submit_intent.calibration_marks(self.workspace, row)
+        calibration_marks = tuple(submit_intent.calibration_marks(self.workspace, row, exclude_forced=excludes_forced)
                                   for row in outcomes if row.get("status") == "Pass")
         shared_sig = (str(self.workspace), self._queue_model_sig, _queue_model_evidence(results),
                       calibration_marks)
@@ -610,9 +611,9 @@ class SchedulerEngine:
                     in_window.setdefault(row.get("title", ""), []).append(index)
             return gate_cfg_sig, in_window
 
-        def verdict_evidence(title: str, sha: str) -> tuple[Any, ...]:
+        def verdict_evidence(title: str, sha: str, *, restore: bool = False) -> tuple[Any, ...]:
             gate_cfg_sig, in_window = gate_evidence()
-            intent = submit_intent.queued_intent(self.workspace, title, sha)
+            intent = "restore" if restore else submit_intent.queued_intent(self.workspace, title, sha)
             budget = None
             if intent == "probe" and self.config.submit_intents:
                 budget = submit_intent.probe_budget(self.workspace, title, self.config, outcomes, exclude_sha=sha)
@@ -620,50 +621,23 @@ class SchedulerEngine:
             return (shared_sig, estimate_evidence(title, sha), self.estimator.snapshot.get(title),
                     gate_cfg_sig, in_window.get(title), self.gate._find_override(title, sha), intent, budget)
 
-        # Track pending vs completed queue records
-        done_sha = {
-            (r["title"], (r.get("canonical_sha") or resolve_sha(self.workspace, r["title"], r.get("sha"))).lower())
-            for r in outcomes
-        }
-        done_exact = {
-            (
-                r["title"],
-                (r.get("canonical_sha") or resolve_sha(self.workspace, r["title"], r.get("sha"))).lower(),
-                r.get("queued_at"),
-            )
-            for r in outcomes
-        }
-
         items: list[dict[str, Any]] = []
 
         # 1. Pending items in results/submit-queue.jsonl (deduped by (title, canonical_sha))
+        done_sha, pending = self._classify_queue_records(q_rows, outcomes, skipped_short)
         pending_by_key: dict[tuple[str, str], dict[str, Any]] = {}
-        for rec in q_rows:
-            t = rec.get("title", "")
-            csha = resolve_sha(self.workspace, t, rec.get("sha")).lower()
-            q_at = rec.get("queued_at")
-            if (t, csha, q_at) in done_exact:
-                continue
-            skip_ts = skipped_short.get((t, csha[:7])) if len(csha) >= 7 else None
-            if skip_ts is not None and (not rec.get("force") or skip_ts >= str(q_at or "")):
-                continue
-            if not rec.get("force") and (t, csha) in done_sha:
-                continue
+        for t, csha, rec in pending:
             pk = (t, csha)
             prev_rec = pending_by_key.get(pk)
-            if prev_rec is None:
+            if prev_rec is None or submit_intent.pending_claim_rank(rec) >= submit_intent.pending_claim_rank(prev_rec):
                 pending_by_key[pk] = rec
-            else:
-                prev_rank = (1 if prev_rec.get("force") else 0, str(prev_rec.get("queued_at") or ""))
-                cur_rank = (1 if rec.get("force") else 0, str(q_at or ""))
-                if cur_rank >= prev_rank:
-                    pending_by_key[pk] = rec
 
         pending_items: list[dict[str, Any]] = []
         for (t, csha), rec in sorted(pending_by_key.items()):
             cache_key = json.dumps((t, csha))
+            restore = submit_intent.is_restore_claim(rec, enabled=self.config.submit_intents)
             signature = _cache_signature((
-                verdict_evidence(t, csha), bool(rec.get("force", False)), rec.get("speedup"),
+                verdict_evidence(t, csha, restore=restore), bool(rec.get("force")) and not restore, rec.get("speedup"),
                 rec.get("note", ""), rec.get("intent"), rec.get("queued_at"),
             ))
             cached = pending_cache.get(cache_key, signature)
@@ -674,13 +648,7 @@ class SchedulerEngine:
                 pending_items.append(cached)
                 continue
 
-            verdict = self.gate.evaluate(
-                title=t,
-                sha=csha,
-                speedup=rec.get("speedup"),
-                note=rec.get("note", ""),
-                force=bool(rec.get("force", False)),
-            )
+            verdict = self._evaluate_pending_claim(t, csha, rec)
             est = verdict.estimate
             item = {
                 "queue_state": "PENDING",
@@ -812,6 +780,7 @@ class SchedulerEngine:
                     fast_cached_cal=True,
                     jitter_from_noise=jitter_from_noise,
                     ranking_v2=ranking_v2,
+                    exclude_forced=excludes_forced,
                 )
                 fields = _queue_estimate_fields(est)
                 fields["no_perf_telemetry"] = "no perf telemetry" in est.detail.lower()
@@ -1005,12 +974,12 @@ class SchedulerEngine:
         grace = float(sched.get("auto_request_grace_sec") or 120)
         now = datetime.datetime.now(datetime.timezone.utc)
         results = self.workspace / "results"
-        outcomes = _read_jsonl(results / "submit-queue-outcome.jsonl")
+        outcomes = receipts.journal_rows(receipts.ledger_path(self.workspace))
         if queue is not None:
             busy = {item.get("title") for item in queue if item.get("kind") == "pending"}
         else:
             finished_claims = {(o.get("title"), o.get("sha"), o.get("queued_at")) for o in outcomes}
-            busy = {q.get("title") for q in _read_jsonl(results / "submit-queue.jsonl")
+            busy = {q.get("title") for q in submit_intent.queue_rows(self.workspace)
                     if (q.get("title"), q.get("sha"), q.get("queued_at")) not in finished_claims}
         for o in outcomes:
             done = _parse_iso(o.get("finished_at"))
@@ -1105,7 +1074,7 @@ class SchedulerEngine:
                     q_rec["speedup"] = speedup
                 if agent_id:
                     q_rec["agent_id"] = agent_id
-                if verdict.forced or verdict.is_critical_restore:
+                if verdict.forced or (verdict.is_critical_restore and verdict.intent != "restore"):
                     q_rec["force"] = True
                 enqueued = _append_jsonl(self.workspace / "results" / "submit-queue.jsonl", q_rec)
                 if h_key in self.held_items:
@@ -1352,38 +1321,20 @@ class SchedulerEngine:
 
     def drain(self, once: bool = True, interval_sec: int = 180, dry_run: bool = False) -> dict[str, Any]:
         """Single-consumer WSPT priority drain loop over `results/submit-queue.jsonl`."""
+        interval = max(30, interval_sec)
         while True:
+            if not once and not dry_run:
+                # Gate switches and overrides may change in another process between ticks.
+                self._load_policy()
+                if self._state_corrupt:
+                    print(f"Skipping drain tick: unreadable scheduler state {self.state_file}", file=sys.stderr)
+                    time.sleep(interval)
+                    continue
             self.refresh_models()
-            q_path = self.workspace / "results" / "submit-queue.jsonl"
 
             outcomes = self.estimator.outcomes
             skipped_short = self._skipped_short_map()
-            done_sha = {
-                (r["title"], (r.get("canonical_sha") or resolve_sha(self.workspace, r["title"], r.get("sha"))).lower())
-                for r in outcomes
-            }
-            done_exact = {
-                (
-                    r["title"],
-                    (r.get("canonical_sha") or resolve_sha(self.workspace, r["title"], r.get("sha"))).lower(),
-                    r.get("queued_at"),
-                )
-                for r in outcomes
-            }
-
-            raw_pending: list[dict[str, Any]] = []
-            for rec in _read_jsonl(q_path):
-                t = rec.get("title", "")
-                csha = resolve_sha(self.workspace, t, rec.get("sha")).lower()
-                q_at = rec.get("queued_at")
-                if (t, csha, q_at) in done_exact:
-                    continue
-                skip_ts = skipped_short.get((t, csha[:7])) if len(csha) >= 7 else None
-                if skip_ts is not None and (not rec.get("force") or skip_ts >= str(q_at or "")):
-                    continue
-                if not rec.get("force") and (t, csha) in done_sha:
-                    continue
-                raw_pending.append({**rec, "canonical_sha": csha})
+            _, raw_pending = self._classify_queue_records(submit_intent.queue_rows(self.workspace), outcomes, skipped_short)
 
             # Per-operator inflight mutex: do not drain another commit for an operator already inflight
             inflight_titles: set[str] = set()
@@ -1414,22 +1365,16 @@ class SchedulerEngine:
 
             approved_plan: list[tuple[dict[str, Any], Any]] = []
             held_plan: list[dict[str, Any]] = []
-            for rec in raw_pending:
+            for _, csha, rec in raw_pending:
                 if rec["title"] in inflight_titles:
                     held_plan.append({
                         "title": rec["title"],
-                        "sha": rec["canonical_sha"],
+                        "sha": csha,
                         "status_tag": "INFLIGHT_MUTEX",
                         "gate_reason": f"{rec['title']} already has an active inflight submission; keeping queued",
                     })
                     continue
-                verdict = self.gate.evaluate(
-                    title=rec["title"],
-                    sha=rec["canonical_sha"],
-                    speedup=rec.get("speedup"),
-                    note=rec.get("note", ""),
-                    force=bool(rec.get("force", False)),
-                )
+                verdict = self._evaluate_pending_claim(rec["title"], csha, rec)
                 if verdict.approved:
                     approved_plan.append((rec, verdict))
                 else:
@@ -1491,10 +1436,13 @@ class SchedulerEngine:
             dispatched = []
             if approved_plan:
                 rec, verdict = approved_plan[0]
+                command = [sys.executable, str(PACKAGE_DIR.parent / "cli" / "opsb"),
+                           "queue", "submit-now", verdict.title, verdict.sha,
+                           "--workspace", str(self.workspace), "--note", rec.get("note") or ""]
+                if verdict.intent == "restore" and rec.get("queued_at"):
+                    command.extend(["--queued-at", rec["queued_at"]])
                 proc = subprocess.run(
-                    [sys.executable, str(PACKAGE_DIR.parent / "cli" / "opsb"), "queue", "submit-now",
-                     verdict.title, verdict.sha, "--workspace", str(self.workspace), "--note", rec.get("note") or ""],
-                    stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=30,
+                    command, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=30,
                 )
                 if not proc.stdout.strip():
                     raise RuntimeError(proc.stderr.strip() or "submit dispatcher returned no result")
@@ -1507,7 +1455,7 @@ class SchedulerEngine:
                     "submitted": dispatched,
                     "held_or_rejected": held_plan,
                 }
-            time.sleep(max(30, interval_sec))
+            time.sleep(interval)
 
     def calibrate(self, title: str | None = None) -> dict[str, Any]:
         """Fit Simplex MAP calibration across one or all 10 problems and persist `calibration.json`."""

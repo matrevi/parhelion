@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import argparse
 import datetime
+import fcntl
 import hashlib
 import json
 import os
@@ -29,10 +30,11 @@ import shlex
 import subprocess
 import sys
 import time
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
-from .parhelion_paths import atomic_write_json, load_problem_manifest
+from .parhelion_paths import atomic_write_json, problem_path, read_json_safe
 
 RECORD = "judge-compile.json"
 LABEL = "judge"
@@ -45,13 +47,12 @@ _ERROR_LINE = re.compile(r"(?:^|\s)(?:fatal )?error[:\s]", re.IGNORECASE)
 
 
 def _device(key: str) -> Any:
-    """Deployment setting; `scheduler` may run without the CLI package on `sys.path`."""
-    for module in ("opsb_core.device_env", "cli.opsb_core.device_env"):
-        try:
-            return __import__(module, fromlist=["device"]).device(key)
-        except (ImportError, KeyError):
-            continue
-    return None
+    """Read a typed deployment setting when the CLI package is available."""
+    try:
+        from opsb_core.device_env import device
+        return device(key)
+    except (ImportError, KeyError):
+        return None
 
 
 def settings() -> dict[str, Any]:
@@ -64,8 +65,8 @@ def settings() -> dict[str, Any]:
 
 
 def _cpu_host() -> str | None:
-    from cli.opsb_core.config import ConfigRepository
-    from cli.opsb_core.device_hosts import cpu_host_for
+    from opsb_core.config import ConfigRepository
+    from opsb_core.device_hosts import cpu_host_for
 
     return cpu_host_for(ConfigRepository.load())
 
@@ -85,8 +86,34 @@ def _effective_settings(host: str | None = None) -> dict[str, Any]:
     return cfg
 
 
+def preflight_configured() -> bool:
+    """Whether the deployed toolchain or CPU login toolchain can preflight an upload."""
+    return bool(_effective_settings()["configured"])
+
+
 def record_path(ws: Path, title: str, sha: str) -> Path:
     return Path(ws) / "results" / title / sha / RECORD
+
+
+@contextmanager
+def _check_lock(path: Path, inherited_fd: int | None = None, *, wait: bool = False):
+    """Reserve the same candidate for preflight children and direct checks."""
+    lock_path = path.with_name(f".{RECORD}.lock")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    handle = lock_path.open("ab") if inherited_fd is None else os.fdopen(inherited_fd, "ab")
+    with handle:
+        fd = handle.fileno()
+        if inherited_fd is not None and not os.path.samestat(os.fstat(fd), lock_path.stat()):
+            raise ValueError("compile lock descriptor does not match the candidate")
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX if wait else fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            if wait:
+                raise
+            yield None
+        else:
+            # Closing releases the parent's copy; a spawned check still owns its inherited copy.
+            yield fd
 
 
 def read_record(ws: Path, title: str, sha: str, cfg: dict[str, Any] | None = None) -> dict[str, Any] | None:
@@ -99,14 +126,6 @@ def read_record(ws: Path, title: str, sha: str, cfg: dict[str, Any] | None = Non
     if not isinstance(doc, dict) or doc.get("sha") != sha or doc.get("identity") != cfg["identity"]:
         return None
     return doc
-
-
-def _pid_alive(pid: Any) -> bool:
-    try:
-        os.kill(int(pid), 0)
-        return int(pid) > 0
-    except (OSError, TypeError, ValueError):
-        return False
 
 
 def error_summary(log: str, limit: int = 6) -> str:
@@ -134,13 +153,9 @@ def classify(returncode: int, log: str) -> str:
     return "fail" if failed and "cmake --build" in failed[-1][1] else "error"
 
 
-def _problem_repo(ws: Path, title: str) -> Path | None:
-    row = next((p for p in load_problem_manifest(ws) if p.get("title") == title), None)
-    return Path(ws) / str(row.get("path") or title) if row else None
-
-
 def run_check(ws: Path, title: str, sha: str, *, host: str | None = None,
-              timeout: float = CHECK_TIMEOUT_SEC, python: str = sys.executable) -> dict[str, Any]:
+              timeout: float = CHECK_TIMEOUT_SEC, python: str = sys.executable,
+              _claim_fd: int | None = None) -> dict[str, Any]:
     """Compile `sha` with the judge toolchain on the device host and record the outcome."""
     ws = Path(ws).expanduser().resolve()
     cfg = _effective_settings(host)
@@ -148,17 +163,34 @@ def run_check(ws: Path, title: str, sha: str, *, host: str | None = None,
             "toolchain_env": cfg["toolchain_env"], "flags": cfg["flags"]}
     if not cfg["configured"]:
         return {**base, "status": "skipped", "ok": True, "reason": HINT}
-    repo = _problem_repo(ws, title)
+    path = record_path(ws, title, sha)
+    marker = path.with_name(f".{RECORD}.running")
+    with _check_lock(path, _claim_fd, wait=True) as lock:
+        assert lock is not None
+        atomic_write_json(marker, {"pid": os.getpid(), "identity": cfg["identity"], "started": time.time()})
+        try:
+            record = _compile(ws, title, sha, host, timeout, python, base, lock)
+            atomic_write_json(path, record)
+            return record
+        finally:
+            marker.unlink(missing_ok=True)
+
+
+def _compile(ws: Path, title: str, sha: str, host: str | None, timeout: float,
+             python: str, base: dict[str, Any], lock: int) -> dict[str, Any]:
+    repo = problem_path(ws, title)
     if repo is None or not all((repo / name).is_file() for name in ("CMakeLists.txt", "run.sh", "kernel.asc")):
-        return _write(ws, {**base, "status": "skipped", "ok": True,
-                           "reason": "only template problems (CMakeLists.txt, run.sh, kernel.asc) are checked"})
+        return {**base, "status": "skipped", "ok": True,
+                "reason": "only template problems (CMakeLists.txt, run.sh, kernel.asc) are checked"}
     host = host or _compile_host(ws)
-    env = dict(os.environ, OPSB_TOOLCHAIN_ENV=cfg["toolchain_env"], OPSB_COMPILE_CHECK=LABEL,
-               OPSB_CMAKE_ARGS=json.dumps(cfg["flags"]))
+    env = dict(os.environ, OPSB_TOOLCHAIN_ENV=base["toolchain_env"], OPSB_COMPILE_CHECK=LABEL,
+               OPSB_CMAKE_ARGS=json.dumps(base["flags"]))
     cmd = [python, str(RUNNER), title, "--sha", sha, "--build-only", "--npu-host", host, "--workspace", str(ws)]
     started = time.monotonic()
     try:
-        proc = subprocess.run(cmd, cwd=str(ws), env=env, capture_output=True, text=True, timeout=timeout)
+        # If the check controller dies, keep the claim until the local build helper exits.
+        proc = subprocess.run(cmd, cwd=str(ws), env=env, capture_output=True, text=True,
+                              timeout=timeout, pass_fds=(lock,))
         code, output = proc.returncode, (proc.stdout or "") + (proc.stderr or "")
     except (OSError, subprocess.TimeoutExpired) as exc:
         code, output = -1, f"compile check did not finish: {exc}"
@@ -168,24 +200,16 @@ def run_check(ws: Path, title: str, sha: str, *, host: str | None = None,
     except OSError:
         log = output
     status = classify(code, log)
-    record = {**base, "status": status, "ok": status != "fail", "exit_code": code,
-              "seconds": round(time.monotonic() - started, 2), "host": host,
-              "checked_at": datetime.datetime.now(datetime.timezone.utc).isoformat(),
-              "log": str(log_file) if log_file.is_file() else None,
-              "summary": "" if status == "pass" else error_summary(log)}
-    return _write(ws, record)
-
-
-def _write(ws: Path, record: dict[str, Any]) -> dict[str, Any]:
-    path = record_path(ws, record["title"], record["sha"])
-    atomic_write_json(path, record)
-    path.with_name(f".{RECORD}.running").unlink(missing_ok=True)
-    return record
+    return {**base, "status": status, "ok": status != "fail", "exit_code": code,
+            "seconds": round(time.monotonic() - started, 2), "host": host,
+            "checked_at": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+            "log": str(log_file) if log_file.is_file() else None,
+            "summary": "" if status == "pass" else error_summary(log)}
 
 
 def _host() -> str:
     try:
-        from cli.opsb_core.config import ConfigRepository  # type: ignore
+        from opsb_core.config import ConfigRepository  # type: ignore
         return str(ConfigRepository.load().get("npu_ssh_host") or "npu")
     except Exception:
         return "npu"
@@ -193,7 +217,10 @@ def _host() -> str:
 
 def stage1(ws: Path, title: str, sha: str) -> tuple[dict[str, Any] | None, str]:
     """Gate Stage 1 hook: (rejection fields or None, note appended to the passing reason)."""
-    cfg = _effective_settings()
+    try:
+        cfg = _effective_settings()
+    except (TypeError, ValueError) as exc:
+        return None, f"; judge compile check error: {str(exc)[:120]}"
     if not cfg["configured"]:
         return None, "; judge compile check: not configured"
     doc = read_record(ws, title, sha, cfg)
@@ -215,24 +242,23 @@ def preflight(ws: Path, title: str, sha: str, *, python: str = sys.executable) -
     cfg = _effective_settings()
     if not cfg["configured"]:
         return {"action": "upload", "status": "unconfigured", "reason": HINT}
-    doc = read_record(ws, title, sha, cfg)
-    if doc and doc.get("status") in ("pass", "error", "skipped"):
-        return {"action": "upload", "status": doc["status"], "reason": doc.get("summary") or doc.get("reason") or ""}
-    if doc and doc.get("status") == "fail":
-        return {"action": "hold", "status": "fail", "reason": doc.get("summary") or ""}
-    marker = record_path(ws, title, sha).with_name(f".{RECORD}.running")
-    try:
-        running = json.loads(marker.read_text())
-    except (OSError, ValueError):
-        running = {}
-    if _pid_alive(running.get("pid")) and running.get("identity") == cfg["identity"]:
-        return {"action": "wait", "status": "running", "pid": running["pid"]}
-    marker.parent.mkdir(parents=True, exist_ok=True)
-    with (marker.parent / f"{LABEL}-compile-check.out").open("ab") as out:
-        child = subprocess.Popen([python, "-m", "scheduler.judge_compile", "check", "--workspace", str(ws),
-                                  "--title", title, "--sha", sha], cwd=str(ROOT), stdin=subprocess.DEVNULL,
-                                 stdout=out, stderr=subprocess.STDOUT, start_new_session=True)
-    atomic_write_json(marker, {"pid": child.pid, "identity": cfg["identity"], "started": time.time()})
+    path = record_path(ws, title, sha)
+    marker = path.with_name(f".{RECORD}.running")
+    with _check_lock(path) as lock:
+        if lock is None:
+            running, _ = read_json_safe(marker, retries=0)
+            pid = running.get("pid") if isinstance(running, dict) else None
+            return {"action": "wait", "status": "running", **({"pid": pid} if pid else {})}
+        doc = read_record(ws, title, sha, cfg)
+        if doc and doc.get("status") in ("pass", "error", "skipped", "fail"):
+            return {"action": "hold" if doc["status"] == "fail" else "upload",
+                    "status": doc["status"], "reason": doc.get("summary") or doc.get("reason") or ""}
+        marker.unlink(missing_ok=True)
+        with (path.parent / f"{LABEL}-compile-check.out").open("ab") as out:
+            child = subprocess.Popen([python, "-m", "scheduler.judge_compile", "check", "--workspace", str(ws),
+                                      "--title", title, "--sha", sha, "--claim-fd", str(lock)],
+                                     cwd=str(ROOT), stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT,
+                                     start_new_session=True, pass_fds=(lock,))
     return {"action": "wait", "status": "started", "pid": child.pid}
 
 
@@ -243,12 +269,13 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--title", required=True)
     parser.add_argument("--sha", required=True)
     parser.add_argument("--host")
+    parser.add_argument("--claim-fd", type=int, help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
     ws = Path(args.workspace).expanduser().resolve()
     if not re.fullmatch(r"[0-9a-f]{40}", args.sha):
         parser.error("--sha must be a full 40-character commit")
     if args.action == "check":
-        doc = run_check(ws, args.title, args.sha, host=args.host)
+        doc = run_check(ws, args.title, args.sha, host=args.host, _claim_fd=args.claim_fd)
     elif args.action == "preflight":
         doc = preflight(ws, args.title, args.sha)
     else:

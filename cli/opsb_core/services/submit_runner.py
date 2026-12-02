@@ -259,71 +259,6 @@ def _pid_alive(pid: int) -> bool:
         return False
 
 
-def detect_inflight_submission(
-    workspace: Path,
-    queue_lock_held: bool,
-    first_pending: tuple[str, str] | None,
-) -> dict[str, Any]:
-    """Identify if a submission is currently in-flight (either via Parhelion worker or legacy submit-queue.py)."""
-    now = utc_now()
-
-    # 1. Check Parhelion's own inflight tracker
-    inf_file = inflight_file_for("primary")
-    if inf_file.is_file():
-        raw_inf = read_inflight(inf_file)
-        data = raw_inf or {}
-        pid = inflight_pid(data)
-        if pid and _pid_alive(pid):
-            st_dt = parse_iso(data.get("started_at"))
-            el = max(0, int((now - st_dt).total_seconds())) if st_dt else 0
-            return {
-                "active": True,
-                "title": data.get("title") or "",
-                "sha": data.get("sha") or "",
-                "phase": data.get("phase") or "submitting",
-                "elapsed_sec": el,
-            }
-        else:
-            reap_inflight_if_stale(inf_file, raw_inf)
-
-    if not queue_lock_held:
-        return {"active": False, "title": None, "sha": None, "phase": None, "elapsed_sec": 0}
-
-    # 2. Lock is held by external `tools/submit-queue.py` — check `ps` for `submit-validated.py` first
-    try:
-        out = subprocess.check_output(["ps", "-eo", "etimes,args"], text=True, timeout=1.0)
-        for line in out.splitlines():
-            if "submit-validated.py" in line and "grep" not in line:
-                parts = line.strip().split(None, 1)
-                el = int(parts[0]) if parts and parts[0].isdigit() else 0
-                cmd = parts[1] if len(parts) > 1 else ""
-                m_t = re.search(r"submit-validated\.py\s+([A-Za-z0-9_]+)", cmd)
-                m_s = re.search(r"--sha\s+([0-9a-f]{7,40})", cmd)
-                if m_t:
-                    return {
-                        "active": True,
-                        "title": m_t.group(1),
-                        "sha": m_s.group(1) if m_s else "",
-                        "phase": "submitting",
-                        "elapsed_sec": el,
-                    }
-    except Exception:
-        pass
-
-    # 3. Fallback when external submit-queue.py is in `wait_and_score` polling Judge:
-    # `submit-queue.py` drains `pending` in FIFO order, so `first_pending` is the active item!
-    if first_pending:
-        return {
-            "active": True,
-            "title": first_pending[0],
-            "sha": first_pending[1],
-            "phase": "judging",
-            "elapsed_sec": 0,
-        }
-
-    return {"active": True, "title": "Submission", "sha": "", "phase": "judging", "elapsed_sec": 0}
-
-
 def inflight_titles_from_pipeline(pipeline: dict[str, Any] | None) -> set[str]:
     """Collect operator titles currently active in `pipeline` (`inflight_keys`, `active_submissions`, `active_title`)."""
     titles: set[str] = set()
@@ -416,6 +351,23 @@ def cancel_waiting_cooldown_for_commit(title: str, sha: str) -> int:
     return cancelled
 
 
+def _active_restore_claim(workspace: Path, title: str, sha: str,
+                          queued_at: str | None) -> dict[str, Any] | None:
+    from ..config import ensure_scheduler_path
+    from .queue_service import submit_intents_enabled
+
+    if not submit_intents_enabled(workspace):
+        return None
+    ensure_scheduler_path()
+    from scheduler.submit_intent import pending_restore_claim
+
+    return pending_restore_claim(workspace, title, sha, queued_at)
+
+
+def _restore_attempt_pending(workspace: Path, title: str, sha: str) -> bool:
+    return os.path.lexists(workspace / "results" / title / sha / "restore-attempt.json")
+
+
 def spawn_jump_submit(
     opsb_bin: Path,
     workspace: Path,
@@ -427,6 +379,7 @@ def spawn_jump_submit(
     enforce_operator_mutex: bool = False,
     pipeline: dict[str, Any] | None = None,
     confirm_start: bool = False,
+    queued_at: str | None = None,
 ) -> dict[str, Any]:
     # Workspace-wide dispatch gate: the UI asks to submit every queued problem at once. Only
     # one may enter the send path; the rest must stay "pending" instead of showing 提交中.
@@ -448,7 +401,7 @@ def spawn_jump_submit(
         return _spawn_jump_submit_locked(
             opsb_bin, workspace, title, sha, note, account_id=account_id, force=force,
             enforce_operator_mutex=enforce_operator_mutex, pipeline=pipeline, dispatch_fd=dlf.fileno(),
-            confirm_start=confirm_start,
+            confirm_start=confirm_start, queued_at=queued_at,
         )
 
 
@@ -462,8 +415,11 @@ def _spawn_jump_submit_locked(
     force: bool = False,
     enforce_operator_mutex: bool = False,
     pipeline: dict[str, Any] | None = None,
-    *, dispatch_fd: int, confirm_start: bool,
+    *, dispatch_fd: int, confirm_start: bool, queued_at: str | None = None,
 ) -> dict[str, Any]:
+    if _restore_attempt_pending(workspace, title, sha):
+        return {"ok": False, "deferred": True, "reason": "restore_awaiting_receipt",
+                "error": "等待核对上次回滚的判题回执"}
     slots = compute_account_slots(workspace)
     # Global anti-collision guard: NEVER let two teammate accounts submit the exact same (title, sha)
     # while it is already packaging/uploading/waiting OR already submitted & still running remotely!
@@ -477,6 +433,8 @@ def _spawn_jump_submit_locked(
                 }
     results_dir = workspace / "results"
     outcomes_all = collapse_reconciled_outcomes(read_jsonl(results_dir / "submit-queue-outcome.jsonl"))
+    restore = _active_restore_claim(workspace, title, sha, queued_at) if not force else None
+    restore_queued_at = restore["queued_at"] if restore else None
     if enforce_operator_mutex:
         op_inflight = find_active_inflight_for_title(
             workspace, title, pipeline=pipeline, slots=slots, outcomes_all=outcomes_all
@@ -508,7 +466,9 @@ def _spawn_jump_submit_locked(
             continue
         sid = str(rd.get("submission_id") or "")
         dt = parse_iso(rd.get("submitted_at"))
-        if sid and sid not in outcome_sids and dt and (now_ep - dt.timestamp()) < 2100:
+        same_claim = restore_queued_at is not None and rd.get("queued_at") == restore_queued_at
+        recent = dt is not None and (now_ep - dt.timestamp()) < 2100
+        if sid and (same_claim or (sid not in outcome_sids and (restore is not None or recent))):
             return {
                 "ok": False,
                 "duplicate_inflight": True,
@@ -532,6 +492,9 @@ def _spawn_jump_submit_locked(
             st = str(o.get("status") or "").strip()
             has_term = (st in terminal_statuses) or (st == "sync_error" and bool(o.get("submission_id")))
             if not has_term:
+                continue
+            if restore and (st in TERMINAL_JUDGE_STATUSES or (
+                    st == "skipped" and str(o.get("finished_at") or o.get("queued_at") or "") < restore_queued_at)):
                 continue
             f_dt = parse_iso(o.get("finished_at") or o.get("submitted_at"))
             is_recent = bool(st in TERMINAL_JUDGE_STATUSES and f_dt and (now_ep - f_dt.timestamp()) < 600)
@@ -615,6 +578,7 @@ def _spawn_jump_submit_locked(
                 "--workspace",
                 str(workspace),
                 *(["--force"] if force else []),
+                *(["--restore-queued-at", restore_queued_at] if restore_queued_at else []),
             ],
             pass_fds=pass_fds,
             env=env,
@@ -676,7 +640,9 @@ def _ack_start(ok: bool, error: str = "") -> None:
             print(json.dumps({"ok": ok, "error": error}), file=channel)
 
 
-def run_worker_submit_one(workspace: Path, title: str, sha: str, note: str, account_id: str = "primary", force: bool = False) -> int:
+def run_worker_submit_one(workspace: Path, title: str, sha: str, note: str,
+                          account_id: str = "primary", force: bool = False,
+                          restore_queued_at: str | None = None) -> int:
     """Claim one upload; remote polling continues after releasing the claim."""
     results_dir = workspace / "results"
     results_dir.mkdir(parents=True, exist_ok=True)
@@ -701,13 +667,20 @@ def run_worker_submit_one(workspace: Path, title: str, sha: str, note: str, acco
                 except Exception:
                     pass
                 return 4
-            return _run_worker_submit_locked(workspace, title, sha, note, account_id, force, dlf.fileno())
+            return _run_worker_submit_locked(
+                workspace, title, sha, note, account_id, force, dlf.fileno(), restore_queued_at
+            )
         finally:
             fcntl.flock(dlf, fcntl.LOCK_UN)
 
 
-def _run_worker_submit_locked(workspace: Path, title: str, sha: str, note: str, account_id: str, force: bool, dispatch_fd: int) -> int:
+def _run_worker_submit_locked(workspace: Path, title: str, sha: str, note: str,
+                              account_id: str, force: bool, dispatch_fd: int,
+                              restore_queued_at: str | None) -> int:
     """Serialize upload claims and publish receipts before parallel polling."""
+    if _restore_attempt_pending(workspace, title, sha):
+        _ack_start(False, "等待核对上次回滚的判题回执")
+        return 4
     results_dir = workspace / "results"
     aid = (account_id or "primary").strip() or "primary"
     accounts = list_judge_accounts()
@@ -754,25 +727,37 @@ def _run_worker_submit_locked(workspace: Path, title: str, sha: str, note: str, 
                 return 4
 
             from ..ipc_bridge import invoke_bridge
-            gate_args = ["--title", title, "--sha", sha, "--note", note] + (["--force"] if force else [])
+            gate_args = ["--title", title, "--sha", sha, "--note", note]
+            if restore_queued_at:
+                gate_args.extend(["--intent", "restore"])
+            elif force:
+                gate_args.append("--force")
             verdict = invoke_bridge(workspace, "evaluate", gate_args)
-            if not verdict or not verdict.get("approved"):
+            if not verdict or not verdict.get("approved") or (
+                    restore_queued_at and verdict.get("intent") != "restore"):
                 _ack_start(False, (verdict or {}).get("gate_reason") or "平台门禁未放行")
                 return 4
-            _write_inflight_phase(title, sha, workspace, started_iso, "packaging", aid, acc_label)
-            _ack_start(True)
+            if not restore_queued_at:
+                _write_inflight_phase(title, sha, workspace, started_iso, "packaging", aid, acc_label)
+                _ack_start(True)
 
             # Reuse existing pending queue entry if present, otherwise append audit record
             with io_lock_path.open("a") as iolf:
                 fcntl.flock(iolf, fcntl.LOCK_EX)
                 try:
-                    existing_pending = None
-                    existing_outcomes = {(o.get("title"), o.get("sha"), o.get("queued_at")) for o in read_jsonl(outcome_path)}
-                    for q in reversed(read_jsonl(queue_path)):
-                        if q.get("title") == title and str(q.get("sha", "")).startswith(sha[:7]):
-                            if (q.get("title"), q.get("sha"), q.get("queued_at")) not in existing_outcomes:
-                                existing_pending = q
-                                break
+                    if restore_queued_at:
+                        existing_pending = _active_restore_claim(workspace, title, sha, restore_queued_at)
+                        if existing_pending is None:
+                            _ack_start(False, "回滚记录已变更，等待重新排队")
+                            return 4
+                    else:
+                        existing_pending = None
+                        existing_outcomes = {(o.get("title"), o.get("sha"), o.get("queued_at")) for o in read_jsonl(outcome_path)}
+                        for q in reversed(read_jsonl(queue_path)):
+                            if q.get("title") == title and str(q.get("sha", "")).startswith(sha[:7]):
+                                if (q.get("title"), q.get("sha"), q.get("queued_at")) not in existing_outcomes:
+                                    existing_pending = q
+                                    break
 
                     if existing_pending is not None:
                         record = dict(existing_pending)
@@ -804,8 +789,19 @@ def _run_worker_submit_locked(workspace: Path, title: str, sha: str, note: str, 
             if skipped_during_wait:
                 raise _CooldownReservationCancelled()
 
+            if restore_queued_at:
+                _write_inflight_phase(title, sha, workspace, started_iso, "packaging", aid, acc_label)
+                _ack_start(True)
             _write_inflight_phase(title, sha, workspace, started_iso, "uploading", aid, acc_label)
-            receipt = _submit_via_worktree(workspace, title, sha, account_id=aid, session_file=session_file, force=force)
+            if restore_queued_at:
+                receipt = _submit_via_worktree(
+                    workspace, title, sha, account_id=aid, session_file=session_file,
+                    restore_queued_at=restore_queued_at,
+                )
+            else:
+                receipt = _submit_via_worktree(
+                    workspace, title, sha, account_id=aid, session_file=session_file, force=force,
+                )
             if JUDGE_SUBMIT_GAP_SEC > 0:
                 set_judge_cooldown(workspace, JUDGE_SUBMIT_GAP_SEC, "pacing after successful submit")
             invalidate_ttl_cache("remote_judge")
@@ -821,6 +817,8 @@ def _run_worker_submit_locked(workspace: Path, title: str, sha: str, note: str, 
         except _CooldownReservationCancelled:
             early_out_rec = {"cancelled": True}
             invalidate_ttl_cache("scheduler_bridge")
+        except _RestoreAwaitingReceipt as exc:
+            print(str(exc), file=sys.stderr, flush=True)
         except SubmitRateLimited as exc:
             # Defer silently: no outcome row (that is what fills the history), no queue copy
             # (the original pending row is still unclaimed). The judge's own retry_after sets
@@ -985,6 +983,10 @@ class SubmitRateLimited(RuntimeError):
         self.retry_after = max(1, int(retry_after))
 
 
+class _RestoreAwaitingReceipt(RuntimeError):
+    """An uncertain restore stays pending until its original account can reconcile it."""
+
+
 
 def _judge_cooldown_path(workspace: Path) -> Path:
     return workspace / "results" / ".judge-cooldown.json"
@@ -1035,6 +1037,7 @@ def _submit_via_worktree(
     account_id: str = "primary",
     session_file: str = "",
     force: bool = False,
+    restore_queued_at: str | None = None,
 ) -> dict[str, Any]:
     try:
         from scheduler.parhelion_paths import load_problem_manifest  # type: ignore
@@ -1061,21 +1064,44 @@ def _submit_via_worktree(
     added = subprocess.run(["git", "-C", str(repo), "worktree", "add", "--detach", str(worktree), sha], stdin=subprocess.DEVNULL, capture_output=True, text=True)
     if added.returncode != 0:
         raise RuntimeError(f"worktree add failed: {added.stderr.strip()}")
+    res = None
+    timed_out = None
     try:
         from ..config import SUPERVISOR_ROOT
         runner = SUPERVISOR_ROOT / "runtime" / "submit-validated.py"
         if not runner.is_file():
             runner = workspace / "tools" / "submit-validated.py"
+        command = [py_exe, str(runner), title, "--workspace", str(workspace),
+                   "--sha", sha, "--project-dir", str(worktree)]
+        if restore_queued_at:
+            command.extend(["--restore-queued-at", restore_queued_at])
+        elif force:
+            command.append("--force")
         res = subprocess.run(
-            [py_exe, str(runner), title, "--workspace", str(workspace), "--sha", sha, "--project-dir", str(worktree), *(["--force"] if force else [])],
+            command,
             stdin=subprocess.DEVNULL,
             env=env,
             capture_output=True,
             text=True,
             timeout=900,
         )
+    except subprocess.TimeoutExpired as exc:
+        timed_out = exc
     finally:
         subprocess.run(["git", "-C", str(repo), "worktree", "remove", "--force", str(worktree)], stdin=subprocess.DEVNULL, capture_output=True)
+
+    if restore_queued_at:
+        receipt_path = workspace / "results" / title / sha / "submission-receipt.json"
+        saved = read_json(receipt_path, {})
+        if (isinstance(saved, dict) and saved.get("queued_at") == restore_queued_at
+                and saved.get("validated_commit") == sha and saved.get("account_id") == safe_aid
+                and saved.get("submission_id")):
+            return saved
+    if (res is not None and res.returncode == 76) or _restore_attempt_pending(workspace, title, sha):
+        raise _RestoreAwaitingReceipt(f"{title} ({sha[:7]}) 等待核对本次回滚的判题回执")
+    if timed_out is not None:
+        raise timed_out
+    assert res is not None
     last_line = (res.stdout or "").strip().splitlines()[-1] if (res.stdout or "").strip() else ""
     if res.returncode == 75:
         try:

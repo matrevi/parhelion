@@ -13,7 +13,6 @@ The tools wrap the platform's own rules and change nothing else:
 from __future__ import annotations
 
 import re
-import sys
 from pathlib import Path
 from typing import Any
 
@@ -24,19 +23,20 @@ FAILED = ("Wrong Answer", "Runtime Error")
 
 
 def _scheduler():
-    if str(_cfg.SUPERVISOR_ROOT) not in sys.path:
-        sys.path.insert(0, str(_cfg.SUPERVISOR_ROOT))
+    _cfg.ensure_scheduler_path()
     from scheduler import case_bench, case_feedback, receipts, wa_repro
 
     return case_bench, case_feedback, receipts, wa_repro
 
 
 def _title(workspace: Path, problem: Any) -> str:
-    case_bench = _scheduler()[0]
+    _cfg.ensure_scheduler_path()
+    from scheduler.parhelion_paths import load_problem_manifest
+
     wanted = str(problem or "").strip()
     if not wanted:
         raise ValueError("'problem' is required")
-    for row in case_bench.load_problem_manifest(workspace):
+    for row in load_problem_manifest(workspace):
         if str(row.get("title") or "").lower() == wanted.lower():
             return str(row["title"])
     raise ValueError(f"Unknown problem: {wanted}")

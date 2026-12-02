@@ -11,7 +11,6 @@ extension ContestStore {
         isLaunchingSubmit = true
         defer { isLaunchingSubmit = false }
 
-        let key = SubmissionKey.make(problem, sha)
         do {
             let res = try await repository.jumpSubmitNow(
                 workspace: selectedWorkspace,
@@ -29,11 +28,9 @@ extension ContestStore {
                 await refreshLocal(force: true)
                 await refreshNpu(silent: true)
             } else {
-                clearLaunching(key)
                 errorMessage = res.message
             }
         } catch {
-            clearLaunching(key)
             errorMessage = error.localizedDescription
         }
     }

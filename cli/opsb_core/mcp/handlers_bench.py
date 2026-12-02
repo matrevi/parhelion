@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import hashlib
-import importlib
 import json
 import re
 from pathlib import Path
@@ -227,9 +226,10 @@ def tool_pmu_card(args: dict[str, Any], workspace: Path) -> dict[str, Any]:
     sha, top_n = args.get("sha"), int(args.get("top_n") or 5)
 
     try:
-        ff_mod = importlib.import_module("opsb_core.services.fast_feedback_service")
-        fn = getattr(ff_mod, "build_pmu_torch_card", None)
-        if callable(fn) and isinstance(res := fn(workspace, problem, sha=sha, top_n=top_n), dict):
+        from ..fast_feedback import build_pmu_torch_card
+
+        res = build_pmu_torch_card(workspace, problem, sha=sha, top_n=top_n)
+        if isinstance(res, dict):
             return {"available": True, **res}
     except ImportError:
         pass
@@ -249,20 +249,18 @@ def tool_elf_cold3_check(args: dict[str, Any], workspace: Path) -> dict[str, Any
     sha = args.get("sha")
 
     try:
-        ff_mod = importlib.import_module("opsb_core.services.fast_feedback_service")
-        elf_fn = getattr(ff_mod, "evaluate_elf_guard", None)
-        cold_fn = getattr(ff_mod, "evaluate_cold3_probe", None)
-        if callable(elf_fn) and callable(cold_fn):
-            elf = elf_fn(workspace, problem, sha=sha)
-            cold = cold_fn(workspace, problem, sha=sha)
-            rank = {"ok": 0, "warn": 1, "redline": 2}
-            s_elf, s_cold = str((elf or {}).get("status") or "ok"), str((cold or {}).get("status") or "ok")
-            worst = s_elf if rank.get(s_elf, 0) >= rank.get(s_cold, 0) else s_cold
-            return {
-                "available": True, "title": problem,
-                "sha": sha or (elf or {}).get("sha") or (cold or {}).get("sha"),
-                "status": worst, "elf_guard": elf, "cold3_probe": cold,
-            }
+        from ..fast_feedback import evaluate_cold3_probe, evaluate_elf_guard
+
+        elf = evaluate_elf_guard(workspace, problem, sha=sha)
+        cold = evaluate_cold3_probe(workspace, problem, sha=sha)
+        rank = {"ok": 0, "warn": 1, "redline": 2}
+        s_elf, s_cold = str((elf or {}).get("status") or "ok"), str((cold or {}).get("status") or "ok")
+        worst = s_elf if rank.get(s_elf, 0) >= rank.get(s_cold, 0) else s_cold
+        return {
+            "available": True, "title": problem,
+            "sha": sha or (elf or {}).get("sha") or (cold or {}).get("sha"),
+            "status": worst, "elf_guard": elf, "cold3_probe": cold,
+        }
     except ImportError:
         pass
 

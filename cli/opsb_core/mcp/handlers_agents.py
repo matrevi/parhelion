@@ -5,9 +5,7 @@ import json
 import logging
 import os
 import time
-import urllib.error
 import urllib.parse
-import urllib.request
 from contextlib import closing
 from pathlib import Path
 from typing import Any
@@ -15,6 +13,7 @@ from typing import Any
 from ..agents import event_hub, outbox
 from ..agents.event_hub import DEFAULT_BLOCK_SEC, MAX_BLOCK_SEC, SCAN_SEC, EventHub, normalize_sources
 from ..agents.manager import DEFAULT_WAIT_SEC, MAX_WAIT_SEC, AgentMeshManager
+from ..daemon.client import request_workspace
 from .paging import finish_page, page_window
 
 _LOG = logging.getLogger(__name__)
@@ -66,38 +65,7 @@ def _proxy_daemon(
     """
     if _ACTIVE_DAEMON_MANAGER is not None or os.environ.get("PARHELION_DISABLE_DAEMON_PROXY") == "1":
         return None
-    try:
-        from ..daemon.server import probe_daemon_health, read_daemon_state
-
-        st = read_daemon_state()
-        if not st or not probe_daemon_health(st, timeout=0.6):
-            return None
-        port = int(st["port"])
-        token = str(st["token"])
-    except Exception:
-        return None
-
-    ws_q = urllib.parse.urlencode({"workspace": str(workspace.expanduser().resolve())})
-    sep = "&" if "?" in path else "?"
-    url = f"http://127.0.0.1:{port}{path}{sep}{ws_q}"
-    data = json.dumps({**(payload or {}), "workspace": str(workspace.expanduser().resolve())}).encode("utf-8") if method == "POST" else None
-    headers = {"X-Opsb-Token": token}
-    if data is not None:
-        headers["Content-Type"] = "application/json"
-    req = urllib.request.Request(url, data=data, headers=headers, method=method)
-    try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            return json.loads(resp.read().decode("utf-8"))
-    except urllib.error.HTTPError as exc:
-        if missing_ok and exc.code == 404:
-            return None
-        raw = exc.read().decode("utf-8", errors="replace")
-        try:
-            err_obj = json.loads(raw)
-            msg = str(err_obj.get("error") or raw)
-        except Exception:
-            msg = raw or str(exc)
-        raise RuntimeError(msg) from None
+    return request_workspace(method, path, workspace, payload, timeout=timeout, missing_ok=missing_ok)
 
 
 def _mgr() -> AgentMeshManager:

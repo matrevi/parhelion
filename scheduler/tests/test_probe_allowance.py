@@ -18,8 +18,8 @@ SUP_ROOT = pathlib.Path(__file__).resolve().parents[2]
 if str(SUP_ROOT) not in sys.path:
     sys.path.insert(0, str(SUP_ROOT))
 
-from cli.opsb_core.device_env import device_text  # noqa: E402
 from scheduler.gate import GateConfig, SubmissionGate  # noqa: E402
+from opsb_core.device_env import device_text  # noqa: E402
 
 #: Bench worktree prefix of the live workspace: configured, with the neutral default
 #: `bench` when nothing is configured.

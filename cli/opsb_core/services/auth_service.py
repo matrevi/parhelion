@@ -153,6 +153,20 @@ def read_judge_status() -> dict[str, Any]:
     return _read_session_file_status(next((path for path in paths if path.is_file()), paths[-1]))
 
 
+def read_cookie_session(session_file: Path) -> tuple[str, str, str] | None:
+    """Read a saved Judge session's base URL, cookie header and user identity."""
+    data = read_json(session_file)
+    if not isinstance(data, dict):
+        return None
+    base_url = str(data.get("base_url") or device_text("judge_base")).rstrip("/")
+    cookies = [
+        f"{item['name']}={item['value']}"
+        for item in (data.get("cookies") or [])
+        if isinstance(item, dict) and item.get("name") and item.get("value") is not None
+    ]
+    return (base_url, "; ".join(cookies), str(data.get("user_id") or "")) if cookies else None
+
+
 def _load_accounts_registry() -> list[dict[str, Any]]:
     raw = read_json(_accounts_registry_path(), {"accounts": []})
     items = raw.get("accounts") if isinstance(raw, dict) else []

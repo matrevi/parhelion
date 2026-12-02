@@ -85,7 +85,7 @@ def authorize_review_trial(repo, folder, bad, good, state, reason):
 
 def match_escape_submission(repo, bad_sha, problem_id, row):
     """Bind a historical verdict to the submitted source, even after a source-identical revert."""
-    from cli.opsb_core.services.auth_service import list_judge_accounts
+    from opsb_core.services.auth_service import list_judge_accounts
     from runtime.judge.ict_cli import ICTClient
     from runtime.judge.project_files import extract_package, template_files
 

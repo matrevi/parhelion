@@ -21,8 +21,9 @@ from __future__ import annotations
 
 import dataclasses
 import datetime
-import json
 import pathlib
+import re
+from collections.abc import Iterator, Mapping, Sequence
 from typing import Any
 
 from . import receipts
@@ -31,13 +32,16 @@ from .intent_pricing import (
 )
 
 INTENTS: tuple[str, ...] = ("exploit", "probe", "restore")
+DEFAULT_EXCLUDE_FORCED = True
 PROBE_CODE = "PROBE_INTENT"
 RESTORE_CODE = "RESTORE_INTENT"
 #: Judge verdicts after which a restore should go out without waiting for a better estimate.
 RESTORE_AFTER_FAILURE = frozenset({"Wrong Answer", "Runtime Error", "Time Limit Exceeded",
                                    "Compile Error", "Memory Limit Exceeded", "System Error", "Fail"})
 
-_QUEUE_CACHE: dict[str, tuple[tuple[int, int], list[dict[str, Any]]]] = {}
+_ROWS_BY_COMMIT: dict[pathlib.Path, tuple[
+    tuple[Mapping[str, Any], ...], dict[tuple[str, str], list[Mapping[str, Any]]]
+]] = {}
 
 
 def normalize_intent(raw: Any) -> str:
@@ -48,27 +52,17 @@ def normalize_intent(raw: Any) -> str:
     return text
 
 
-def _read_jsonl(path: pathlib.Path) -> list[dict[str, Any]]:
+def is_restore_claim(row: Mapping[str, Any], *, enabled: bool) -> bool:
+    """An explicit restore request must identify an attempt in the queue journal."""
+    if not enabled or str(row.get("intent") or "").strip().lower() != "restore":
+        return False
+    queued_at = row.get("queued_at")
     try:
-        stat = path.stat()
-    except OSError:
-        return []
-    hit = _QUEUE_CACHE.get(str(path))
-    if hit and hit[0] == (stat.st_mtime_ns, stat.st_size):
-        return hit[1]
-    rows: list[dict[str, Any]] = []
-    try:
-        for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
-            try:
-                row = json.loads(line)
-            except ValueError:
-                continue
-            if isinstance(row, dict):
-                rows.append(row)
-    except OSError:
-        return []
-    _QUEUE_CACHE[str(path)] = ((stat.st_mtime_ns, stat.st_size), rows)
-    return rows
+        return isinstance(queued_at, str) and datetime.datetime.fromisoformat(
+            queued_at.replace("Z", "+00:00")
+        ).tzinfo is not None
+    except ValueError:
+        return False
 
 
 def _short(sha: Any) -> str:
@@ -80,8 +74,74 @@ def _stamp(row: dict[str, Any]) -> datetime.datetime | None:
     return _parse_iso(row.get("submitted_at") or row.get("finished_at") or row.get("queued_at"))
 
 
+def queue_path(workspace: pathlib.Path) -> pathlib.Path:
+    return pathlib.Path(workspace) / "results" / "submit-queue.jsonl"
+
+
 def queue_rows(workspace: pathlib.Path) -> list[dict[str, Any]]:
-    return _read_jsonl(pathlib.Path(workspace) / "results" / "submit-queue.jsonl")
+    return receipts.read_rows(queue_path(workspace))
+
+
+def pending_claim_rank(row: Mapping[str, Any]) -> tuple[bool, str]:
+    """Prefer a forced claim, then the newest entry for the same commit."""
+    return bool(row.get("force")), str(row.get("queued_at") or "")
+
+
+def exact_claim_outcomes(workspace: pathlib.Path, title: str, sha: str,
+                         queued_at: str) -> Iterator[Mapping[str, Any]]:
+    """Find attempt outcomes in the append-only ledger before receipt deduplication."""
+    sha = sha.strip().lower()
+    if len(sha) < 7 or not queued_at:
+        return
+    yield from (row for row in _commit_outcomes(workspace, title, sha) if row.get("queued_at") == queued_at)
+
+
+def _rows_for_commit(path: pathlib.Path, title: str, short: str) -> Sequence[Mapping[str, Any]]:
+    rows = receipts.journal_rows(path)
+    hit = _ROWS_BY_COMMIT.get(path)
+    if hit is None or hit[0] is not rows:
+        by_commit: dict[tuple[str, str], list[Mapping[str, Any]]] = {}
+        for row in rows:
+            key = (str(row.get("title") or ""), _short(row.get("sha")))
+            by_commit.setdefault(key, []).append(row)
+        _ROWS_BY_COMMIT[path] = hit = (rows, by_commit)
+    return hit[1].get((title, short), ())
+
+
+def _commit_outcomes(workspace: pathlib.Path, title: str, sha: str) -> list[Mapping[str, Any]]:
+    matches = []
+    for row in _rows_for_commit(receipts.ledger_path(workspace), title, sha[:7]):
+        receipt_sha = str(row.get("sha") or "").strip().lower()
+        if sha.startswith(receipt_sha) or receipt_sha.startswith(sha):
+            matches.append(row)
+    return matches
+
+
+def pending_restore_claim(workspace: pathlib.Path, title: str, sha: str,
+                          queued_at: str | None = None) -> dict[str, Any] | None:
+    """Select a typed full-SHA claim from the raw journal, independently of score deduplication."""
+    if not re.fullmatch(r"[0-9a-f]{40}", sha):
+        return None
+    rows = _rows_for_commit(queue_path(workspace), title, sha[:7])
+    candidates = [
+        row for row in rows if str(row.get("sha") or "").lower() == sha
+        and (queued_at is None or row.get("queued_at") == queued_at)
+    ]
+    if not any(is_restore_claim(row, enabled=True) for row in candidates):
+        return None
+    outcomes = _commit_outcomes(workspace, title, sha)
+    settled = {row.get("queued_at") for row in outcomes}
+    newest = max((row for row in reversed(candidates) if row.get("queued_at") not in settled),
+                 key=pending_claim_rank, default=None)
+    if newest is None or not is_restore_claim(newest, enabled=True):
+        return None
+    if any(
+        outcome.get("status") == "skipped"
+        and str(outcome.get("finished_at") or outcome.get("queued_at") or "") >= newest["queued_at"]
+        for outcome in outcomes
+    ):
+        return None
+    return dict(newest)
 
 
 def queued_intent(workspace: pathlib.Path, title: str, sha: str) -> str:
@@ -93,16 +153,13 @@ def queued_intent(workspace: pathlib.Path, title: str, sha: str) -> str:
     short = _short(sha)
     if not short:
         return ""
-    done = {(str(o.get("title") or ""), _short(o.get("sha")), str(o.get("queued_at") or ""))
-            for o in _read_jsonl(pathlib.Path(workspace) / "results" / "submit-queue-outcome.jsonl")}
+    done = {str(row.get("queued_at") or "") for row in _rows_for_commit(receipts.ledger_path(workspace), title, short)}
     found = ""
-    for rec in queue_rows(workspace):
+    for rec in _rows_for_commit(queue_path(workspace), title, short):
         intent = str(rec.get("intent") or "").strip().lower()
-        if not intent or intent not in INTENTS or str(rec.get("title") or "") != title:
+        if intent not in INTENTS:
             continue
-        if _short(rec.get("sha")) != short:
-            continue
-        if (title, short, str(rec.get("queued_at") or "")) in done:
+        if str(rec.get("queued_at") or "") in done:
             continue
         found = intent
     return found
@@ -130,9 +187,9 @@ def receipt_intent(workspace: pathlib.Path, row: dict[str, Any]) -> str:
     title, short = str(row.get("title") or ""), _short(row.get("sha"))
     queued_at = str(row.get("queued_at") or "")
     best = ""
-    for rec in queue_rows(workspace):
+    for rec in _rows_for_commit(queue_path(workspace), title, short):
         intent = str(rec.get("intent") or "").strip().lower()
-        if intent not in INTENTS or str(rec.get("title") or "") != title or _short(rec.get("sha")) != short:
+        if intent not in INTENTS:
             continue
         if queued_at and str(rec.get("queued_at") or "") == queued_at:
             return intent
@@ -151,25 +208,18 @@ def forced(row: dict[str, Any], workspace: pathlib.Path | None = None) -> bool:
     if workspace is None:
         return False
     title, short, queued_at = str(row.get("title") or ""), _short(row.get("sha")), str(row.get("queued_at") or "")
-    matched, all_forced = [], True
-    for rec in queue_rows(workspace):
-        if str(rec.get("title") or "") != title or _short(rec.get("sha")) != short:
-            continue
+    matched = _rows_for_commit(queue_path(workspace), title, short)
+    for rec in matched:
         if queued_at and str(rec.get("queued_at") or "") == queued_at:
             return bool(rec.get("force"))
-        matched.append(bool(rec.get("force")))
-        all_forced = all_forced and bool(rec.get("force"))
-    return bool(matched) and all_forced
+    return bool(matched) and all(rec.get("force") for rec in matched)
 
 
-#: GateConfig.calibration_excludes_forced, set by the gate before each evaluation (4.2.1 when False).
-EXCLUDE_FORCED: bool = True
-
-
-def calibration_marks(workspace: pathlib.Path, row: dict[str, Any]) -> dict[str, Any]:
-    """``{excluded, intent}`` for one receipt row: forced shots leave the calibration samples."""
+def calibration_marks(workspace: pathlib.Path, row: dict[str, Any], *,
+                      exclude_forced: bool = DEFAULT_EXCLUDE_FORCED) -> dict[str, Any]:
+    """Report the receipt's intent and whether the given calibration policy excludes it."""
     intent = receipt_intent(workspace, row)
-    return {"excluded": bool(EXCLUDE_FORCED) and forced(row, workspace), "intent": intent}
+    return {"excluded": exclude_forced and forced(row, workspace), "intent": intent}
 
 
 def has_scored_pass(outcomes: list[dict[str, Any]], title: str,

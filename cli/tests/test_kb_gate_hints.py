@@ -6,14 +6,9 @@ nothing about the gate verdict or the bridge call changes when hints are attache
 from __future__ import annotations
 
 import json
-import sys
 from pathlib import Path
 
 import pytest
-
-CLI_DIR = Path(__file__).resolve().parents[1]
-if str(CLI_DIR) not in sys.path:
-    sys.path.insert(0, str(CLI_DIR))
 
 from opsb_core.knowledge.hints import (  # noqa: E402
     MAX_HINTS, MAX_HINT_BYTES, gate_hints, select_gate_hints,
