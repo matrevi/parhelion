@@ -339,11 +339,14 @@ def test_restore_orphan_receipt_uses_its_exact_queue_claim(iso_ph: Path, tmp_pat
     }
     (result / "submission-receipt.json").write_text(json.dumps(receipt), encoding="utf-8")
     claims = [
-        {"title": "Op", "sha": sha[:7] + "b" * 33, "queued_at": claim_at, "note": "prefix collision"},
-        {"title": "Op", "sha": sha, "queued_at": "2026-11-01T09:00:01+08:00", "note": "later claim"},
+        {"title": "Op", "sha": sha[:7] + "b" * 33, "queued_at": claim_at,
+         "note": "prefix collision", "agent_id": "other-sha"},
+        {"title": "Op", "sha": sha, "queued_at": "2026-11-01T09:00:01+08:00",
+         "note": "later claim", "agent_id": "later-worker"},
     ]
     if has_exact_claim:
-        claims.insert(0, {"title": "Op", "sha": sha[:7], "queued_at": claim_at, "note": "restore claim"})
+        claims.insert(0, {"title": "Op", "sha": sha[:7], "queued_at": claim_at,
+                          "note": "restore claim", "agent_id": "restore-worker"})
     (ws / "results" / "submit-queue.jsonl").write_text(
         "".join(json.dumps(claim) + "\n" for claim in claims), encoding="utf-8",
     )
@@ -351,6 +354,7 @@ def test_restore_orphan_receipt_uses_its_exact_queue_claim(iso_ph: Path, tmp_pat
     row, = find_orphan_receipts(ws, [])
     assert (row["submission_id"], row["queued_at"], row["intent"]) == ("restore-sid", claim_at, "restore")
     assert row["note"] == ("restore claim" if has_exact_claim else "reconciled from orphan submission receipt")
+    assert row.get("agent_id") == ("restore-worker" if has_exact_claim else None)
 
 
 def test_v3_028_orphan_receipt_without_outcome_or_queue_file(iso_ph: Path, tmp_path: Path) -> None:

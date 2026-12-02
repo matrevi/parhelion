@@ -146,6 +146,8 @@ def find_orphan_receipts(
             row["estimated_score"] = q_match["estimated_score"]
         if (q_match or {}).get("force") is not None:
             row["force"] = bool(q_match["force"])
+        if queued_at and q_match and q_match.get("agent_id"):
+            row["agent_id"] = q_match["agent_id"]
         if rd.get("intent"):
             row["intent"] = rd["intent"]
         orphans.append(row)
