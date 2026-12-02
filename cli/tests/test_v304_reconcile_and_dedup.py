@@ -326,6 +326,33 @@ def test_v3_028_orphan_receipt_adoption_pipeline_visibility_and_skip_precedence(
     assert pipe_post["active_submissions"] == []
 
 
+@pytest.mark.parametrize("has_exact_claim", [True, False])
+def test_restore_orphan_receipt_uses_its_exact_queue_claim(iso_ph: Path, tmp_path: Path, has_exact_claim: bool) -> None:
+    ws = tmp_path / "restore"
+    sha = "a" * 40
+    result = ws / "results" / "Op" / sha
+    result.mkdir(parents=True)
+    claim_at = "2026-11-01T09:00:00+08:00"
+    receipt = {
+        "submission_id": "restore-sid", "validated_commit": sha, "intent": "restore",
+        "queued_at": claim_at, "submitted_at": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+    }
+    (result / "submission-receipt.json").write_text(json.dumps(receipt), encoding="utf-8")
+    claims = [
+        {"title": "Op", "sha": sha[:7] + "b" * 33, "queued_at": claim_at, "note": "prefix collision"},
+        {"title": "Op", "sha": sha, "queued_at": "2026-11-01T09:00:01+08:00", "note": "later claim"},
+    ]
+    if has_exact_claim:
+        claims.insert(0, {"title": "Op", "sha": sha[:7], "queued_at": claim_at, "note": "restore claim"})
+    (ws / "results" / "submit-queue.jsonl").write_text(
+        "".join(json.dumps(claim) + "\n" for claim in claims), encoding="utf-8",
+    )
+
+    row, = find_orphan_receipts(ws, [])
+    assert (row["submission_id"], row["queued_at"], row["intent"]) == ("restore-sid", claim_at, "restore")
+    assert row["note"] == ("restore claim" if has_exact_claim else "reconciled from orphan submission receipt")
+
+
 def test_v3_028_orphan_receipt_without_outcome_or_queue_file(iso_ph: Path, tmp_path: Path) -> None:
     ws, sha = _setup_ws(tmp_path, iso_ph)
     (ws / "results" / "submit-queue-outcome.jsonl").unlink()

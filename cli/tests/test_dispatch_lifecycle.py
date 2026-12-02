@@ -213,11 +213,16 @@ def test_second_worker_uploads_while_first_is_polling(tmp_path, monkeypatch):
     assert {json.loads(row)["submission_id"] for row in history} == {"first", "second"}
 
 
-@pytest.mark.parametrize("mode", ["accepted", "existing", "cooldown"])
+@pytest.mark.parametrize("mode", [
+    "accepted", "existing", "cooldown", "restore_new", "restore_recovery", "restore_local_receipt",
+    "restore_waiting", "restore_wrong_account", "restore_lost_response", "restore_cooldown",
+    "restore_compliance", "restore_server_error", "restore_missing_id",
+])
 def test_judge_upload_receipt(tmp_path, monkeypatch, capsys, mode):
     spec = importlib.util.spec_from_file_location("platform_upload", ROOT / "runtime/submit-validated.py")
     uploader = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(uploader)
+    check_response = uploader.ICTClient._check_response
     sha = "1" * 40
     result = tmp_path / "results/Demo" / sha
     result.mkdir(parents=True)
@@ -226,26 +231,91 @@ def test_judge_upload_receipt(tmp_path, monkeypatch, capsys, mode):
     client = Mock(user_id="user", BASE_URL="https://judge.invalid")
     files = [{"path": "kernel.asc", "content": "kernel"}]
     client.prepare_submission.return_value = {"files": files}
-    client._get_json.return_value = [{"_id":"sid","create_time":"2026-11-01T01:00:00Z"}] if mode == "existing" else []
-    client.get_submission.return_value = {"files":files, "status":"Pass"}
+    queued_at = "2026-11-01T09:00:00+08:00"
+    restoring = mode.startswith("restore_")
+    cooldown = mode in {"cooldown", "restore_cooldown"}
+    unknown = mode in {"restore_waiting", "restore_wrong_account", "restore_lost_response",
+                       "restore_server_error", "restore_missing_id"}
+    existing = mode in {"existing", "restore_recovery", "restore_local_receipt"}
+    attempt_path = result / "restore-attempt.json"
+    receipt_path = result / "submission-receipt.json"
+    marker = {"queued_at": queued_at, "account_id": "primary"}
+    if mode in {"restore_recovery", "restore_waiting", "restore_wrong_account"}:
+        attempt_path.write_text(json.dumps(
+            {**marker, "account_id": "teammate"} if mode == "restore_wrong_account" else marker,
+        ))
+    if mode == "restore_local_receipt":
+        receipt_path.write_text(json.dumps({
+            **marker, "intent": "restore", "submission_id": "same-claim", "validated_commit": sha,
+            "submitted_at": "2026-11-01T01:00:00Z",
+        }))
+    history = []
+    if mode == "existing":
+        history.append({"_id": "sid", "create_time": "2026-11-01T01:00:00Z"})
+    if restoring:
+        history.extend([
+            {"_id": "old-pass", "create_time": "2026-11-01T08:59:59+08:00"},
+            {"_id": "other-source", "create_time": "2026-11-01T01:00:01Z"},
+        ])
+    if mode == "restore_recovery":
+        history.append({"_id": "same-claim", "create_time": "2026-11-01T01:00:00Z"})
+    client._get_json.return_value = history
+    client.get_submission.side_effect = lambda sid: {"files": [] if sid == "other-source" else files, "status": "Pass"}
     resp = client.session.post.return_value
-    resp.status_code = 429 if mode == "cooldown" else 200
+    resp.status_code = 429 if cooldown else 200
     resp.text = ""
     resp.json.return_value = {"data":{"retry_after_seconds": 17, "submissionId":"sid"}}
+    if mode in {"restore_compliance", "restore_server_error"}:
+        resp.status_code = 400 if mode == "restore_compliance" else 503
+        resp.json.return_value = {"message": "提交代码中存在不合规内容，请检查并删除后提交。"}
+        client._check_response.side_effect = lambda response: check_response(client, response)
+    elif mode == "restore_missing_id":
+        resp.json.return_value = {"data": {}}
+
+    def post(*args, **kwargs):
+        assert json.loads(attempt_path.read_text()) == marker
+        if mode == "restore_lost_response":
+            raise TimeoutError("response lost")
+        return resp
+
     monkeypatch.setattr(uploader, "ICTClient", lambda **kw: client)
     monkeypatch.setattr(uploader, "source_matches", lambda *args: True)
-    monkeypatch.setattr(sys, "argv", ["submit", "Demo", "--workspace", str(tmp_path), "--sha", sha])
+    args = ["submit", "Demo", "--workspace", str(tmp_path), "--sha", sha]
+    if restoring:
+        client.session.post.side_effect = post
+        args.extend(["--restore-queued-at", queued_at])
+    monkeypatch.setattr(sys, "argv", args)
     monkeypatch.setenv("OPSB_SUBMIT_TRACE", str(tmp_path / "trace"))
-    if mode == "cooldown":
+    monkeypatch.setenv("OPSB_ACCOUNT_ID", "primary")
+    if mode == "restore_compliance":
+        with pytest.raises(ValueError, match="HTTP 400: .*不合规内容"):
+            uploader.main()
+        assert not receipt_path.exists()
+        assert capsys.readouterr().out == ""
+        client._get_json.assert_called_once()
+    elif cooldown or unknown:
         with pytest.raises(SystemExit) as err:
             uploader.main()
-        assert err.value.code == 75
-        assert json.loads(capsys.readouterr().out)["retry_after"] == 17
-        assert not (result / "submission-receipt.json").exists()
+        reply = json.loads(capsys.readouterr().out)
+        if cooldown:
+            assert err.value.code == 75 and reply["retry_after"] == 17
+        else:
+            assert err.value.code == 76 and reply["restore_deferred"] is True
+        assert not receipt_path.exists()
     else:
         uploader.main()
-        receipt = json.loads((result / "submission-receipt.json").read_text())
+        receipt = json.loads(receipt_path.read_text())
         assert receipt == json.loads(capsys.readouterr().out)
-        assert receipt["submission_id"] == "sid"
+        assert receipt["submission_id"] == ("same-claim" if restoring and existing else "sid")
+        assert bool(receipt.get("existing")) == existing
         assert receipt["validated_commit"] == sha
-    assert client.session.post.call_count == (0 if mode == "existing" else 1)
+        if restoring:
+            assert receipt["queued_at"] == queued_at and receipt["intent"] == "restore"
+    assert "old-pass" not in [call.args[0] for call in client.get_submission.call_args_list]
+    assert attempt_path.exists() == unknown
+    if mode == "restore_wrong_account":
+        client._get_json.assert_not_called()
+        assert json.loads(attempt_path.read_text())["account_id"] == "teammate"
+    posted = mode in {"accepted", "cooldown", "restore_new", "restore_lost_response", "restore_cooldown",
+                      "restore_compliance", "restore_server_error", "restore_missing_id"}
+    assert client.session.post.call_count == int(posted)

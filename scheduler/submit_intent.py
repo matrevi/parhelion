@@ -22,7 +22,8 @@ from __future__ import annotations
 import dataclasses
 import datetime
 import pathlib
-from collections.abc import Mapping, Sequence
+import re
+from collections.abc import Iterator, Mapping, Sequence
 from typing import Any
 
 from . import receipts
@@ -38,7 +39,7 @@ RESTORE_CODE = "RESTORE_INTENT"
 RESTORE_AFTER_FAILURE = frozenset({"Wrong Answer", "Runtime Error", "Time Limit Exceeded",
                                    "Compile Error", "Memory Limit Exceeded", "System Error", "Fail"})
 
-_QUEUE_BY_COMMIT: dict[pathlib.Path, tuple[
+_ROWS_BY_COMMIT: dict[pathlib.Path, tuple[
     tuple[Mapping[str, Any], ...], dict[tuple[str, str], list[Mapping[str, Any]]]
 ]] = {}
 
@@ -49,6 +50,19 @@ def normalize_intent(raw: Any) -> str:
     if text not in INTENTS:
         raise ValueError(f"intent must be one of {', '.join(INTENTS)}, not {text!r}")
     return text
+
+
+def is_restore_claim(row: Mapping[str, Any], *, enabled: bool) -> bool:
+    """An explicit restore request must identify an attempt in the queue journal."""
+    if not enabled or str(row.get("intent") or "").strip().lower() != "restore":
+        return False
+    queued_at = row.get("queued_at")
+    try:
+        return isinstance(queued_at, str) and datetime.datetime.fromisoformat(
+            queued_at.replace("Z", "+00:00")
+        ).tzinfo is not None
+    except ValueError:
+        return False
 
 
 def _short(sha: Any) -> str:
@@ -68,17 +82,66 @@ def queue_rows(workspace: pathlib.Path) -> list[dict[str, Any]]:
     return receipts.read_rows(queue_path(workspace))
 
 
-def _queue_for_commit(workspace: pathlib.Path, title: str, short: str) -> Sequence[Mapping[str, Any]]:
-    path = queue_path(workspace)
+def pending_claim_rank(row: Mapping[str, Any]) -> tuple[bool, str]:
+    """Prefer a forced claim, then the newest entry for the same commit."""
+    return bool(row.get("force")), str(row.get("queued_at") or "")
+
+
+def exact_claim_outcomes(workspace: pathlib.Path, title: str, sha: str,
+                         queued_at: str) -> Iterator[Mapping[str, Any]]:
+    """Find attempt outcomes in the append-only ledger before receipt deduplication."""
+    sha = sha.strip().lower()
+    if len(sha) < 7 or not queued_at:
+        return
+    yield from (row for row in _commit_outcomes(workspace, title, sha) if row.get("queued_at") == queued_at)
+
+
+def _rows_for_commit(path: pathlib.Path, title: str, short: str) -> Sequence[Mapping[str, Any]]:
     rows = receipts.journal_rows(path)
-    hit = _QUEUE_BY_COMMIT.get(path)
+    hit = _ROWS_BY_COMMIT.get(path)
     if hit is None or hit[0] is not rows:
         by_commit: dict[tuple[str, str], list[Mapping[str, Any]]] = {}
         for row in rows:
             key = (str(row.get("title") or ""), _short(row.get("sha")))
             by_commit.setdefault(key, []).append(row)
-        _QUEUE_BY_COMMIT[path] = hit = (rows, by_commit)
+        _ROWS_BY_COMMIT[path] = hit = (rows, by_commit)
     return hit[1].get((title, short), ())
+
+
+def _commit_outcomes(workspace: pathlib.Path, title: str, sha: str) -> list[Mapping[str, Any]]:
+    matches = []
+    for row in _rows_for_commit(receipts.ledger_path(workspace), title, sha[:7]):
+        receipt_sha = str(row.get("sha") or "").strip().lower()
+        if sha.startswith(receipt_sha) or receipt_sha.startswith(sha):
+            matches.append(row)
+    return matches
+
+
+def pending_restore_claim(workspace: pathlib.Path, title: str, sha: str,
+                          queued_at: str | None = None) -> dict[str, Any] | None:
+    """Select a typed full-SHA claim from the raw journal, independently of score deduplication."""
+    if not re.fullmatch(r"[0-9a-f]{40}", sha):
+        return None
+    rows = _rows_for_commit(queue_path(workspace), title, sha[:7])
+    candidates = [
+        row for row in rows if str(row.get("sha") or "").lower() == sha
+        and (queued_at is None or row.get("queued_at") == queued_at)
+    ]
+    if not any(is_restore_claim(row, enabled=True) for row in candidates):
+        return None
+    outcomes = _commit_outcomes(workspace, title, sha)
+    settled = {row.get("queued_at") for row in outcomes}
+    newest = max((row for row in reversed(candidates) if row.get("queued_at") not in settled),
+                 key=pending_claim_rank, default=None)
+    if newest is None or not is_restore_claim(newest, enabled=True):
+        return None
+    if any(
+        outcome.get("status") == "skipped"
+        and str(outcome.get("finished_at") or outcome.get("queued_at") or "") >= newest["queued_at"]
+        for outcome in outcomes
+    ):
+        return None
+    return dict(newest)
 
 
 def queued_intent(workspace: pathlib.Path, title: str, sha: str) -> str:
@@ -90,14 +153,13 @@ def queued_intent(workspace: pathlib.Path, title: str, sha: str) -> str:
     short = _short(sha)
     if not short:
         return ""
-    done = {(str(o.get("title") or ""), _short(o.get("sha")), str(o.get("queued_at") or ""))
-            for o in receipts.journal_rows(receipts.ledger_path(workspace))}
+    done = {str(row.get("queued_at") or "") for row in _rows_for_commit(receipts.ledger_path(workspace), title, short)}
     found = ""
-    for rec in _queue_for_commit(workspace, title, short):
+    for rec in _rows_for_commit(queue_path(workspace), title, short):
         intent = str(rec.get("intent") or "").strip().lower()
         if intent not in INTENTS:
             continue
-        if (title, short, str(rec.get("queued_at") or "")) in done:
+        if str(rec.get("queued_at") or "") in done:
             continue
         found = intent
     return found
@@ -125,7 +187,7 @@ def receipt_intent(workspace: pathlib.Path, row: dict[str, Any]) -> str:
     title, short = str(row.get("title") or ""), _short(row.get("sha"))
     queued_at = str(row.get("queued_at") or "")
     best = ""
-    for rec in _queue_for_commit(workspace, title, short):
+    for rec in _rows_for_commit(queue_path(workspace), title, short):
         intent = str(rec.get("intent") or "").strip().lower()
         if intent not in INTENTS:
             continue
@@ -146,7 +208,7 @@ def forced(row: dict[str, Any], workspace: pathlib.Path | None = None) -> bool:
     if workspace is None:
         return False
     title, short, queued_at = str(row.get("title") or ""), _short(row.get("sha")), str(row.get("queued_at") or "")
-    matched = _queue_for_commit(workspace, title, short)
+    matched = _rows_for_commit(queue_path(workspace), title, short)
     for rec in matched:
         if queued_at and str(rec.get("queued_at") or "") == queued_at:
             return bool(rec.get("force"))

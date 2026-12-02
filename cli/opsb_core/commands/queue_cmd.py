@@ -352,12 +352,17 @@ def run_queue(args: argparse.Namespace) -> int:
             enforce_operator_mutex=not getattr(args, "force", False),
             force=bool(getattr(args, "force", False)),
             confirm_start=True,
+            queued_at=getattr(args, "queued_at", None),
         )
         print(json.dumps(res, ensure_ascii=False))
         return 0 if res.get("ok") else 2
 
     if args.q_cmd == "_worker-submit-one":
-        return run_worker_submit_one(ws, args.problem, args.sha, args.note or "", account_id=getattr(args, "account_id", "primary") or "primary", force=bool(getattr(args, "force", False)))
+        return run_worker_submit_one(
+            ws, args.problem, args.sha, args.note or "",
+            account_id=args.account_id or "primary", force=args.force,
+            restore_queued_at=args.restore_queued_at,
+        )
 
     if args.q_cmd == "drain":
         bridge_res = invoke_bridge(ws, "drain")

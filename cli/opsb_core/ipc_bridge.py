@@ -186,8 +186,15 @@ def merge_bridge_enrichment(payload: dict[str, Any], bridge: dict[str, Any]) -> 
 
     est_by_pair: dict[tuple[str, str], float] = {}
     sq_meta_by_pair: dict[tuple[str, str], dict[str, Any]] = {}
+    pending_by_claim: dict[tuple[str, str, str], dict[str, Any]] = {}
     for sq in bridge.get("submit_queue") or []:
         if sq.get("title") and sq.get("sha"):
+            if sq.get("queue_state") == "COMPLETED":
+                continue
+            if sq.get("queue_state") == "PENDING":
+                key = (sq["title"], sq["sha"].lower()[:7], str(sq.get("queued_at") or ""))
+                pending_by_claim[key] = sq
+                continue
             if sq.get("estimated_score") is not None:
                 est_by_pair[(sq["title"], sq["sha"])] = round(float(sq["estimated_score"]), 2)
             sq_meta_by_pair[(sq["title"], sq["sha"])] = sq
@@ -337,13 +344,27 @@ def merge_bridge_enrichment(payload: dict[str, Any], bridge: dict[str, Any]) -> 
     for item in payload["submission_queue"]:
         if item["kind"] not in ("completed", "inflight"):
             pair = (item["title"], item["sha"])
-            if pair in est_by_pair:
-                item["estimated_score"] = est_by_pair[pair]
-                if item["current_score"] > 0 and item["badge"] != "CRITICAL RESTORE":
+            sq_m = sq_meta_by_pair.get(pair)
+            estimated_score = est_by_pair.get(pair)
+            if item["kind"] == "pending":
+                sha = item["sha"].lower()
+                key = (item["title"], sha[:7], str(item.get("queued_at") or ""))
+                sq_m = pending_by_claim.get(key) or pending_by_claim.get((*key[:2], ""))
+                if sq_m:
+                    bridge_sha = sq_m["sha"].lower()
+                    if not (sha.startswith(bridge_sha) or bridge_sha.startswith(sha)):
+                        sq_m = None
+                estimate = (sq_m or {}).get("estimated_score")
+                estimated_score = round(float(estimate), 2) if estimate is not None else None
+            if estimated_score is not None:
+                item["estimated_score"] = estimated_score
+                restoring = (sq_m or {}).get("status_tag") == "CRITICAL_RESTORE" or any(
+                    str(stage.get("code") or "").startswith("RESTORE_") for stage in (sq_m or {}).get("stages") or []
+                )
+                if item["current_score"] > 0 and item["badge"] != "CRITICAL RESTORE" and not restoring:
                     cbd = round(item["estimated_score"] - item["current_score"], 2)
                     item["breakthrough_delta"] = cbd
                     item["is_breakthrough"] = cbd >= bt_thresh
-            sq_m = sq_meta_by_pair.get(pair)
             if sq_m and isinstance(item.get("gates"), dict):
                 if item["kind"] == "pending" and sq_m.get("stages"):
                     fields = gate_view.card_fields(sq_m)

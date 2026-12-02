@@ -1,6 +1,7 @@
 """4.3 P25 wiring: the ``close`` view, ``opsb close-sweep``, the gated enqueue and the tool table."""
 from __future__ import annotations
 
+import datetime
 import json
 import os
 import pathlib
@@ -158,7 +159,7 @@ def test_opsb_close_sweep_json_reports_the_three_lists(tmp_path: pathlib.Path) -
 
 
 def test_opsb_close_sweep_enqueue_queues_only_through_the_gate_and_keeps_the_auto_switch(
-        tmp_path: pathlib.Path) -> None:
+        tmp_path: pathlib.Path, monkeypatch) -> None:
     ws, best, _, _ = _workspace(tmp_path)
     _validate(ws, best)
     home = tmp_path / "home"
@@ -170,6 +171,8 @@ def test_opsb_close_sweep_enqueue_queues_only_through_the_gate_and_keeps_the_aut
     doc = json.loads(proc.stdout)
     assert doc["enqueued"] and doc["enqueued"][0]["title"] == TITLE
     assert doc["enqueued"][0]["approved"] is True, doc["enqueued"][0]
+    assert doc["enqueued"][0]["intent_code"] == "RESTORE_INTENT"
+    assert doc["enqueued"][0]["status_tag"] != "CRITICAL_RESTORE"
     rows = [json.loads(line) for line in
             (ws / "results" / "submit-queue.jsonl").read_text().splitlines() if line.strip()]
     assert len(rows) == 1 and rows[0]["sha"] == best and rows[0]["intent"] == "restore"
@@ -180,6 +183,50 @@ def test_opsb_close_sweep_enqueue_queues_only_through_the_gate_and_keeps_the_aut
     assert again.returncode == 0
     still = [line for line in (ws / "results" / "submit-queue.jsonl").read_text().splitlines() if line.strip()]
     assert len(still) == 1  # one row per SHA in flight: a second sweep adds nothing
+
+    def dry_drain() -> dict:
+        env = dict(os.environ, PARHELION_HOME=str(home), OPSB_DEVICE_ISOLATED="1")
+        env.pop("PYTHONPATH", None)
+        proc = subprocess.run([sys.executable, "-m", "scheduler.cli_bridge", "drain", "--once", "--dry-run",
+                               "--workspace", str(ws)], cwd=ROOT, env=env, capture_output=True,
+                              text=True, timeout=30, check=True)
+        return json.loads(proc.stdout)
+
+    plan = dry_drain()
+    assert plan["dry_run"] and plan["pending_count"] == 1
+    assert [row["sha"] for row in plan["approved_order"]] == [best]
+    assert plan["approved_order"][0]["priority_score"] > 0
+
+    from opsb_core.ipc_bridge import merge_bridge_enrichment
+    from opsb_core.services.queue_service import compute_workspace_snapshot
+    from scheduler.cli_bridge import SchedulerEngine
+
+    monkeypatch.setenv("PARHELION_HOME", str(home))
+    monkeypatch.setenv("OPSB_DEVICE_ISOLATED", "1")
+    queue = ws / "results" / "submit-queue.jsonl"
+    earlier_at = datetime.datetime.fromisoformat(rows[0]["queued_at"]) - datetime.timedelta(seconds=1)
+    for force in (False, True):
+        earlier = {**rows[0], "queued_at": earlier_at.isoformat(), "force": force}
+        queue.write_text(json.dumps(earlier) + "\n" + still[0] + "\n", encoding="utf-8")
+        snapshot = compute_workspace_snapshot(ws, {})
+        live = next(card for card in snapshot["submission_queue"] if card["kind"] == "pending")
+        assert live["queued_at"] == (earlier if force else rows[0])["queued_at"]
+        assert not live["gates"]["evaluated"]
+        merge_bridge_enrichment(snapshot, {"submit_queue": SchedulerEngine(ws).build_submit_queue_view()})
+        assert live["gates"]["all_pass"] and live["badge"] == "RESTORE"
+    queue.write_text(still[0] + "\n", encoding="utf-8")
+
+    # A partial replay of an existing SID can preserve the new attempt's
+    # identity even when score/history prefer the original, richer receipt.
+    ledger = ws / "results" / "submit-queue-outcome.jsonl"
+    with ledger.open("a", encoding="utf-8") as stream:
+        stream.write(json.dumps({"title": TITLE, "sha": best[:9], "status": "Pass",
+                                 "queued_at": rows[0]["queued_at"], "submission_id": "s-best",
+                                 "source": "judge-reconcile"}) + "\n")
+    assert dry_drain()["pending_count"] == 0
+    cards = compute_workspace_snapshot(ws, {})["submission_queue"]
+    assert not any(card["kind"] == "pending" for card in cards)
+    assert [card["actual_score"] for card in cards if card.get("submission_id") == "s-best"] == [60.0]
 
 
 def test_enqueue_once_requeues_a_restore_but_keeps_one_row_for_an_exploit(
@@ -200,6 +247,59 @@ def test_enqueue_once_requeues_a_restore_but_keeps_one_row_for_an_exploit(
     state.parent.mkdir(parents=True, exist_ok=True)
     state.write_text(json.dumps({"config": {"submit_intents": False}}))
     assert enqueue_once(ws, {**row, "queued_at": "2026-11-26T00:00:04Z", "intent": "restore"}) is False
+
+
+@pytest.mark.parametrize("legacy_force", [False, True])
+def test_queued_restore_has_its_own_verdict_and_settlement(tmp_path: pathlib.Path, monkeypatch, legacy_force) -> None:
+    from unittest.mock import patch
+
+    from opsb_core.ipc_bridge import merge_bridge_enrichment
+    from opsb_core.services.queue_service import compute_workspace_snapshot
+    from scheduler.cli_bridge import SchedulerEngine
+
+    monkeypatch.setenv("PARHELION_HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("OPSB_DEVICE_ISOLATED", "1")
+    ws, best, _, _ = _workspace(tmp_path, board=("Wrong Answer", 0.0))
+    _validate(ws, best)
+    engine = SchedulerEngine(ws)
+    assert engine.submit(TITLE, best, intent="restore")["enqueued"]
+    queue = ws / "results" / "submit-queue.jsonl"
+    claim = json.loads(queue.read_text())
+    assert claim["intent"] == "restore" and not claim.get("force")
+
+    # Upgrades must also handle a pending critical restore queued by the old scheduler.
+    if legacy_force:
+        queue.write_text(json.dumps({**claim, "force": True}) + "\n", encoding="utf-8")
+    with patch.object(engine.gate, "evaluate", wraps=engine.gate.evaluate) as evaluate:
+        view = engine.build_submit_queue_view()
+    assert evaluate.call_args.kwargs["intent"] == "restore" and evaluate.call_args.kwargs["force"] is False
+    waiting = next(item for item in view if item["queue_state"] == "PENDING")
+    assert waiting["sha"] == best and waiting["queued_at"] == claim["queued_at"]
+    assert waiting["status_tag"] == "CRITICAL_RESTORE"
+    plan = engine.drain(dry_run=True)
+    assert plan["pending_count"] == 1 and [row["sha"] for row in plan["approved_order"]] == [best]
+
+    snapshot = compute_workspace_snapshot(ws, {})
+    pending = next(item for item in snapshot["submission_queue"] if item["kind"] == "pending")
+    history = next(item for item in snapshot["submission_queue"] if item.get("submission_id") == "s-best")
+    assert pending["queued_at"] == claim["queued_at"] and not pending["forced"]
+    assert history["kind"] == "completed" and history["actual_score"] == 60.0
+    stale = {**waiting, "queued_at": "2026-11-20T00:00:00Z"}
+    merge_bridge_enrichment(snapshot, {"submit_queue": [stale]})
+    assert pending["gates"]["evaluated"] is False
+    merge_bridge_enrichment(snapshot, {"submit_queue": view})
+    assert pending["gates"]["evaluated"] and pending["badge"] in ("RESTORE", "CRITICAL RESTORE")
+    assert pending["estimated_score"] == round(waiting["estimated_score"], 2)
+    assert not pending["is_breakthrough"] and history["actual_score"] == 60.0
+
+    ledger = ws / "results" / "submit-queue-outcome.jsonl"
+    with ledger.open("a", encoding="utf-8") as stream:
+        stream.write(json.dumps({"title": TITLE, "sha": best[:9], "status": "Pass", "score": 61.0,
+                                 "queued_at": claim["queued_at"], "submission_id": "s-restore"}) + "\n")
+    assert SchedulerEngine(ws).drain(dry_run=True)["pending_count"] == 0
+    settled = compute_workspace_snapshot(ws, {})["submission_queue"]
+    assert not any(item["kind"] == "pending" for item in settled)
+    assert {"s-best", "s-restore"} <= {item.get("submission_id") for item in settled}
 
 
 def test_the_tool_table_stays_within_the_budget() -> None:

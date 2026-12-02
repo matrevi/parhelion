@@ -426,15 +426,25 @@ class SchedulerEngine:
             sha = resolve_sha(self.workspace, title, row.get("sha")).lower()
             queued_at = row.get("queued_at")
             forced = bool(row.get("force"))
+            restore = submit_intent.is_restore_claim(row, enabled=self.config.submit_intents)
             if (title, sha, queued_at) in done_exact:
                 continue
+            if restore and any(submit_intent.exact_claim_outcomes(self.workspace, title, sha, queued_at)):
+                continue  # A richer row for the same submission ID can supersede the attempt in history.
             skip_ts = skipped_short.get((title, sha[:7])) if len(sha) >= 7 else None
-            if skip_ts is not None and (not forced or skip_ts >= str(queued_at or "")):
+            if skip_ts is not None and (not (forced or restore) or skip_ts >= str(queued_at or "")):
                 continue
-            if not forced and (title, sha) in done_sha:
+            if not (forced or restore) and (title, sha) in done_sha:
                 continue
             pending.append((title, sha, row))
         return done_sha, pending
+
+    def _evaluate_pending_claim(self, title: str, sha: str, row: dict[str, Any]):
+        restore = submit_intent.is_restore_claim(row, enabled=self.config.submit_intents)
+        return self.gate.evaluate(
+            title=title, sha=sha, speedup=row.get("speedup"), note=row.get("note", ""),
+            force=bool(row.get("force")) and not restore, intent="restore" if restore else "exploit",
+        )
 
     def _candidate_archive(self, unsubmitted: list[dict[str, Any]], queue: list[dict[str, Any]]) -> dict[str, Any]:
         """Offer every gate verdict seen in this status pass to the top-K archive (R12)."""
@@ -598,9 +608,9 @@ class SchedulerEngine:
                     in_window.setdefault(row.get("title", ""), []).append(index)
             return gate_cfg_sig, in_window
 
-        def verdict_evidence(title: str, sha: str) -> tuple[Any, ...]:
+        def verdict_evidence(title: str, sha: str, *, restore: bool = False) -> tuple[Any, ...]:
             gate_cfg_sig, in_window = gate_evidence()
-            intent = submit_intent.queued_intent(self.workspace, title, sha)
+            intent = "restore" if restore else submit_intent.queued_intent(self.workspace, title, sha)
             budget = None
             if intent == "probe" and self.config.submit_intents:
                 budget = submit_intent.probe_budget(self.workspace, title, self.config, outcomes, exclude_sha=sha)
@@ -616,19 +626,15 @@ class SchedulerEngine:
         for t, csha, rec in pending:
             pk = (t, csha)
             prev_rec = pending_by_key.get(pk)
-            if prev_rec is None:
+            if prev_rec is None or submit_intent.pending_claim_rank(rec) >= submit_intent.pending_claim_rank(prev_rec):
                 pending_by_key[pk] = rec
-            else:
-                prev_rank = (1 if prev_rec.get("force") else 0, str(prev_rec.get("queued_at") or ""))
-                cur_rank = (1 if rec.get("force") else 0, str(rec.get("queued_at") or ""))
-                if cur_rank >= prev_rank:
-                    pending_by_key[pk] = rec
 
         pending_items: list[dict[str, Any]] = []
         for (t, csha), rec in sorted(pending_by_key.items()):
             cache_key = json.dumps((t, csha))
+            restore = submit_intent.is_restore_claim(rec, enabled=self.config.submit_intents)
             signature = _cache_signature((
-                verdict_evidence(t, csha), bool(rec.get("force", False)), rec.get("speedup"),
+                verdict_evidence(t, csha, restore=restore), bool(rec.get("force")) and not restore, rec.get("speedup"),
                 rec.get("note", ""), rec.get("intent"), rec.get("queued_at"),
             ))
             cached = pending_cache.get(cache_key, signature)
@@ -639,13 +645,7 @@ class SchedulerEngine:
                 pending_items.append(cached)
                 continue
 
-            verdict = self.gate.evaluate(
-                title=t,
-                sha=csha,
-                speedup=rec.get("speedup"),
-                note=rec.get("note", ""),
-                force=bool(rec.get("force", False)),
-            )
+            verdict = self._evaluate_pending_claim(t, csha, rec)
             est = verdict.estimate
             item = {
                 "queue_state": "PENDING",
@@ -1061,7 +1061,7 @@ class SchedulerEngine:
                     q_rec["speedup"] = speedup
                 if agent_id:
                     q_rec["agent_id"] = agent_id
-                if verdict.forced or verdict.is_critical_restore:
+                if verdict.forced or (verdict.is_critical_restore and verdict.intent != "restore"):
                     q_rec["force"] = True
                 enqueued = _append_jsonl(self.workspace / "results" / "submit-queue.jsonl", q_rec)
                 if h_key in self.held_items:
@@ -1333,13 +1333,7 @@ class SchedulerEngine:
                         "gate_reason": f"{rec['title']} already has an active inflight submission; keeping queued",
                     })
                     continue
-                verdict = self.gate.evaluate(
-                    title=rec["title"],
-                    sha=csha,
-                    speedup=rec.get("speedup"),
-                    note=rec.get("note", ""),
-                    force=bool(rec.get("force", False)),
-                )
+                verdict = self._evaluate_pending_claim(rec["title"], csha, rec)
                 if verdict.approved:
                     approved_plan.append((rec, verdict))
                 else:
@@ -1401,10 +1395,13 @@ class SchedulerEngine:
             dispatched = []
             if approved_plan:
                 rec, verdict = approved_plan[0]
+                command = [sys.executable, str(PACKAGE_DIR.parent / "cli" / "opsb"),
+                           "queue", "submit-now", verdict.title, verdict.sha,
+                           "--workspace", str(self.workspace), "--note", rec.get("note") or ""]
+                if verdict.intent == "restore" and rec.get("queued_at"):
+                    command.extend(["--queued-at", rec["queued_at"]])
                 proc = subprocess.run(
-                    [sys.executable, str(PACKAGE_DIR.parent / "cli" / "opsb"), "queue", "submit-now",
-                     verdict.title, verdict.sha, "--workspace", str(self.workspace), "--note", rec.get("note") or ""],
-                    stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=30,
+                    command, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=30,
                 )
                 if not proc.stdout.strip():
                     raise RuntimeError(proc.stderr.strip() or "submit dispatcher returned no result")

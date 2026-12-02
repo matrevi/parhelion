@@ -81,7 +81,8 @@ def dispatch_next(runtime: Any, workspace: Path, snapshot: dict, backoff: dict, 
                 runtime.notify_subscribers()
             backoff[key] = backoff[("judge_compile_hold", key)] = now + 300
             continue
-        result = launch(cli, workspace, title, sha, item.get("note") or "", enforce_operator_mutex=True)
+        result = launch(cli, workspace, title, sha, item.get("note") or "",
+                        enforce_operator_mutex=True, queued_at=item.get("queued_at"))
         if result.get("ok"):
             backoff[key] = now + 10
             runtime.state_cache.invalidate(workspace)

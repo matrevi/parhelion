@@ -118,17 +118,23 @@ def find_orphan_receipts(
         title = r_file.parents[1].name
         sha = str(rd.get("validated_commit") or r_file.parent.name).strip()
         aid = str(rd.get("account_id") or "primary").strip() or "primary"
-        s7 = sha[:7].lower()
-        q_match = next(
-            (q for q in reversed(q_rows) if q.get("title") == title and str(q.get("sha") or "").lower().startswith(s7)),
-            None,
-        )
+        sha_lower = sha.lower()
+        queued_at = rd.get("queued_at")
+        q_match = None
+        for q in reversed(q_rows):
+            q_sha = str(q.get("sha") or "").lower()
+            if q.get("title") != title or not q_sha.startswith(sha_lower[:7]):
+                continue
+            if queued_at and (q.get("queued_at") != queued_at or not sha_lower.startswith(q_sha)):
+                continue
+            q_match = q
+            break
         seen_sids.add(sid)
         row: dict[str, Any] = {
             "title": title,
             "sha": sha,
             "note": str((q_match or {}).get("note") or "reconciled from orphan submission receipt"),
-            "queued_at": str((q_match or {}).get("queued_at") or submitted_at),
+            "queued_at": str(queued_at or (q_match or {}).get("queued_at") or submitted_at),
             "submitted_at": submitted_at,
             "submission_id": sid,
             "account_id": aid,
@@ -140,6 +146,8 @@ def find_orphan_receipts(
             row["estimated_score"] = q_match["estimated_score"]
         if (q_match or {}).get("force") is not None:
             row["force"] = bool(q_match["force"])
+        if rd.get("intent"):
+            row["intent"] = rd["intent"]
         orphans.append(row)
 
     orphans.sort(key=lambda r: str(r.get("submitted_at") or ""), reverse=True)
