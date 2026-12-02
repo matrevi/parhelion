@@ -467,7 +467,7 @@ def test_escape_lock_blocks_submit_gate(isolated_mcp_env: Path, tmp_path: Path) 
 def test_lazy_fast_feedback_and_test_and_submit_gate(isolated_mcp_env: Path, tmp_path: Path) -> None:
     ws, _, sha = _make_mcp_workspace(tmp_path)
 
-    # Real merged Track 1 fast_feedback integration (`available=True`)
+    # Real fast-feedback integration (`available=True`)
     pmu_real = call_tool("parhelion_pmu_card", {"problem": "PadV3Grad"}, ws)
     assert pmu_real["available"] is True
     assert pmu_real["title"] == "PadV3Grad"
@@ -478,19 +478,21 @@ def test_lazy_fast_feedback_and_test_and_submit_gate(isolated_mcp_env: Path, tmp
     assert c3_real["title"] == "PadV3Grad"
     assert "elf_guard" in c3_real and "cold3_probe" in c3_real
 
-    # Fallback when Track 1 is unavailable (`available=False`)
-    with mock.patch.dict(sys.modules, {"opsb_core.services.fast_feedback_service": None}):
+    # Fallback when fast feedback is unavailable (`available=False`)
+    with mock.patch.dict(sys.modules, {"opsb_core.fast_feedback": None}):
         pmu_fb = call_tool("parhelion_pmu_card", {"problem": "PadV3Grad"}, ws)
         assert pmu_fb["available"] is False
+        assert pmu_fb["reason"] == "fast_feedback_service unavailable"
         c3_fb = call_tool("parhelion_elf_cold3_check", {"problem": "PadV3Grad"}, ws)
         assert c3_fb["available"] is False
+        assert c3_fb["reason"] == "fast_feedback_service unavailable"
 
-    # Lazy delegation with mocked Track 1 responses
+    # Lazy delegation with mocked fast-feedback responses
     fake_ff = mock.MagicMock()
     fake_ff.build_pmu_torch_card.return_value = {"title": "PadV3Grad", "dominant_bottleneck": "mte2-bound", "markdown_card": "card"}
     fake_ff.evaluate_elf_guard.return_value = {"status": "warn", "alerts": []}
     fake_ff.evaluate_cold3_probe.return_value = {"status": "redline", "bimodal_spike_detected": True}
-    with mock.patch.dict(sys.modules, {"opsb_core.services.fast_feedback_service": fake_ff}):
+    with mock.patch.dict(sys.modules, {"opsb_core.fast_feedback": fake_ff}):
         pmu_ok = call_tool("parhelion_pmu_card", {"problem": "PadV3Grad"}, ws)
         assert pmu_ok["available"] is True
         assert pmu_ok["dominant_bottleneck"] == "mte2-bound"
