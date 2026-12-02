@@ -184,21 +184,3 @@ struct TierTagBadge: View {
         .background(Capsule(style: .continuous).fill(palette.bg))
     }
 }
-
-struct GateCheckPill: View {
-    let label: String
-    let ok: Bool
-
-    var body: some View {
-        HStack(spacing: 3) {
-            Image(systemName: ok ? "checkmark.circle.fill" : "pause.circle.fill")
-                .font(.system(size: 9))
-            Text(label)
-                .font(.system(size: 9.5, weight: .medium, design: .rounded))
-        }
-        .foregroundStyle(ok ? Color(red: 0.12, green: 0.70, blue: 0.42) : .orange)
-        .padding(.horizontal, 5.5)
-        .padding(.vertical, 2)
-        .background(RoundedRectangle(cornerRadius: 4, style: .continuous).fill((ok ? Color.green : Color.orange).opacity(0.10)))
-    }
-}
