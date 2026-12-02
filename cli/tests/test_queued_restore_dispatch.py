@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import subprocess
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -15,6 +16,16 @@ SHA = "a" * 39 + "1"
 OTHER_SHA = "a" * 39 + "2"
 PAST = "2026-01-01T00:00:00Z"
 QUEUED = "2026-02-01T00:00:00Z"
+
+
+@pytest.fixture
+def dispatch_popen(monkeypatch):
+    popen = Mock(return_value=SimpleNamespace(pid=321))
+    # Scope the replacement to dispatch so ledger threads keep running real Git.
+    monkeypatch.setattr(runner, "subprocess", SimpleNamespace(
+        Popen=popen, DEVNULL=subprocess.DEVNULL, STDOUT=subprocess.STDOUT,
+    ))
+    return popen
 
 
 @pytest.fixture
@@ -42,16 +53,14 @@ def restore_workspace(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize("selected", [None, QUEUED])
-def test_launch_binds_a_real_queued_restore_without_force(restore_workspace, monkeypatch, selected):
+def test_launch_binds_a_real_queued_restore_without_force(restore_workspace, dispatch_popen, selected):
     ws, queued = restore_workspace
-    popen = Mock(return_value=SimpleNamespace(pid=321))
-    monkeypatch.setattr(runner.subprocess, "Popen", popen)
 
     result = runner.spawn_jump_submit(ws / "opsb", ws, TITLE, SHA, queued["note"],
                                       enforce_operator_mutex=True, queued_at=selected)
 
     assert result["ok"] and result["account_id"] == "team"
-    command = popen.call_args.args[0]
+    command = dispatch_popen.call_args.args[0]
     assert command[command.index("--restore-queued-at") + 1] == QUEUED
     assert "--force" not in command
 
@@ -78,10 +87,8 @@ def test_unconfirmed_restore_defers_every_same_sha_upload(restore_workspace, mon
     "wrong_timestamp", "different_sha", "different_intent", "completed", "reused_sid",
     "accepted_without_outcome", "sync_error", "compliance",
 ])
-def test_historical_pass_does_not_authorize_another_claim(restore_workspace, monkeypatch, condition):
+def test_historical_pass_does_not_authorize_another_claim(restore_workspace, dispatch_popen, condition):
     ws, queued = restore_workspace
-    popen = Mock()
-    monkeypatch.setattr(runner.subprocess, "Popen", popen)
     queue = ws / "results/submit-queue.jsonl"
     journal = ws / "results/submit-queue-outcome.jsonl"
     expected = QUEUED
@@ -110,7 +117,7 @@ def test_historical_pass_does_not_authorize_another_claim(restore_workspace, mon
                                       enforce_operator_mutex=True, queued_at=expected)
 
     assert not result["ok"]
-    popen.assert_not_called()
+    dispatch_popen.assert_not_called()
 
 
 @pytest.mark.parametrize("change", ["downgraded", "held", "closed_during_gate", "skip_during_gate"])
@@ -142,7 +149,7 @@ def test_worker_rechecks_gate_and_exact_claim_before_ack(restore_workspace, monk
     assert not (ws / "inflight.json").exists()
 
 
-def test_restore_sync_error_keeps_the_claim_and_stops_a_retry(restore_workspace, monkeypatch):
+def test_restore_sync_error_keeps_the_claim_and_stops_a_retry(restore_workspace, monkeypatch, dispatch_popen):
     ws, queued = restore_workspace
     gate = Mock(return_value={"approved": True, "intent": "restore"})
     monkeypatch.setattr("opsb_core.ipc_bridge.invoke_bridge", gate)
@@ -165,12 +172,10 @@ def test_restore_sync_error_keeps_the_claim_and_stops_a_retry(restore_workspace,
     assert current["queued_at"] == QUEUED and current["intent"] == "restore"
     assert current["agent_id"] == queued["agent_id"] and not current.get("force")
 
-    popen = Mock()
-    monkeypatch.setattr(runner.subprocess, "Popen", popen)
     retry = runner.spawn_jump_submit(ws / "opsb", ws, TITLE, SHA, queued["note"],
                                      enforce_operator_mutex=True, queued_at=QUEUED)
     assert not retry["ok"]
-    popen.assert_not_called()
+    dispatch_popen.assert_not_called()
 
 
 def test_rate_limited_restore_keeps_the_claim_pending(restore_workspace, monkeypatch):
