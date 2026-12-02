@@ -68,6 +68,17 @@ def _online_comparison(row: dict[str, Any], history: list[dict[str, Any]]) -> tu
     return (current, max(prior)) if prior else None
 
 
+_DIARY_NOISE = re.compile(
+    r"(?:\bseq=\d+\b|coverage audit|\bpasses\s+\d+/\d+|formal profiler|verified:\s*\d+/\d+|"
+    r"^[0-9a-f]{7,}\s+\([^)]+\)\s+(?:passes|formal|improved|regressed))",
+    re.I,
+)
+
+
+def _short_id(raw: str) -> str:
+    return raw[:8] if len(raw) > 12 else raw
+
+
 def _commit_hint(ws: Path, title: str, sha: str, cache: dict[str, str]) -> str:
     short = sha[:7]
     if not short:
@@ -75,7 +86,7 @@ def _commit_hint(ws: Path, title: str, sha: str, cache: dict[str, str]) -> str:
     if short not in cache:
         repo = gitref.problem_repo(ws, title)
         subj = gitref.subject(repo, sha) if repo else ""
-        cache[short] = subj[:72] if subj else ""
+        cache[short] = subj[:80] if subj else ""
     return cache[short]
 
 
@@ -88,25 +99,29 @@ def _online_truth(
     refutations: dict[str, str] = {}
     drift_facts: list[tuple[str, str]] = []
     seen_drift_sha: set[str] = set()
-    best_wins: list[tuple[float, str, str]] = []
     wins: list[tuple[dict[str, Any], float]] = []
     subj_cache: dict[str, str] = {}
 
     for row in rows:
         sha, sid = str(row.get("sha") or "").lower(), str(row["submission_id"])
-        short = sha[:7]
+        short, sid_tag = sha[:7], _short_id(sid)
         hint = _commit_hint(ws, title, sha, subj_cache)
-        hint_s = f" ({hint})" if hint else ""
+        mech = str(row.get("mechanism") or "").strip()[:80] or hint
         meta = row.get("meta") if isinstance(row.get("meta"), dict) else {}
         if sid in drift_sids or any(row.get(k) or meta.get(k) for k in ("drift_alert", "drift_alerts")) or (
                 row.get("event_type") == "DRIFT_ALERT"):
             if short not in seen_drift_sha:
                 seen_drift_sha.add(short)
-                drift_facts.append(("", f"[ONLINE] DRIFT_ALERT {short}{hint_s} (receipt:{sid})."))
+                drift_facts.append((
+                    "",
+                    f"[ONLINE] DRIFT_ALERT (receipt:{sid_tag}): local/online timing diverged on {short}; "
+                    "calibrate with same-device profiler before trusting local gains.",
+                ))
         status = row["status"]
         if status in _FAILURES:
             if sha:
-                refutations[sha] = f"[REFUTED @ {sid}] {sha}{hint_s} -> {status} online."
+                label = f"{mech} ({short})" if mech else short
+                refutations[sha] = f"[REFUTED @ {sid_tag}] {label} -> {status} online."
             continue
         if not receipts.is_pass(row):
             continue
@@ -115,29 +130,14 @@ def _online_truth(
         if comparison:
             score, baseline = comparison
             if baseline > 0 and score < baseline * (1 - _REGRESSION) and sha:
-                refutations[sha] = (f"[REFUTED @ {sid}] {sha}{hint_s} regressed online: {score:.2f} vs "
-                                     f"{baseline:.2f} at epoch.")
+                label = f"{mech} ({short})" if mech else short
+                refutations[sha] = f"[REFUTED @ {sid_tag}] {label} regressed online ({score:.2f} vs {baseline:.2f})."
             if baseline > 0 and score > baseline:
                 wins.append((row, score - baseline))
-        score = receipts.official_score(row)
-        if score is not None and ((comparison and comparison[0] > comparison[1])
-                                  or (not comparison and receipts.beat_board(row))):
-            mech = str(row.get("mechanism") or "").strip()[:80] or hint
-            desc = f": {mech}" if mech else ""
-            best_wins.append((score, sha, f"[ONLINE] Top Pass {short} ({score:g}, receipt:{sid}){desc}"))
         prior_passes.append(row)
 
-    # Keep only the top 2 highest-scoring breakthroughs + latest 2 drift alerts (no raw score-log spam).
-    top_facts: list[tuple[str, str]] = []
-    seen_win_sha: set[str] = set()
-    for _, sha, text in sorted(best_wins, key=lambda item: item[0], reverse=True):
-        if sha[:7] in seen_win_sha:
-            continue
-        seen_win_sha.add(sha[:7])
-        top_facts.append((sha, text))
-        if len(top_facts) >= 2:
-            break
-    facts = [*drift_facts[-2:], *reversed(top_facts)]
+    # Conclusion-first: do NOT dump historical score logs into Verified Facts; keep at most 1 latest drift warning.
+    facts = drift_facts[-1:]
     return refutations, facts, wins
 
 
@@ -197,22 +197,30 @@ def _reconcile(ws: Path, title: str, sections: dict[str, list[str]], refutations
     used = {sha for sha, correction in refutations.items() if correction[:240] in existing}
     verified = []
     for fact in sections[war_room.FACTS]:
-        # Purge legacy raw score-log spam from earlier v6.0.0 War Rooms.
-        if "refreshed the official best to " in fact or fact.startswith("[ONLINE] DRIFT_ALERT for "):
+        # Purge raw score-log / SHA-diary spam from earlier War Rooms.
+        if (
+            "refreshed the official best to " in fact
+            or fact.startswith(("[ONLINE] DRIFT_ALERT ", "[ONLINE] Top Pass "))
+            or _DIARY_NOISE.search(fact.removeprefix("[LOCAL] ").removeprefix("[ONLINE] "))
+        ):
             continue
-        bad = set() if fact.startswith("[ONLINE] DRIFT_ALERT ") else matches(fact)
+        bad = matches(fact)
         used.update(bad)
         if not bad and fact != "None recorded.":
             verified.append(fact)
-    # Surface recent worker-authored ledger insights/constraints (not raw score logs).
+    # Surface distilled hardware/algorithmic constraints & insights (skip raw SHA/receipt play-by-play logs).
     try:
         from ..ledger import store as ledger_store, view as ledger_view
         ledger_claims = ledger_view.current(ledger_store.read_problem(ws, title))
+        constraints, insights = [], []
         for item in reversed(ledger_claims):
-            if item.get("source") == "worker" and item.get("type") in ("insight", "constraint"):
-                claim = " ".join(str(item.get("claim") or "").split())[:140]
-                if claim and not matches(claim):
-                    verified.append(f"[LOCAL] {claim}")
+            if item.get("source") != "worker" or item.get("type") not in ("insight", "constraint"):
+                continue
+            claim = " ".join(str(item.get("claim") or "").split())[:150]
+            if not claim or matches(claim) or _DIARY_NOISE.search(claim):
+                continue
+            (constraints if item.get("type") == "constraint" else insights).append(f"[LOCAL] {claim}")
+        verified.extend([*constraints[:5], *insights[:5]])
     except Exception:
         pass
     changed = False
@@ -221,12 +229,16 @@ def _reconcile(ws: Path, title: str, sections: dict[str, list[str]], refutations
             used.add(sha)
             changed |= notes._append(Path(note["path"]), refutations[sha], "dreamer", once=True)
 
-    # Preserve historical corrections, surface recent online failures, and keep new corrections at the top.
+    # Preserve historical corrections (dropping legacy 40-char-SHA duplicates) and surface recent failure conclusions.
+    kept_refuted = [
+        line for line in sections[war_room.REFUTED]
+        if line != "None recorded." and not re.search(r"\[REFUTED @ [0-9a-f]{24}\]", line)
+    ]
     corrections = [refutations[sha] for sha in sorted(used) if refutations[sha][:240] not in existing]
     recent_failures = [msg for sha, msg in list(refutations.items())[-4:] if msg[:240] not in existing and sha not in used]
-    dead_ends = list(dict.fromkeys([*corrections, *sections[war_room.REFUTED], *recent_failures]))
+    dead_ends = list(dict.fromkeys([*corrections, *kept_refuted, *recent_failures]))
     verified = list(dict.fromkeys([*(fact for sha, fact in reversed(facts) if sha not in refutations), *verified]))
-    return verified, [line for line in dead_ends if line != "None recorded."], changed, len(used)
+    return verified, dead_ends, changed, len(used)
 
 
 def _draft(ws: Path, title: str, wins: list[tuple[dict[str, Any], float]], refuted: dict[str, str]) -> int:

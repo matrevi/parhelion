@@ -209,6 +209,15 @@ def _sha_subject(ws: Path, title: str, sha: str, cache: dict[str, str]) -> str:
     return cache[short]
 
 
+def _short_case(case: str, roster: list[str]) -> str:
+    if len(case) == 24 and all(c in "0123456789abcdefABCDEF" for c in case):
+        try:
+            return f"#{roster.index(case) + 1:02d}"
+        except ValueError:
+            return case[-6:]
+    return case
+
+
 def _render(ws: Path, title: str, rows: list[dict[str, Any]], pareto: dict[str, Any],
             sections: dict[str, list[str]]) -> str:
     from collections import Counter
@@ -218,6 +227,7 @@ def _render(ws: Path, title: str, rows: list[dict[str, Any]], pareto: dict[str, 
     from ..guidance import gap
     from ..services import state_card_ext as ext
 
+    roster = [c["case"] for c in pareto["cases"]]
     passes = [r for r in rows if receipts.is_pass(r)]
     snapshot = _cfg.read_json(ws / "results" / "score-snapshot.json", {}) or {}
     active = snapshot.get(title) if isinstance(snapshot, dict) else None
@@ -228,28 +238,29 @@ def _render(ws: Path, title: str, rows: list[dict[str, Any]], pareto: dict[str, 
     weight = ext.weight_of(ws, title)
     triage = gap.triage([{"case": case, "ours_us": v["ours"], "tbest_us": v["tbest"]}
                          for case, v in (receipt.get("cases") or {}).items()], weight)
-    top = ", ".join(f"{r['case']} ({gap.fmt_ratio(r['ratio'])}× tbest)"
+    top = ", ".join(f"{_short_case(r['case'], roster)} ({gap.fmt_ratio(r['ratio'])}× tbest)"
                     for r in triage["cases"][:3])
     subj_cache: dict[str, str] = {}
     winner_counts = Counter(row["best_sha"] for row in pareto["cases"])
     top_winners = ", ".join(
-        f"{sha[:7]}({cnt}c" + (f": {s}" if (s := _sha_subject(ws, title, sha, subj_cache)[:28]) else "") + ")"
+        f"{s or sha[:7]} ({cnt}c, {sha[:7]})"
         for sha, cnt in winner_counts.most_common(3)
+        for s in (_sha_subject(ws, title, sha, subj_cache)[:36],)
     )
-    split_detail = f" — leaders: {top_winners}" if top_winners else ""
+    split_detail = f" — {top_winners}" if top_winners else ""
     lines = [f"# WAR ROOM: {title}", _board_line(ws, title, weight) or "Board: no official standing.",
              f"Weighted space to tbest: {triage['headroom_w']:.1f} pts. Top bottlenecks: {top}."
              if top else "Weighted space and top bottlenecks: awaiting official case times.",
              "## Pareto Envelope",
              f"- split_opportunity={'true' if pareto['split_opportunity'] else 'false'}"
-             f" ({len(pareto['unique_winners'])} winning SHAs{split_detail})."]
-    shown = sorted(pareto["cases"], key=lambda row: (-(row["ratio"] or 0), row["case"]))[:6]
+             f" ({len(pareto['unique_winners'])} winning approaches{split_detail})."]
+    shown = sorted(pareto["cases"], key=lambda row: (-(row["ratio"] or 0), row["case"]))[:4]
     for case in shown:
-        baseline = f" / {case['tbest_us']:g} us tbest ({case['ratio']:.2f}×)" if case["ratio"] is not None else ""
+        baseline = f" / {case['tbest_us']:g} us ({case['ratio']:.2f}×)" if case["ratio"] is not None else ""
         subj = _sha_subject(ws, title, case["best_sha"], subj_cache)
-        hint = f" — {subj}" if subj else ""
-        lines.append(f"- {case['case']}: {case['best_sha'][:7]} {case['best_us']:g} us{baseline}{hint}")
-    for head, cap, tag in ((TRACKS, 5, ""), (FACTS, 10, "[LOCAL]"), (REFUTED, 12, "[REFUTED @ unknown]")):
+        mech = f"{subj} ({case['best_sha'][:7]})" if subj else case["best_sha"][:7]
+        lines.append(f"- {_short_case(case['case'], roster)}: {case['best_us']:g} us{baseline} — {mech}")
+    for head, cap, tag in ((TRACKS, 4, ""), (FACTS, 8, "[LOCAL]"), (REFUTED, 8, "[REFUTED @ unknown]")):
         lines.extend([head, *_section_lines(sections[head], cap, tag=tag)])
     return _line_budget("\n".join(lines) + "\n", MAX_LINES)
 

@@ -316,7 +316,8 @@ def test_receipts_drive_quiet_outbox_and_real_dreamer(contest):
     assert [row["event_type"] for row in inbox_rows(store, review_key)].count("JUDGE_RECEIPT") == 7
     assert [row["event_type"] for row in inbox_rows(store, review_key)].count("ESCAPE") == 1
     assert dreamer.last_dream_meta(ws, TITLE)["refuted_count"] == 1
-    assert f"[REFUTED @ s1] {sha}" in war_room.read_war_room(ws, TITLE)
+    assert f"[REFUTED @ s1]" in war_room.read_war_room(ws, TITLE)
+    assert sha[:7] in war_room.read_war_room(ws, TITLE)
     insight, = manager.board_read(ws, scope=TITLE, tags=["INSIGHT"])["messages"]
     assert "1 refuted SHA(s)" in insight["body"]
     events = outbox.list_outbox(store)

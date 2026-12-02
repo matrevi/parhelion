@@ -80,7 +80,7 @@ def test_dreamer_purges_score_log_spam_and_limits_breakthrough_facts(tmp_path, m
     assert res["ok"]
     text = war_room.read_war_room(ws, "Op")
     assert "refreshed the official best to" not in text
-    assert text.count("[ONLINE] Top Pass ") <= 2
+    assert "[ONLINE] Top Pass " not in text
     assert "Keep tiling stride aligned to 32B" in text
     assert "## Refuted Dead Ends" in text
 
