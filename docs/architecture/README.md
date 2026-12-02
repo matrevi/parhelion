@@ -57,10 +57,10 @@ flowchart LR
 
 ## 目录命名
 
-- 仓库自有目录统一小写。Swift 和 Python 的代码目录使用 `snake_case`，例如 `sources/parhelion/features/npu_monitor`、`cli/opsb_core`。
+- Git 跟踪的目录统一小写。Swift 和 Python 的代码目录使用 `snake_case`，例如 `sources/parhelion/features/npu_monitor`、`cli/opsb_core`。
 - SwiftPM 在 `Package.swift` 明确指定 `sources/parhelion` 与 `tests/parhelion_tests`。模块和构建产物名称仍使用 `Parhelion`。
 - 文档、工具和其他仓库目录使用小写。允许版本点号及连字符，例如 `docs/v4.2` 和 `tools/codex-seat`。
-- 测试夹具内部保留外部题名和采集器原始目录名，例如 `Op` 和 `PROF_000001`。整个库都避免只有大小写不同的目录路径。
+- 测试夹具的数据目录允许小写连字符，例如 `bench-runs`。测试在临时目录中重现真实题名 `Op` 和采集器输出 `PROF_000001`。CI 也检查大小写折叠后的目录冲突。
 
 历史报告引用当时的 `Sources/Parhelion` 和 `Tests/ParhelionTests` 时，可以从对应 Git 版本查阅。
 

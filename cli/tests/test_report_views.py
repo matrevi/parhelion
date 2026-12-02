@@ -35,7 +35,11 @@ def build_fixture(tmp_path: Path) -> tuple[Path, dict[str, tuple[str, str]]]:
     ws = tmp_path / "ws"
     shutil.copytree(FIXTURE, ws)
     shas: dict[str, tuple[str, str]] = {}
-    for repo in (ws / "Op", ws / "Op2"):
+    for title in ("Op", "Op2"):
+        # Replay the original mixed-case problem paths in the temporary workspace.
+        for directory in (ws, ws / "results"):
+            (directory / title.lower()).rename(directory / title)
+        repo = ws / title
         subprocess.run(["git", "-C", str(repo), "init", "-q"], check=True)
         _git(repo, "config", "user.email", "fixture@example.invalid")
         _git(repo, "config", "user.name", "Fixture")

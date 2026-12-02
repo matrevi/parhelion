@@ -24,10 +24,9 @@ def directory_naming_issues(paths: list[str]) -> list[str]:
         earlier = folded.setdefault(directory.as_posix().casefold(), directory)
         if earlier != directory:
             issues.append(f"{directory} conflicts with {earlier} on a case-insensitive filesystem")
-        if "fixtures" in parts[:-1] and "tests" in parts[:parts.index("fixtures")]:
-            continue
         name = directory.name
-        if parts[0].casefold() in CODE_ROOTS:
+        is_fixture_data = "fixtures" in parts[:-1] and "tests" in parts[:parts.index("fixtures")]
+        if parts[0].casefold() in CODE_ROOTS and not is_fixture_data:
             if not re.fullmatch(r"[a-z][a-z0-9]*(?:_[a-z0-9]+)*", name):
                 issues.append(f"{directory} must use lowercase snake_case")
         elif name != name.lower():

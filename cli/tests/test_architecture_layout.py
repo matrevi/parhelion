@@ -8,9 +8,9 @@ from scripts.architecture_audit import directory_naming_issues, import_edges, re
 def test_owned_directory_names_are_lowercase():
     assert directory_naming_issues([
         "sources/parhelion/features/npu_monitor/Monitor.swift",
-        "tests/parhelion_tests/fixtures/OriginalName/fixture.json",
+        "tests/parhelion_tests/fixtures/original_name/fixture.json",
         "runtime/npu_runtime/profiler.py",
-        "cli/tests/fixtures/Op/README.md",
+        "cli/tests/fixtures/op/bench-runs/README.md",
         "docs/v4.2/research/notes.md",
         "tools/codex-seat/Dockerfile",
     ]) == []
@@ -41,6 +41,7 @@ def test_directory_names_reject_case_collisions_in_fixtures():
         "cli/tests/fixtures/op/README.md",
     ])
     assert issues == [
+        "cli/tests/fixtures/Op must be lowercase",
         "cli/tests/fixtures/op conflicts with cli/tests/fixtures/Op on a case-insensitive filesystem",
     ]
 
