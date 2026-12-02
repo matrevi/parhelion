@@ -159,6 +159,7 @@ _QUEUE_ESTIMATE_FIELDS = (
 _HELD_QUEUE_FIELDS = frozenset((*_QUEUE_ESTIMATE_FIELDS, "queue_state", "agent_id", "speedup", "title", "sha",
                                "short_sha", "note", "queued_at", "submitted_at", "current_score", "online_score",
                                "priority_score", "status_tag", "gate_reason", "stages"))
+_PENDING_QUEUE_FIELDS = _HELD_QUEUE_FIELDS - {"agent_id", "speedup"}
 
 
 def _queue_estimate_fields(estimate: ScoreEstimate) -> dict[str, Any]:
@@ -539,37 +540,82 @@ class SchedulerEngine:
     def build_submit_queue_view(self, limit_history: int = 25, *, quota: QuotaStatus | None = None) -> list[dict[str, Any]]:
         """Build unified `submit_queue` items with canonical `status_tag` and gate telemetry."""
         results = self.workspace / "results"
-        queue_path = results / "submit-queue.jsonl"
-        q_rows = _read_jsonl(queue_path)
+        q_rows = _read_jsonl(results / "submit-queue.jsonl")
         outcomes = self.estimator.outcomes
         skipped_short = self._skipped_short_map()
         history_cache = _QueueViewCache(self.state_dir / "history_est_cache.json", 250)
         held_cache = _QueueViewCache(self.state_dir / "held_verdict_cache.json", 200)
+        pending_cache = _QueueViewCache(self.state_dir / "pending_verdict_cache.json", 64)
+        excludes_forced = bool(self.gate.config.calibration_excludes_forced)
+        submit_intent.EXCLUDE_FORCED = excludes_forced
+        # Older receipts can get their intent and force flags from the queue.
+        calibration_marks = tuple(submit_intent.calibration_marks(self.workspace, row)
+                                  for row in outcomes if row.get("status") == "Pass")
         shared_sig = (str(self.workspace), self._queue_model_sig, _queue_model_evidence(results),
-                      case_map._file_sig(queue_path))
+                      calibration_marks)
 
         @cache
-        def report_signatures(title: str) -> tuple[tuple[int, int], dict[str, tuple[int, int]]]:
-            count, newest = 0, 0
+        def report_signatures(title: str) -> dict[str, tuple[int, int]]:
             by_sha: dict[str, tuple[int, int]] = {}
             for mtime, path in case_map._report_stats(self.workspace, title):
-                count, newest = count + 1, max(newest, mtime)
                 sha = path.parents[2].name
                 sha_count, sha_newest = by_sha.get(sha, (0, 0))
                 by_sha[sha] = (sha_count + 1, max(sha_newest, mtime))
-            return (count, newest), by_sha
+            return by_sha
+
+        @cache
+        def baseline_shas(title: str) -> tuple[str, ...]:
+            ledger = self.estimator.get_problem_ledger(title)
+            return tuple(dict.fromkeys(sha for sha in (ledger.active_board_sha, ledger.historical_best_sha) if sha))
 
         @cache
         def estimate_evidence(title: str, sha: str) -> tuple[Any, ...]:
             problem = results / title
-            report_sig, sha_reports = report_signatures(title)
+            sha_reports = report_signatures(title)
             return (
-                report_sig, sha_reports.get(sha, (0, 0)), self.estimator.problems_meta.get(title),
+                sha_reports.get(sha, (0, 0)),
+                tuple((base_sha, sha_reports.get(base_sha, (0, 0))) for base_sha in baseline_shas(title)),
+                self.estimator.problems_meta.get(title),
                 *(case_map._file_sig(path) for path in (
                     problem / sha / "result.json", problem / sha / "validation.log",
                     problem / "suite.json", problem / "calibration.json",
+                    case_map.map_path(self.workspace, title),
                 )),
             )
+
+        @cache
+        def gate_evidence() -> tuple[tuple[Any, ...], dict[str, list[int]]]:
+            gate_quota = quota if quota is not None else self.gate.get_quota_status()
+            try:
+                closing = close_sweep.window_state(close_sweep.closing_config(self.workspace))
+            except (OSError, ValueError, TypeError, OverflowError):
+                closing = {}
+            gate_cfg_sig = (
+                self.config.to_dict(), gate_quota.remaining_today, gate_quota.reserved_for_closing,
+                gate_quota.daily_limit, gate_quota.used_today, gate_quota.next_reset_utc,
+                gate_quota.rate_wait_sec > 0, closing.get("in_window"), closing.get("restore_boost"),
+                self.verified_escapes,
+            )
+            in_window: dict[str, list[int]] = {}
+            now = datetime.datetime.now(datetime.timezone.utc)
+            cutoff = now - datetime.timedelta(hours=self.config.circuit_window_hours)
+            for index, row in enumerate(outcomes):
+                if row.get("status") in ("rejected", "skipped", "duplicate", "sync_error"):
+                    continue
+                when = _parse_iso(row.get("submitted_at") or row.get("finished_at") or row.get("queued_at"))
+                if when is not None and cutoff <= when < now:
+                    in_window.setdefault(row.get("title", ""), []).append(index)
+            return gate_cfg_sig, in_window
+
+        def verdict_evidence(title: str, sha: str) -> tuple[Any, ...]:
+            gate_cfg_sig, in_window = gate_evidence()
+            intent = submit_intent.queued_intent(self.workspace, title, sha)
+            budget = None
+            if intent == "probe" and self.config.submit_intents:
+                budget = submit_intent.probe_budget(self.workspace, title, self.config, outcomes, exclude_sha=sha)
+                budget.pop("window_start")  # The displayed budget changes when a probe enters or leaves the window.
+            return (shared_sig, estimate_evidence(title, sha), self.estimator.snapshot.get(title),
+                    gate_cfg_sig, in_window.get(title), self.gate._find_override(title, sha), intent, budget)
 
         # Track pending vs completed queue records
         done_sha = {
@@ -610,8 +656,21 @@ class SchedulerEngine:
                 if cur_rank >= prev_rank:
                     pending_by_key[pk] = rec
 
-        pending_verdicts: list[tuple[dict[str, Any], Any]] = []
+        pending_items: list[dict[str, Any]] = []
         for (t, csha), rec in sorted(pending_by_key.items()):
+            cache_key = json.dumps((t, csha))
+            signature = _cache_signature((
+                verdict_evidence(t, csha), bool(rec.get("force", False)), rec.get("speedup"),
+                rec.get("note", ""), rec.get("intent"), rec.get("queued_at"),
+            ))
+            cached = pending_cache.get(cache_key, signature)
+            if (cached is not None and cached.keys() == _PENDING_QUEUE_FIELDS
+                    and cached["queue_state"] == "PENDING" and isinstance(cached["stages"], list)
+                    and cached["title"] == t and isinstance(cached["sha"], str)
+                    and _opt_float(cached["priority_score"]) is not None):
+                pending_items.append(cached)
+                continue
+
             verdict = self.gate.evaluate(
                 title=t,
                 sha=csha,
@@ -619,21 +678,8 @@ class SchedulerEngine:
                 note=rec.get("note", ""),
                 force=bool(rec.get("force", False)),
             )
-            pending_verdicts.append((rec, verdict))
-
-        pending_verdicts.sort(
-            key=lambda pv: (
-                -float(pv[1].priority_score),
-                str(pv[1].title),
-                str(pv[1].sha),
-                str(pv[0].get("queued_at") or ""),
-            )
-        )
-        pending_shas = {(v.title, v.sha.lower()) for _, v in pending_verdicts}
-        pending_short = {(v.title, v.sha.lower()[:7]) for _, v in pending_verdicts if len(v.sha) >= 7}
-        for rec, verdict in pending_verdicts:
             est = verdict.estimate
-            items.append({
+            item = {
                 "queue_state": "PENDING",
                 "title": verdict.title,
                 "sha": verdict.sha,
@@ -642,23 +688,25 @@ class SchedulerEngine:
                 "queued_at": rec.get("queued_at"),
                 "submitted_at": None,
                 "current_score": est.current_score,
+                **_queue_estimate_fields(est),
                 "estimated_score": None if "no perf telemetry" in est.detail.lower() else est.estimated_score,
-                "raw_historical_best_score": est.raw_historical_best_score,
-                "contemporary_best_score": est.contemporary_best_score,
-                "decay_factor_gamma": est.decay_factor_gamma,
-                "true_restore_gain": est.true_restore_gain,
                 "online_score": None,
-                "delta_expected": est.delta_expected,
-                "ucb_delta": est.ucb_delta,
-                "calibration_trust": est.calibration_trust,
-                "explore_eligible": est.explore_eligible,
-                "weighted_delta": est.weighted_delta,
-                "confidence_sigma": est.confidence_sigma,
                 "priority_score": verdict.priority_score,
                 "status_tag": verdict.status_tag,
                 "gate_reason": verdict.gate_reason,
                 "stages": [s.to_dict() for s in verdict.stages],
-            })
+            }
+            pending_items.append(item)
+            # RATE_WAIT renders an exact seconds countdown in its reason.
+            if verdict.status_tag != "RATE_WAIT":
+                pending_cache.put(cache_key, signature, item)
+
+        pending_items.sort(key=lambda item: (
+            -float(item["priority_score"]), str(item["title"]), str(item["sha"]), str(item["queued_at"] or ""),
+        ))
+        pending_shas = {(item["title"], item["sha"].lower()) for item in pending_items}
+        pending_short = {(t, sha[:7]) for t, sha in pending_shas if len(sha) >= 7}
+        items.extend(pending_items)
 
         # 2. Held items stored in scheduler_state.json (not yet pushed to submit-queue.jsonl)
         # Stable deterministic order: held_at DESC, then title ASC, sha ASC.
@@ -667,8 +715,6 @@ class SchedulerEngine:
             key=lambda kv: (str(kv[1].get("title") or ""), str(kv[1].get("sha") or "").lower(), kv[0]),
         )
         held_sorted.sort(key=lambda kv: str(kv[1].get("held_at") or ""), reverse=True)
-        gate_cfg_sig = None
-        in_window: dict[str, list[int]] = {}
         for _, h_rec in held_sorted:
             t = h_rec["title"]
             csha = str(h_rec["sha"]).lower()
@@ -678,32 +724,10 @@ class SchedulerEngine:
                 or (len(csha) >= 7 and ((t, csha[:7]) in skipped_short or (t, csha[:7]) in pending_short))
             ):
                 continue
-            if gate_cfg_sig is None:
-                quota = quota if quota is not None else self.gate.get_quota_status()
-                try:
-                    closing = close_sweep.window_state(close_sweep.closing_config(self.workspace))
-                except (OSError, ValueError, TypeError, OverflowError):
-                    closing = {}
-                gate_cfg_sig = (
-                    self.config.to_dict(), quota.remaining_today, quota.reserved_for_closing, quota.daily_limit,
-                    quota.used_today, quota.next_reset_utc, quota.rate_wait_sec > 0,
-                    closing.get("in_window"), closing.get("restore_boost"), self.verified_escapes,
-                )
-                now = datetime.datetime.now(datetime.timezone.utc)
-                cutoff = now - datetime.timedelta(hours=self.config.circuit_window_hours)
-                for index, row in enumerate(outcomes):
-                    if row.get("status") in ("rejected", "skipped", "duplicate", "sync_error"):
-                        continue
-                    when = _parse_iso(row.get("submitted_at") or row.get("finished_at") or row.get("queued_at"))
-                    if when is not None and cutoff <= when < now:
-                        in_window.setdefault(row.get("title", ""), []).append(index)
-
             canonical_sha = csha if len(csha) == 40 else resolve_sha(self.workspace, t, csha)
             cache_key = json.dumps((t, csha))
             signature = _cache_signature((
-                shared_sig, canonical_sha, estimate_evidence(t, canonical_sha),
-                case_map._file_sig(case_map.map_path(self.workspace, t)), self.estimator.snapshot.get(t),
-                gate_cfg_sig, in_window.get(t), self.gate._find_override(t, canonical_sha),
+                canonical_sha, verdict_evidence(t, canonical_sha),
                 h_rec.get("speedup"), h_rec.get("note", ""), h_rec.get("held_at"), h_rec.get("agent_id", ""),
             ))
             cached = held_cache.get(cache_key, signature)
@@ -750,8 +774,6 @@ class SchedulerEngine:
         start_hist_idx = max(0, total_out - limit_history) if limit_history > 0 else 0
         jitter_from_noise = bool(self.gate.config.jitter_sigma_from_judge_noise)
         ranking_v2 = bool(self.gate.config.ranking_v2)
-        excludes_forced = bool(self.gate.config.calibration_excludes_forced)
-        submit_intent.EXCLUDE_FORCED = excludes_forced
         for idx_o, rec in enumerate(outcomes):
             t = rec.get("title", "")
             csha = rec.get("canonical_sha") or resolve_sha(self.workspace, t, rec.get("sha"))
@@ -842,6 +864,7 @@ class SchedulerEngine:
 
         history_cache.flush()
         held_cache.flush()
+        pending_cache.flush()
         return items + hist_items
 
     def status(self, offline: bool = False, limit_history: int = 25) -> dict[str, Any]:

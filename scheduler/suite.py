@@ -418,7 +418,8 @@ def add_variants(ws, title, variants, repo=None, rev="HEAD") -> dict:
 
 
 _ORACLE_CHECK_SCRIPT = r"""
-import importlib.util, json, math, os, sys
+import importlib.util, inspect, json, math, os, sys, tempfile
+from copy import deepcopy
 from pathlib import Path
 
 repo = Path(sys.argv[1])
@@ -477,6 +478,7 @@ def _is_finite_obj(obj):
 
 make_fn = getattr(mod, "make_inputs", None) or getattr(mod, "generate_inputs", None)
 ref_fn = getattr(mod, "reference", None) or getattr(mod, "ref_impl", None)
+run_fn = getattr(mod, "run", None)
 
 checked = 0
 for v in variants:
@@ -502,6 +504,46 @@ for v in variants:
             out = ref_fn(*inputs) if isinstance(inputs, tuple) else ref_fn(inputs)
             if not _is_finite_obj(out):
                 raise ValueError(f"Variant {v['id']} reference output is non-finite")
+        checked += 1
+    elif callable(run_fn) and base_case:
+        signature = inspect.signature(run_fn)
+        params = [p for p in signature.parameters.values()
+                  if p.kind not in (p.VAR_POSITIONAL, p.VAR_KEYWORD)]
+        case_param = params[0] if params else None
+        # The official runner patches CASES in place and calls run with the base ID.
+        uses_case_id = callable(getattr(mod, "build_case", None)) or (
+            case_param is not None and case_param.name in ("case_id", "cid", "id"))
+        case = deepcopy({**base_case, "params": merged,
+                         **{k: v[k] for k in ("seed", "dtype", "shape", "values") if k in v}})
+        if uses_case_id:
+            case.setdefault("seed", None)
+        original = base_case.copy()
+        cwd = Path.cwd()
+        with tempfile.TemporaryDirectory() as directory:
+            try:
+                os.chdir(directory)
+                base_case.update(case)
+                case_arg = (case.get("id") or base_id) if uses_case_id else case
+                args, kwargs = [], {}
+                if not params:
+                    if any(p.kind == p.VAR_POSITIONAL for p in signature.parameters.values()):
+                        args.append(case_arg)
+                    else:
+                        kwargs["case"] = case_arg
+                for param, value in zip(params, (case_arg, Path(directory))):
+                    if param.kind == param.KEYWORD_ONLY:
+                        kwargs[param.name] = value
+                    else:
+                        args.append(value)
+                out = run_fn(*args, **kwargs)
+            except Exception as exc:
+                raise ValueError(f"Variant {v['id']} reference run failed: {exc}") from exc
+            finally:
+                base_case.clear()
+                base_case.update(original)
+                os.chdir(cwd)
+        if not _is_finite_obj(out):
+            raise ValueError(f"Variant {v['id']} reference output is non-finite")
         checked += 1
 
 print(json.dumps({"checked": True, "variants_verified": checked, "cases_known": len(by_id)}))

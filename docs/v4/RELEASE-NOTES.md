@@ -2,6 +2,16 @@
 
 > 设计：[00-OVERVIEW.md](00-OVERVIEW.md) · 详细设计：[10-DETAILED-INDEX.md](10-DETAILED-INDEX.md) · v5.0 Glass Lab：[../v5/00-MASTER-PLAN.md](../v5/00-MASTER-PLAN.md)
 
+## 5.6.3 — 变体 Oracle `run()` 校验、队列视图细粒度缓存与空窗 Profiler 快速退出
+
+- **拦截损坏的 `local/*` 校准变体进入套件**：
+  - `scheduler/suite.py`：`_ORACLE_CHECK_SCRIPT` 新增官方模板 `reference.py:run()` 执行校验路径（临时目录隔离并在 `finally` 还原 `base_case`），对 `parhelion_suite_propose` 提交的变体在落盘前实际运行参考实现并校验输出有限性，拦截诸如形状约束冲突或非有限值的坏变体进入 `suite.json`。
+- **细粒度解耦 `cli_bridge` 队列缓存并缓存 `PENDING` 判定**：
+  - `scheduler/cli_bridge.py`：`shared_sig` 改用 `Pass` 回执的 `calibration_marks` 替代整文件 `submit-queue.jsonl` mtime；`estimate_evidence` 仅依赖当前 `sha` 及 `baseline_shas(title)` 的报告签名与 `.case-map.json`，避免其他题目/SHA 的测试或无关队列写入冲刷全部缓存；新增 `pending_verdict_cache.json`（上限 64 条，跳过带动态秒级倒计时的 `RATE_WAIT`）。
+- **消除早期 RE 触发的 300s `msprof` 导出空等**：
+  - `runtime/npu_runtime/profiler_capture.py`：`ProfiledSample.close()` 在 `run["windows"]` 为空（零个通过的计时用例）时立即终止 profiler 进程组，跳过无效的 300s `msprof` 导出等待，并避免对已主动终止的进程误记导出超时。
+- App 版本为 `5.6.3` build `65`（本次全部 3 项修复均位于独立子进程 `scheduler/*` 与随 broker 分发的 `runtime/*`，无需重启守护进程即可即时生效）。
+
 ## 5.6.2 — 冷刷新跨进程加速、ACP 压缩防卡死与 CTMM 蒸馏提速
 
 - **消除 `cold_recompute_ms` 21s 尖峰（跨进程签名磁盘缓存）**：

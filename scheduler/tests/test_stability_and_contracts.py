@@ -404,6 +404,84 @@ class StateMachineAndOrderingTest(unittest.TestCase):
                 with mock.patch.object(cli_bridge, "atomic_write_json", side_effect=PermissionError("read-only")):
                     self.assertEqual(len(build_view(1, 1, 2)), 2)
 
+    def test_submit_queue_caches_only_relevant_sha_reports_and_queue_rows(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = pathlib.Path(td)
+            title = "ConcatD"
+            ws, shas = _make_multi_problem_ws(root, (title,))
+            board_sha, held_sha = shas[title]
+            history_sha, pending_sha, other_sha = "a" * 40, "b" * 40, "c" * 40
+            results = ws / "results"
+            state_dir = root / "state"
+            state_dir.mkdir()
+            (state_dir / "scheduler_state.json").write_text(json.dumps({"held_items": {
+                "held": {"title": title, "sha": held_sha, "held_at": "2026-11-23T02:00:00Z"},
+            }}))
+            (results / "submit-queue-outcome.jsonl").write_text(
+                json.dumps({"title": title, "sha": history_sha, "status": "Pass", "score": 55.0,
+                            "submitted_at": "2026-11-20T02:00:00Z"}) + "\n" +
+                json.dumps({"title": title, "sha": board_sha, "status": "Pass", "score": 60.0,
+                            "submitted_at": "2026-11-20T03:00:00Z"}) + "\n"
+            )
+            queue_path = results / "submit-queue.jsonl"
+            pending = {"title": title, "sha": pending_sha, "queued_at": "2026-11-23T01:00:00Z"}
+            queue_path.write_text(json.dumps(pending) + "\n")
+
+            def build_view(gate_shas: set[str], history_shas: set[str]) -> list:
+                engine = SchedulerEngine(ws, state_dir)
+                ledger = engine.estimator.get_problem_ledger(title)
+                self.assertEqual(ledger.active_board_sha, board_sha)
+                self.assertEqual(ledger.historical_best_sha, board_sha)
+                with (
+                    mock.patch.object(engine.gate, "evaluate", wraps=engine.gate.evaluate) as evaluate,
+                    mock.patch.object(engine.estimator, "estimate",
+                                      side_effect=lambda title, sha, **kw: _stub_estimate(title, sha)) as predict,
+                ):
+                    view = engine.build_submit_queue_view()
+                self.assertCountEqual([call.kwargs["sha"] for call in evaluate.call_args_list], gate_shas)
+                self.assertCountEqual([call.kwargs["sha"] for call in predict.call_args_list
+                                       if call.kwargs.get("as_of") is not None], history_shas)
+                return view
+
+            def add_report(sha: str) -> None:
+                report = results / title / sha / "bench-runs" / "new-run" / "report.json"
+                report.parent.mkdir(parents=True)
+                report.write_text(json.dumps({"formal": True, "sha": sha}))
+
+            with mock.patch.dict(os.environ, {"PARHELION_HOME": str(root / "home")}):
+                first = build_view({held_sha, pending_sha}, {history_sha, board_sha})
+                self.assertEqual([row["queue_state"] for row in first],
+                                 ["PENDING", "HELD", "COMPLETED", "COMPLETED"])
+                cached = json.loads((state_dir / "pending_verdict_cache.json").read_text())
+                self.assertEqual(cached[json.dumps((title, pending_sha))]["value"], first[0])
+                self.assertEqual(build_view(set(), set()), first)
+
+                add_report(other_sha)
+                self.assertEqual(build_view(set(), set()), first)
+                for sha, gate_shas, history_shas in (
+                    (held_sha, {held_sha}, set()),
+                    (pending_sha, {pending_sha}, set()),
+                    (history_sha, set(), {history_sha}),
+                    (board_sha, {held_sha, pending_sha}, {history_sha, board_sha}),
+                ):
+                    with self.subTest(sha=sha):
+                        add_report(sha)
+                        self.assertEqual(build_view(gate_shas, history_shas), first)
+
+                unrelated = {**pending, "sha": other_sha}
+                queue_path.write_text(json.dumps(pending) + "\n" + json.dumps(unrelated) + "\n")
+                self.assertEqual(len(build_view({other_sha}, set())), len(first) + 1)
+                queue_path.write_text(json.dumps(pending) + "\n")
+                self.assertEqual(build_view(set(), set()), first)
+
+                pending["intent"] = "restore"
+                queue_path.write_text(json.dumps(pending) + "\n")
+                changed = build_view({pending_sha}, set())
+                self.assertEqual(build_view(set(), set()), changed)
+
+                (results / title / ".case-map.json").write_text("{}")
+                self.assertEqual(build_view({held_sha, pending_sha}, {history_sha, board_sha}), changed)
+
     def test_submit_queue_overlap_dedupes_and_sorts_deterministically(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             td_p = pathlib.Path(td)

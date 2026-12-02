@@ -1,9 +1,11 @@
 """Profiler task timing in the broker: parsing, attribution, Phase C, fallback and pairing order."""
 import json
 import os
+import subprocess
 import sys
 import time
 from pathlib import Path
+from unittest.mock import Mock, call
 
 import pytest
 
@@ -91,6 +93,30 @@ def test_command_collects_task_time_only():
     argv = profiler_capture.command("/opt/prof", "--trace", "/tmp/out", ["/x/sample", "0"])
     assert argv[0] == "/opt/prof" and "--task-time=l0" in argv and "--trace=off" in argv
     assert argv[-1] == "--application=/x/sample 0"
+
+
+def test_close_without_timed_windows_skips_profiler_export(monkeypatch):
+    sample = profiler_capture.sample_class(device_broker.SampleProcess)("sample", {}, None)
+    proc = sample.proc = Mock()
+    proc.poll.return_value = None
+    # SIGKILL can take effect just after the zero-timeout poll.
+    proc.wait.side_effect = [subprocess.TimeoutExpired("msprof", 0), -9]
+    log = Mock()
+    sample.runs.append({"proc": proc, "log": log, "windows": [], "killed": False})
+    sample.reply, sample.channel = Mock(), Mock()
+    kill_group = Mock()
+    monkeypatch.setattr(profiler_capture, "_kill_group", kill_group)
+    monkeypatch.setattr(profiler_capture, "_tail", lambda log: "Start export data")
+
+    sample.close()
+    kill_group.assert_called_once_with(proc)
+    proc.wait.assert_not_called()
+    found, notes = sample.finish()
+
+    assert not found
+    assert notes == ["profiler run interrupted"]
+    assert proc.wait.call_args_list == [call(timeout=0), call()]
+    log.close.assert_called_once()
 
 
 def _profiled(env, monkeypatch, export_sec="1.5", empty=False):

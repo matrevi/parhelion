@@ -143,6 +143,57 @@ def test_write_and_add_variant_bump_the_version(ws):
     assert shown["source"] == "suite" and shown["suite"]["suite_version"] == 2
 
 
+def test_proposed_variant_runs_official_oracle_before_writing_suite(ws):
+    repo = ws / "repo"
+    repo.mkdir()
+    (repo / "reference.py").write_text("""
+CASES = [{"id": "14", "seed": 1, "params": {"lhs_cols": 3, "rhs_rows": 3}}]
+
+def build_case(case_id):
+    spec = next(case for case in CASES if case["id"] == case_id)
+    params = spec["params"]
+    return [spec["seed"]] * params["lhs_cols"], [1] * params["rhs_rows"]
+
+def run(case_id):
+    lhs, rhs = build_case(case_id)
+    if len(lhs) != len(rhs):
+        raise ValueError("matmul shape mismatch")
+    return {"out": sum(a * b for a, b in zip(lhs, rhs))}
+""")
+    accepted = suites.propose_variants(
+        ws, "Op", [{"id": "local/valid", "base": "14", "seed": 2,
+                    "params": {"lhs_cols": 4, "rhs_rows": 4}}],
+        rationale="check compatible matrix dimensions", repo=repo,
+    )
+    assert accepted["oracle_check"]["variants_verified"] == 1
+    saved = suites.load_suite(ws, "Op")
+    with pytest.raises(ValueError, match="Oracle sanity check rejected variant: .*matmul shape mismatch"):
+        suites.propose_variants(
+            ws, "Op", [{"id": "local/broken", "base": "14", "params": {"lhs_cols": 4}}],
+            rationale="exercise the alternate layout", repo=repo,
+        )
+    assert suites.load_suite(ws, "Op") == saved
+
+
+def test_oracle_run_accepts_keyword_arguments_and_rejects_nonfinite_results(tmp_path):
+    (tmp_path / "reference.py").write_text("""
+from pathlib import Path
+
+CASES = [{"id": "01", "seed": 0, "dtype": "int", "shape": [1], "values": [0], "params": {"n": 1}}]
+
+def run(*, case, output_dir):
+    assert Path.cwd() == output_dir.resolve()
+    assert case == {"id": "01", "seed": 7, "dtype": "float", "shape": [2],
+                    "values": [1, 2], "params": {"n": 2}}
+    return {"out": [float("nan")]}
+""")
+    with pytest.raises(ValueError, match="reference output is non-finite"):
+        suites._oracle_sanity_check(tmp_path, [
+            {"id": "local/override", "base": "01", "seed": 7, "dtype": "float",
+             "shape": [2], "values": [1, 2], "params": {"n": 2}},
+        ])
+
+
 def test_workers_cannot_manage_the_suite(ws, monkeypatch, capsys):
     monkeypatch.setenv("PARHELION_MCP_ROLE", "worker")
     with pytest.raises(PermissionError):

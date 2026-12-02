@@ -166,7 +166,7 @@ def sample_class(base):
                 return
             self.proc = None
             run = self.runs[-1]
-            if kill or proc.poll() not in (None, 0):
+            if kill or not run["windows"] or proc.poll() not in (None, 0):
                 run["killed"] = True
                 _kill_group(proc)
             try:
@@ -193,9 +193,10 @@ def sample_class(base):
                 except subprocess.TimeoutExpired:
                     _kill_group(proc)
                     proc.wait()
-                    run["killed"] = True
-                    notes.append(f"profiler export exceeded {timeout:.0f}s")
-                    continue
+                    if not run["killed"]:
+                        run["killed"] = True
+                        notes.append(f"profiler export exceeded {timeout:.0f}s")
+                        continue
                 finally:
                     text = _tail(run["log"])
                     run["log"].close()
