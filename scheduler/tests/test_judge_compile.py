@@ -6,8 +6,10 @@ import os
 import pathlib
 import subprocess
 import tempfile
+import threading
 import types
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from unittest import mock
 
 from scheduler import judge_compile
@@ -46,6 +48,7 @@ class JudgeCompileTest(unittest.TestCase):
     def _fake_runner(self, code: int, log: str, calls: list) -> mock.Mock:
         def run(cmd, **kwargs):
             calls.append((cmd, kwargs["env"]))
+            self.assertTrue(kwargs["pass_fds"], "build subprocess must retain the candidate lock")
             self.folder.mkdir(parents=True, exist_ok=True)
             (self.folder / "judge-build.log").write_text(log)
             return subprocess.CompletedProcess(cmd, code, stdout="{}", stderr="")
@@ -94,14 +97,55 @@ class JudgeCompileTest(unittest.TestCase):
         self.assertIn("pending", judge_compile.stage1(self.ws, "Op", SHA)[1])
 
     def test_preflight_starts_one_background_check(self) -> None:
-        child = types.SimpleNamespace(pid=os.getpid())  # alive for the duration of the test
-        with mock.patch.object(judge_compile.subprocess, "Popen", return_value=child) as popen:
+        def launch(*args, pass_fds, **kwargs):
+            self.addCleanup(os.close, os.dup(pass_fds[0]))
+            return types.SimpleNamespace(pid=os.getpid())
+
+        with mock.patch.object(judge_compile.subprocess, "Popen", side_effect=launch) as popen:
             first = judge_compile.preflight(self.ws, "Op", SHA)
             second = judge_compile.preflight(self.ws, "Op", SHA)
         self.assertEqual((first["action"], first["status"]), ("wait", "started"))
         self.assertEqual((second["action"], second["status"]), ("wait", "running"))
+        self.assertFalse(judge_compile.record_path(self.ws, "Op", SHA).exists())
         self.assertEqual(popen.call_count, 1)
         self.assertEqual(popen.call_args.args[0][1:4], ["-m", "scheduler.judge_compile", "check"])
+
+    def test_concurrent_preflights_share_one_compile_claim(self) -> None:
+        launching, release = threading.Event(), threading.Event()
+
+        def launch(*args, **kwargs):
+            launching.set()
+            self.assertTrue(release.wait(5))
+            return types.SimpleNamespace(pid=os.getpid())
+
+        with (
+            mock.patch.object(judge_compile.subprocess, "Popen", side_effect=launch) as popen,
+            ThreadPoolExecutor(max_workers=2) as workers,
+        ):
+            first = workers.submit(judge_compile.preflight, self.ws, "Op", SHA)
+            try:
+                self.assertTrue(launching.wait(5))
+                self.device["judge_compile_flags"] = ["-DNEW_TOOLCHAIN=1"]
+                second = workers.submit(judge_compile.preflight, self.ws, "Op", SHA)
+                self.assertEqual(second.result(timeout=2)["status"], "running")
+            finally:
+                release.set()
+            self.assertEqual(first.result(timeout=5)["status"], "started")
+            popen.assert_called_once()
+
+    def test_stale_pid_marker_does_not_own_the_candidate(self) -> None:
+        marker = judge_compile.record_path(self.ws, "Op", SHA).with_name(".judge-compile.json.running")
+        marker.parent.mkdir(parents=True)
+        marker.write_text(json.dumps({"pid": os.getpid()}))
+        with self._fake_runner(0, "", []):
+            self.assertEqual(judge_compile.run_check(self.ws, "Op", SHA)["status"], "pass")
+        self.assertFalse(marker.exists())
+
+    def test_invalid_optional_flags_leave_a_stage_one_hint(self) -> None:
+        self.device["judge_compile_flags"] = 7
+        rejected, hint = judge_compile.stage1(self.ws, "Op", SHA)
+        self.assertIsNone(rejected)
+        self.assertIn("judge compile check error", hint)
 
     def test_gate_stage_one_uses_the_record(self) -> None:
         self.folder.mkdir(parents=True)
