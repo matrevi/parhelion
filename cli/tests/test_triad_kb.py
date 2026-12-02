@@ -69,6 +69,66 @@ class TriadKBTests(unittest.TestCase):
             self.assertNotIn(str(late_index), result["copied_files"])
             self.assertEqual(late_index.read_text(encoding="utf-8"), published)
 
+    def test_seed_preserves_body_published_during_copy(self) -> None:
+        from opsb_core.knowledge import store
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td).resolve()
+            templates = root / "templates"
+            template = templates / "community" / "entries" / "card.md"
+            template.parent.mkdir(parents=True)
+            template.write_text("template body", encoding="utf-8")
+            home = root / "state"
+            document = home / "community" / "entries" / template.name
+            copy = store.shutil.copy2
+
+            def publish_during_copy(src, tmp):
+                copied = copy(src, tmp)
+                if src == template:
+                    document.write_text("team body", encoding="utf-8")
+                return copied
+
+            with mock.patch.object(store.shutil, "copy2", side_effect=publish_during_copy):
+                result = ensure_triad_kb_seeded(home, templates)
+            self.assertEqual(document.read_text(encoding="utf-8"), "team body")
+            self.assertNotIn(str(document), result["copied_files"])
+            self.assertEqual(result["copied_count"], 0)
+            self.assertEqual(list(document.parent.iterdir()), [document])
+
+    def test_seed_preserves_destination_symlinks_and_copies_source_metadata(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td).resolve()
+            templates = root / "templates"
+            source_dir = templates / "community" / "entries"
+            source_dir.mkdir(parents=True)
+            template_body = root / "template.md"
+            template_body.write_text("template body", encoding="utf-8")
+            template_body.chmod(0o640)
+            for filename in ("copy.md", "linked.md", "dangling.md"):
+                (source_dir / filename).symlink_to(template_body)
+
+            home = root / "state"
+            destination = home / "community" / "entries"
+            destination.mkdir(parents=True)
+            team_body = root / "team.md"
+            team_body.write_text("team body", encoding="utf-8")
+            linked = destination / "linked.md"
+            linked.symlink_to(team_body)
+            missing = root / "missing.md"
+            dangling = destination / "dangling.md"
+            dangling.symlink_to(missing)
+
+            result = ensure_triad_kb_seeded(home, templates)
+            copied = destination / "copy.md"
+            self.assertEqual(result["copied_files"], [str(copied)])
+            self.assertFalse(copied.is_symlink())
+            self.assertEqual(copied.read_bytes(), template_body.read_bytes())
+            self.assertEqual(stat.S_IMODE(copied.stat().st_mode), 0o640)
+            self.assertEqual(linked.readlink(), team_body)
+            self.assertEqual(team_body.read_text(encoding="utf-8"), "team body")
+            self.assertEqual(dangling.readlink(), missing)
+            self.assertFalse(missing.exists())
+
     def test_seed_is_idempotent_and_non_destructive(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             p_home = Path(td) / "parhelion_home"
