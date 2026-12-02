@@ -277,6 +277,57 @@ class TestDaemonStateAndHttp(unittest.TestCase):
                     server.shutdown()
                     server.server_close()
 
+    def test_hot_sse_coalesces_subscriber_wakes_within_min_gap(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            runtime = OpsbDaemonRuntime(workspace=Path(tmp), ssh_host="npu", port=0, token="test-token")
+            interval_s = 0.5
+            min_gap = 0.2
+            stop = threading.Event()
+            stop_ev = mock.Mock(wraps=stop)
+            wait_for_update = runtime.wait_for_update
+
+            def wake_after_first_frame(last_seq, timeout):
+                if last_seq == 0:
+                    runtime.notify_subscribers()
+                return wait_for_update(last_seq, timeout)
+
+            def wake_during_gap(gap):
+                if runtime.current_seq() == 1:
+                    runtime.notify_subscribers()
+                return stop.wait(gap)
+
+            def build_frame(**_):
+                return {"seq": runtime.current_seq(), "sent": time.monotonic()}
+
+            stop_ev.wait.side_effect = wake_during_gap
+            with (
+                mock.patch.object(runtime, "wait_for_update", side_effect=wake_after_first_frame),
+                mock.patch.object(runtime.state_cache, "build_hot_frame", side_effect=build_frame),
+                mock.patch.object(runtime.agent_mesh, "build_hot_mesh", return_value={}),
+                mock.patch("opsb_core.daemon.server._test_registry", return_value=[]),
+                _ThreadingHTTPServer(("127.0.0.1", 0), _make_handler(runtime, stop_ev)) as server,
+            ):
+                thread = threading.Thread(target=server.serve_forever, daemon=True)
+                thread.start()
+                conn = http.client.HTTPConnection("127.0.0.1", server.server_address[1], timeout=5)
+                try:
+                    conn.request("GET", f"/v1/stream/hot?interval={interval_s}", headers={"X-Opsb-Token": runtime.token})
+                    response = conn.getresponse()
+                    self.assertEqual(response.status, 200)
+                    frames = []
+                    for _ in range(3):
+                        self.assertEqual(response.readline(), b"event: hot\n")
+                        frames.append(json.loads(response.readline().removeprefix(b"data: ")))
+                        self.assertEqual(response.readline(), b"\n")
+                    self.assertEqual([frame["seq"] for frame in frames], [0, 2, 2])
+                    self.assertGreaterEqual(frames[1]["sent"] - frames[0]["sent"], min_gap)
+                    self.assertGreaterEqual(frames[2]["sent"] - frames[1]["sent"], interval_s)
+                finally:
+                    stop.set()
+                    runtime.notify_subscribers()
+                    conn.close()
+                    server.shutdown()
+
     def test_each_pool_host_gets_its_own_stream_and_frame_entry(self) -> None:
         """4.3.2: with ``npu_ssh_hosts`` set, the second device host had no telemetry in the app."""
         with tempfile.TemporaryDirectory() as td:

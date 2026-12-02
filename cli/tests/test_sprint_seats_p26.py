@@ -128,6 +128,40 @@ def test_hot_mesh_keeps_live_workers_and_latest_stopped_seat_representatives(env
     assert {w["agent_id"] for w in workers} == {"active-seat", "active-unseated", "latest-stopped-seat"}
 
 
+def test_hot_mesh_caps_stopped_seat_representatives_per_problem(env, monkeypatch):
+    ws, mgr = env
+    store = mgr._store(ws)
+    for index, (agent_id, problem, status, created, updated) in enumerate([
+        ("demo-active", "Demo", "working", 0, 0),
+        ("demo-error", "Demo", "error", 0, 0),
+        ("demo-stale-update", "Demo", "stopped", 4, 4),
+        ("demo-z-older-create", "Demo", "stopped", 1, 5),
+        ("demo-tie-z", "Demo", "stopped", 2, 5),
+        ("demo-tie-a", "Demo", "stopped", 2, 5),
+        ("demo-newest-update", "Demo", "stopped", 0, 6),
+        ("other-oldest", "Other", "stopped", 0, 1),
+        ("other-middle", "Other", "stopped", 0, 2),
+        ("other-newest", "Other", "stopped", 0, 3),
+    ], start=1):
+        store.create_agent({"agent_id": agent_id, "driver": "deepseek", "problem": problem,
+                            "seat": f"race-{index}", "status": status, "last_active_epoch": index,
+                            "created_at": f"2026-01-01T00:{created:02d}:00+00:00",
+                            "updated_at": f"2026-01-01T00:{updated:02d}:00+00:00"})
+
+    stopped_flags = {}
+
+    def usage_fields(_ws, targets):
+        stopped_flags.update((target["key"], target["stopped"]) for target in targets)
+        return {}
+
+    monkeypatch.setattr(mgr._usage_monitor, "fields", usage_fields)
+    workers = mgr.build_hot_mesh(ws)["workers"]
+    assert [w["agent_id"] for w in workers] == [
+        "other-newest", "other-middle", "demo-newest-update", "demo-tie-z", "demo-error", "demo-active",
+    ]
+    assert stopped_flags == {w["agent_id"]: w["status"] == "stopped" for w in workers}
+
+
 # 2. modes -----------------------------------------------------------------------------------
 
 def test_modes_expand_to_the_documented_seats():

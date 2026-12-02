@@ -2,6 +2,18 @@
 
 > 设计：[00-OVERVIEW.md](00-OVERVIEW.md) · 详细设计：[10-DETAILED-INDEX.md](10-DETAILED-INDEX.md) · v5.0 Glass Lab：[../v5/00-MASTER-PLAN.md](../v5/00-MASTER-PLAN.md)
 
+## 5.6.8 — 用量游标去空写、热 Mesh 按题封顶已停席位、SSE 突发合并与长驻 MCP 惰性热重载
+
+- **消除已停 worker 用量游标每 20 秒全量落盘与重复轮询**：
+  - `cli/opsb_core/metrics/store.py`：`refresh()` 在日志与状态未变化且游标文件已存在时跳过磁盘覆写；`UsageMonitor` 对 `stopped=True` 目标仅加载一次后不再每 20 秒重扫。
+- **热 Mesh 按题封顶历史已停席位，削减 1 Hz SSE 负载**：
+  - `cli/opsb_core/agents/manager.py`：`build_hot_mesh()` 保留全部活跃/错误席位，历史已停席位代表按题封顶 `MAX_STOPPED_SEATS_PER_PROBLEM = 2`（按 `updated_at`/`created_at` 取最新），并向 `UsageMonitor` 传入 `stopped` 标记。
+- **合并 `/v1/stream/hot` 突发唤醒**：
+  - `cli/opsb_core/daemon/server.py`：在 SSE 帧之间加入 `min(0.4s, interval * 0.4)` 最小间隔合并，避免 `on_cold_updated` 与 1 Hz 主遥测帧紧邻双发。
+- **长驻 `opsb mcp serve` 惰性无状态热重载**：
+  - `cli/opsb_core/daemon/hot_reload.py` 与 `cli/opsb_core/mcp/server.py`：新增 `ModuleReloader(..., lazy=True)`、`opsb_core`/`scheduler` 跨包重绑定与 `mcp_reloader()`；`serve_stdio()` 在空闲无在途请求时按 2 秒节流自动热重载已改动的无状态服务与调度模块（诊断仅输出至 `stderr`），防止 IDE 长驻 MCP 进程跨版本执行旧代码。
+- App 版本为 `5.6.8` build `70`（需重启守护进程与重连 MCP 激活）。
+
 ## 5.6.7 — 守护进程与 App 热流 CPU 降载：共享回执扫描、多机 SSE 防倍频与热 Mesh 瘦身
 
 - **消除每帧两次全量扫描数千回执目录与每秒 1 MB JSON 反序列化**：

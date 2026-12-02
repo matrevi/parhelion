@@ -500,6 +500,7 @@ def _make_handler(runtime: OpsbDaemonRuntime, stop_event: threading.Event):
 
                 first_frame = True
                 last_seq = runtime.current_seq()
+                min_gap = min(0.4, interval_s * 0.4)
                 try:
                     while not stop_event.is_set():
                         frame = runtime.state_cache.build_hot_frame(
@@ -516,8 +517,14 @@ def _make_handler(runtime: OpsbDaemonRuntime, stop_event: threading.Event):
                         payload = f"event: hot\ndata: {line}\n\n".encode("utf-8")
                         self.wfile.write(payload)
                         self.wfile.flush()
+                        last_sent = time.monotonic()
 
                         last_seq = runtime.wait_for_update(last_seq, timeout=interval_s)
+                        if not stop_event.is_set():
+                            gap = min_gap - (time.monotonic() - last_sent)
+                            if gap > 0:
+                                stop_event.wait(gap)
+                                last_seq = runtime.current_seq()
                 except Exception as exc:
                     if _is_expected_disconnect(exc):
                         self.close_connection = True

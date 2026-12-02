@@ -75,6 +75,34 @@ class ModuleReloaderTests(unittest.TestCase):
         self.assertGreaterEqual(result["modules"][0]["rebound"], 1)
         self.assertIsNone(self.reloader.poll())
 
+    def test_lazy_reloader_records_first_import_then_reloads_an_edit(self) -> None:
+        self._forget()
+        name = "hotpkg_p09.logic"
+        reloader = ModuleReloader([name], lazy=True)
+        self.assertIsNone(reloader.poll())
+        module = hot_reload.importlib.import_module(name)
+        self.assertIsNone(reloader.poll())
+        self.assertEqual(module.decide(), "v1")
+
+        self._edit('def decide():\n    return "lazy edit"\n')
+        self.assertTrue(reloader.poll()["ok"])
+        self.assertEqual(module.decide(), "lazy edit")
+        self.assertIsNone(reloader.poll())
+
+    def test_rebind_updates_direct_imports_across_opsb_and_scheduler(self) -> None:
+        for source_root, consumer_root in (("scheduler", "opsb_core"), ("opsb_core", "scheduler")):
+            with self.subTest(source=source_root):
+                source = types.ModuleType(f"{source_root}._test_hot_reload")
+                consumer = types.ModuleType(f"{consumer_root}._test_hot_reload")
+                exec("def decide():\n    return 'v1'\n", vars(source))
+                consumer.decide = source.decide
+                old = dict(vars(source))
+                exec("def decide():\n    return 'v2'\n", vars(source))
+
+                with mock.patch.dict(sys.modules, {consumer.__name__: consumer}):
+                    self.assertEqual(hot_reload._rebind(old, source), 1)
+                self.assertEqual(consumer.decide(), "v2")
+
     def test_syntax_error_keeps_the_old_module_and_waits_for_the_next_edit(self) -> None:
         self._edit("def decide(:\n    return 'broken'\n")
         result = self.reloader.poll()
@@ -134,6 +162,21 @@ class DaemonWhitelistTests(unittest.TestCase):
         stateful = {f"{package}.{name}" for name in hot_reload.STATEFUL_MODULES}
         self.assertFalse(stateful & set(reloader.names))
         self.assertIsNone(reloader.poll())
+
+    def test_mcp_reloader_watches_both_packages_and_refuses_stateful_modules(self) -> None:
+        with mock.patch.object(hot_reload.importlib, "import_module") as import_module:
+            reloader = hot_reload.mcp_reloader()
+            self.assertIsNone(reloader.poll())
+            import_module.assert_not_called()
+        self.assertTrue(reloader.lazy)
+        self.assertIn(f"{hot_reload._PACKAGE}.services.state_card", reloader.names)
+        self.assertIn("scheduler.gate", reloader.names)
+        stateful = {f"{hot_reload._PACKAGE}.{name}" for name in hot_reload.STATEFUL_MODULES}
+        self.assertFalse(stateful & set(reloader.names))
+        self.assertEqual(reloader.protected, stateful)
+        result = reloader.reload(sorted(stateful))
+        self.assertFalse(result["ok"])
+        self.assertEqual({row["module"] for row in result["modules"] if row["skipped"]}, stateful)
 
 
 class DispatchPreflightTests(unittest.TestCase):

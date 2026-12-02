@@ -156,18 +156,26 @@ def refresh(workspace: Path | str, key: str, driver: str, *, log_path: Path | No
     """
     driver = str(driver or usage.driver_for_agent(key)).lower()
     cpath = _cursor_path(workspace, key)
+    existed = cpath.is_file()
     cur = _load_cursor(cpath, key, driver)
+    before_snap = json.dumps({k: v for k, v in cur.items() if k != "updated_at"},
+                             sort_keys=True, separators=(",", ":"))
     sources = list(dsh_sessions or [])
+    reset = False
     try:
         _advance(cur, key, log_path, sources, dsh_home, ttl_sec)
     except _Reset:
+        reset = True
         cur = _new_cursor(key, driver)
         _advance(cur, key, log_path, sources, dsh_home, ttl_sec)
-    cur["updated_at"] = time.time()
-    try:
-        _save_cursor(cpath, cur)
-    except OSError:
-        pass
+    after_snap = json.dumps({k: v for k, v in cur.items() if k != "updated_at"},
+                            sort_keys=True, separators=(",", ":"))
+    if not existed or reset or after_snap != before_snap:
+        cur["updated_at"] = time.time()
+        try:
+            _save_cursor(cpath, cur)
+        except OSError:
+            pass
     summary = dict(cur["summary"])
     summary["cache_hit_pct"] = shape.hit_pct(summary)
     return {"status": cur["status"], "reason": cur["reason"], "summary": summary}
@@ -193,12 +201,14 @@ class UsageMonitor:
         self._busy = False
 
     def fields(self, workspace: Path, targets: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
-        """``targets``: ``[{key, driver, log_path?, dsh_sessions?}]``; returns cached fields by key."""
+        """Return cached fields by target key. Targets marked stopped are loaded once."""
         ws = str(Path(workspace).expanduser().resolve())
         now = time.monotonic()
         with self._lock:
             out = {t["key"]: dict(self._fields.get((ws, t["key"]), {})) for t in targets}
-            stale = [t for t in targets if now - self._stamp.get((ws, t["key"]), -1e9) >= self.min_interval_sec]
+            stale = [t for t in targets
+                     if not (t.get("stopped") and (ws, t["key"]) in self._stamp)
+                     and now - self._stamp.get((ws, t["key"]), -1e9) >= self.min_interval_sec]
             start = bool(stale) and not self._busy
             if start:
                 self._busy = True
@@ -223,8 +233,9 @@ class UsageMonitor:
                 self._busy = False
 
 
-def worker_target(agent_id: str, driver: str) -> dict[str, Any]:
-    return {"key": agent_id, "driver": driver, "log_path": resolve_session_logs_dir() / f"mesh-{agent_id}.jsonl"}
+def worker_target(agent_id: str, driver: str, *, stopped: bool = False) -> dict[str, Any]:
+    return {"key": agent_id, "driver": driver, "stopped": bool(stopped),
+            "log_path": resolve_session_logs_dir() / f"mesh-{agent_id}.jsonl"}
 
 
 def orchestrator_target(session_row: dict[str, Any], driver: str) -> dict[str, Any] | None:

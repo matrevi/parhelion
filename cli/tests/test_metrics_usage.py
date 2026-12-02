@@ -253,6 +253,19 @@ def test_store_parses_incrementally_without_touching_sources(tmp_path: Path) -> 
         assert second["summary"][key] == full[key]
 
 
+def test_refresh_keeps_cursor_mtime_when_log_is_unchanged(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setenv("PARHELION_HOME", str(tmp_path / "home"))
+    log = tmp_path / "mesh-cod-worker.jsonl"
+    log.write_bytes(jsonl([{"type": "session_meta"}]))
+    first = store.refresh(tmp_path, "cod-worker", "codex", log_path=log)
+    cursor = store.metrics_dir(tmp_path) / "usage" / "cod-worker.json"
+    os.utime(cursor, (1_600_000_000, 1_600_000_000))
+    mtime = cursor.stat().st_mtime_ns
+
+    assert store.refresh(tmp_path, "cod-worker", "codex", log_path=log) == first
+    assert cursor.stat().st_mtime_ns == mtime
+
+
 def test_usage_monitor_is_non_blocking_and_fields_are_optional(tmp_path: Path) -> None:
     log, dsh_home, _ = _write_worker(tmp_path, "dee-dddddd")
     ws = tmp_path / "ws"
@@ -269,6 +282,28 @@ def test_usage_monitor_is_non_blocking_and_fields_are_optional(tmp_path: Path) -
             got = mon.fields(ws, [target])["dee-dddddd"]
     assert set(got) == {"cache_hit_pct", "input_miss_tokens", "cache_read_tokens", "last_miss_reason"}
     assert got["last_miss_reason"] == "compaction_or_truncation"
+
+
+def test_usage_monitor_polls_stopped_targets_once(tmp_path: Path) -> None:
+    monitor = store.UsageMonitor(min_interval_sec=20.0)
+    targets = [store.worker_target("stopped", "codex", stopped=True),
+               store.worker_target("active", "codex", stopped=False)]
+    with (mock.patch.object(store, "time") as clock,
+          mock.patch.object(store, "threading") as threads,
+          mock.patch.object(store, "refresh", return_value={"status": "unavailable"}) as refresh):
+        threads.Thread.side_effect = lambda target, args, **_: mock.Mock(start=lambda: target(*args))
+        clock.monotonic.return_value = 100.0
+        monitor.fields(tmp_path, targets)
+        assert [call.args[1] for call in refresh.call_args_list] == ["stopped", "active"]
+
+        refresh.reset_mock()
+        clock.monotonic.return_value = 119.0
+        monitor.fields(tmp_path, targets)
+        refresh.assert_not_called()
+
+        clock.monotonic.return_value = 120.0
+        monitor.fields(tmp_path, targets)
+        assert [call.args[1] for call in refresh.call_args_list] == ["active"]
 
 
 def test_hot_mesh_rows_carry_cache_fields_only_when_known(tmp_path: Path) -> None:

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import os
 import sys
 import threading
 import time
@@ -21,6 +22,7 @@ from .tools import (TOOL_HANDLERS, WORKER_ROLES, call_tool, is_tool_allowed_for_
 MCP_PROTOCOL_VERSION = "2024-11-05"
 SERVER_INFO = {"name": "parhelion-mcp", "version": OPSB_VERSION}
 STDIO_MAX_WORKERS = 8
+MCP_RELOAD_CHECK_INTERVAL_SEC = 2.0
 
 
 def _scoped_role(role: str, workspace: Path, agent_id: str | None) -> str:
@@ -173,6 +175,14 @@ def serve_stdio(
     ws = _resolve_workspace(workspace)
     norm_role = _scoped_role(role, ws, agent_id)
     write_lock = threading.Lock()
+    flight_lock = threading.Lock()
+    in_flight = 0
+    last_reload_check = float("-inf")
+    reloader = None
+    if os.environ.get("OPSB_MCP_HOT_RELOAD", "1") != "0":
+        from ..daemon.hot_reload import mcp_reloader
+
+        reloader = mcp_reloader()
 
     def write_reply(resp: Any) -> None:
         line = json.dumps(resp, ensure_ascii=False, separators=(",", ":")) + "\n"
@@ -186,17 +196,22 @@ def serve_stdio(
             err_stream.flush()
 
     def process(decoded: Any) -> None:
+        nonlocal in_flight
         try:
-            if norm_role in WORKER_ROLES and agent_id:
-                resp = forward_worker_request(ws, agent_id, decoded)
-            else:
-                resp = handle_mcp_payload(decoded, workspace=ws, role=norm_role, agent_id=agent_id)
-        except Exception as exc:
-            log_error(f"[parhelion-mcp] internal error: {exc}\n")
-            req_id = decoded.get("id") if isinstance(decoded, dict) else None
-            resp = _jsonrpc_error(req_id, -32603, f"Internal error: {exc}")
-        if resp is not None:
-            write_reply(resp)
+            try:
+                if norm_role in WORKER_ROLES and agent_id:
+                    resp = forward_worker_request(ws, agent_id, decoded)
+                else:
+                    resp = handle_mcp_payload(decoded, workspace=ws, role=norm_role, agent_id=agent_id)
+            except Exception as exc:
+                log_error(f"[parhelion-mcp] internal error: {exc}\n")
+                req_id = decoded.get("id") if isinstance(decoded, dict) else None
+                resp = _jsonrpc_error(req_id, -32603, f"Internal error: {exc}")
+            if resp is not None:
+                write_reply(resp)
+        finally:
+            with flight_lock:
+                in_flight -= 1
 
     executor = ThreadPoolExecutor(max_workers=STDIO_MAX_WORKERS, thread_name_prefix="parhelion-mcp")
     try:
@@ -210,6 +225,19 @@ def serve_stdio(
                 log_error(f"[parhelion-mcp] parse error: {exc}\n")
                 write_reply(_jsonrpc_error(None, -32700, f"Parse error: {exc}"))
                 continue
+            with flight_lock:
+                if reloader is not None and in_flight == 0:
+                    now = time.monotonic()
+                    if now - last_reload_check >= MCP_RELOAD_CHECK_INTERVAL_SEC:
+                        last_reload_check = now
+                        try:
+                            result = reloader.poll()
+                        except Exception as exc:
+                            log_error(f"[parhelion-mcp] hot reload error: {exc}\n")
+                        else:
+                            if result is not None:
+                                log_error(f"[parhelion-mcp] hot reload: {json.dumps(result, ensure_ascii=False)}\n")
+                in_flight += 1
             executor.submit(process, decoded)
     finally:
         executor.shutdown(wait=True)

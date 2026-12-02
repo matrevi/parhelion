@@ -259,6 +259,51 @@ def test_mcp_stdio_handshake_and_error_handling(isolated_mcp_env: Path, tmp_path
     assert "parse error" in stderr.getvalue().lower()
 
 
+def test_mcp_stdio_polls_hot_reload_when_idle_and_logs_only_to_stderr(tmp_path, monkeypatch):
+    from opsb_core.daemon import hot_reload
+    from opsb_core.mcp import server as mcp_server
+
+    monkeypatch.delenv("OPSB_MCP_HOT_RELOAD", raising=False)
+    clock = mock.Mock()
+    monkeypatch.setattr(mcp_server, "time", clock)
+    pending = []
+    executor = mock.Mock()
+    executor.submit.side_effect = lambda process, decoded: pending.append((process, decoded))
+    monkeypatch.setattr(mcp_server, "ThreadPoolExecutor", lambda **_: executor)
+    reload_at = []
+    results = iter([None, {"ok": True, "modules": [{"module": "scheduler.gate", "ok": True}]},
+                    RuntimeError("poll failed")])
+
+    def poll():
+        reload_at.append(executor.submit.call_count)
+        result = next(results)
+        if isinstance(result, Exception):
+            raise result
+        return result
+
+    factory = mock.Mock(return_value=mock.Mock(poll=poll))
+    monkeypatch.setattr(hot_reload, "mcp_reloader", factory)
+
+    def requests():
+        for req_id, now in enumerate((0.0, 1.0, 2.0, 2.0, 4.0), start=1):
+            clock.monotonic.return_value = now
+            yield json.dumps({"jsonrpc": "2.0", "id": req_id, "method": "ping"}) + "\n"
+            if req_id != 2:  # Keep request 2 queued when request 3 arrives.
+                for process, decoded in pending:
+                    process(decoded)
+                pending.clear()
+
+    stdout, stderr = io.StringIO(), io.StringIO()
+    assert serve_stdio(tmp_path, stdin=requests(), stdout=stdout, stderr=stderr) == 0
+    factory.assert_called_once_with()
+    assert reload_at == [0, 3, 4]
+    assert [json.loads(line) for line in stdout.getvalue().splitlines()] == [
+        {"jsonrpc": "2.0", "id": req_id, "result": {}} for req_id in range(1, 6)
+    ]
+    assert "hot reload:" in stderr.getvalue() and "scheduler.gate" in stderr.getvalue()
+    assert "hot reload error: poll failed" in stderr.getvalue()
+
+
 TOOL_TABLE_BUDGET = {"orchestrator": 15_000, "worker": 13_000}  # 4.2 J-2, UTF-8 bytes of tools/list
 #: 4.3 P26 / 5.0 WP5 worker subroles: their tables are strictly shorter; the budget stays the worker one.
 SUBROLE_TOOL_COUNT = {"recon": 19, "knowledge": 15, "architect": 23}

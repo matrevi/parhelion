@@ -1,9 +1,9 @@
-"""Reload the daemon's stateless scheduling modules without restarting it.
+"""Reload stateless daemon and MCP modules without restarting the server.
 
 A restart interrupts every running worker, so edits to card text (`ipc_bridge`) or to the
 dispatch decision (`daemon.dispatch`) used to wait for the next one. The daemon now reloads a
 whitelist of pure-logic modules between dispatch ticks when their source changes, and on demand
-through `opsb daemon reload`.
+through `opsb daemon reload`. MCP stdio checks already imported modules between requests.
 
 Rules:
 * Only whitelisted modules are reloaded. They hold no live objects: the mesh manager, worker
@@ -46,6 +46,33 @@ HOT_MODULES: tuple[str, ...] = (
     "memory",
 )
 
+MCP_HOT_OPSB_MODULES: tuple[str, ...] = (
+    *HOT_MODULES,
+    "services.sync_reconciler",
+    "services.board_refresh_service",
+    "services.gate_view",
+    "services.judge_score_fetch",
+    "services.state_card",
+    "services.state_card_ext",
+)
+
+MCP_HOT_SCHEDULER_MODULES: tuple[str, ...] = (
+    "scheduler.receipts",
+    "scheduler.timing",
+    "scheduler.verdicts",
+    "scheduler.plausibility",
+    "scheduler.case_map",
+    "scheduler.receipt_predict",
+    "scheduler.estimator",
+    "scheduler.submit_intent",
+    "scheduler.intent_pricing",
+    "scheduler.wa_repro",
+    "scheduler.health",
+    "scheduler.gate",
+    "scheduler.close_sweep",
+    "scheduler.cli_bridge",
+)
+
 #: Modules holding live objects; the reloader refuses them even if a whitelist names them.
 STATEFUL_MODULES: tuple[str, ...] = (
     "agents.manager", "agents.bus_store", "agents.adapters", "daemon.server", "daemon.state_cache",
@@ -67,7 +94,7 @@ def _stamp(path: str | None) -> tuple[int, int] | None:
 
 
 def _rebind(old: dict[str, Any], module: types.ModuleType) -> int:
-    """Re-point `from <module> import f` bindings in the package's loaded modules; return the count."""
+    """Re-point `from <module> import f` bindings in related loaded modules; return the count."""
     mapping: dict[int, Any] = {}
     for key, value in old.items():
         new = module.__dict__.get(key)
@@ -77,9 +104,11 @@ def _rebind(old: dict[str, Any], module: types.ModuleType) -> int:
     if not mapping:
         return 0
     root = module.__name__.split(".")[0]
+    roots = ("opsb_core", "scheduler") if root in ("opsb_core", "scheduler") else (root,)
+    prefixes = tuple(name + "." for name in roots)
     count = 0
     for name, other in list(sys.modules.items()):
-        if other is None or other is module or not (name == root or name.startswith(root + ".")):
+        if other is None or other is module or not (name in roots or name.startswith(prefixes)):
             continue
         namespace = getattr(other, "__dict__", None)
         if not isinstance(namespace, dict):
@@ -95,9 +124,10 @@ def _rebind(old: dict[str, Any], module: types.ModuleType) -> int:
 class ModuleReloader:
     """Watch whitelisted modules by mtime and size; reload changed ones on `poll()`."""
 
-    def __init__(self, names: Iterable[str], *, protected: Iterable[str] = ()) -> None:
+    def __init__(self, names: Iterable[str], *, protected: Iterable[str] = (), lazy: bool = False) -> None:
         self.names = tuple(names)
         self.protected = frozenset(protected)
+        self.lazy = lazy
         refused = sorted(set(self.names) & self.protected)
         if refused:
             raise ValueError(f"refusing to hot-reload stateful modules: {', '.join(refused)}")
@@ -115,7 +145,11 @@ class ModuleReloader:
             module = sys.modules.get(name)
             if module is None:
                 continue  # never imported: nothing to replace, first import is already fresh
-            if _stamp(getattr(module, "__file__", None)) != self._stamps.get(name):
+            stamp = _stamp(getattr(module, "__file__", None))
+            before = self._stamps.get(name)
+            if self.lazy and before is None:
+                self._stamps[name] = stamp
+            elif stamp != before:
                 out.append(name)
         return out
 
@@ -185,3 +219,12 @@ def daemon_reloader() -> ModuleReloader:
     for name in names:
         importlib.import_module(name)
     return ModuleReloader(names, protected=_qualified(STATEFUL_MODULES, _PACKAGE))
+
+
+def mcp_reloader() -> ModuleReloader:
+    """Watch stateless MCP dependencies as they are imported by requests."""
+    return ModuleReloader(
+        (*_qualified(MCP_HOT_OPSB_MODULES, _PACKAGE), *MCP_HOT_SCHEDULER_MODULES),
+        protected=_qualified(STATEFUL_MODULES, _PACKAGE),
+        lazy=True,
+    )

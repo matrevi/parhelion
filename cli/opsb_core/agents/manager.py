@@ -59,6 +59,7 @@ STRATEGIC_KINDS = frozenset({"breakthrough", "stagnation", "escape_zero", "direc
 AUX_ROLES = frozenset({"scout", "bench_calibrator", "bench-author", "knowledge"})
 BENCH_CALIBRATOR_ROLES = frozenset({"bench_calibrator", "bench-author"})
 MAX_BACKFILL_CALIBRATION = 3
+MAX_STOPPED_SEATS_PER_PROBLEM = 2
 AUTH_BILLING_FAULT = re.compile(
     r"insufficient balance|billing|payment required|\b402\b|\b401\b"
     r"|unauthori[sz]ed|invalid api key", re.I)
@@ -1759,7 +1760,16 @@ class AgentMeshManager:
         from .seat_plan import sprint_seats
         all_workers = store.list_agents(limit=-1)
         seat_agent_ids = {w["agent_id"] for w in sprint_seats(all_workers).values()}
-        workers = [w for w in all_workers if w["status"] != "stopped" or w["agent_id"] in seat_agent_ids]
+        stopped_by_problem: dict[str, list[dict[str, Any]]] = {}
+        for w in all_workers:
+            if w["status"] == "stopped" and w["agent_id"] in seat_agent_ids:
+                stopped_by_problem.setdefault(str(w.get("problem") or ""), []).append(w)
+        kept_stopped_ids = set()
+        for stopped in stopped_by_problem.values():
+            stopped.sort(key=lambda w: (str(w.get("updated_at") or ""), str(w.get("created_at") or ""),
+                                        str(w.get("agent_id") or "")), reverse=True)
+            kept_stopped_ids.update(w["agent_id"] for w in stopped[:MAX_STOPPED_SEATS_PER_PROBLEM])
+        workers = [w for w in all_workers if w["status"] != "stopped" or w["agent_id"] in kept_stopped_ids]
         now = time.time()
         diag_by_kind = {str(d.get("kind") or "").lower(): d for d in (doc.get("diagnostics") or [])}
         orch_diag = diag_by_kind.get(active, {})
@@ -1791,7 +1801,8 @@ class AgentMeshManager:
         active_w_count = sum(1 for w in workers if w.get("status") not in ("stopped", "error"))
         # Cache hit/miss fields are optional: served from a background-refreshed cache, never parsed here.
         orch_usage_target = orchestrator_target(orch_session, active)
-        usage_targets = [worker_target(w["agent_id"], str(w["driver"]).lower()) for w in workers]
+        usage_targets = [worker_target(w["agent_id"], str(w["driver"]).lower(), stopped=w.get("status") == "stopped")
+                         for w in workers]
         usage_fields = self._usage_monitor.fields(ws, usage_targets + ([orch_usage_target] if orch_usage_target else []))
 
         guidance = guidance_monitor.hot_fields(ws)  # 4.4 P30/P32: stuck class and active guide card
