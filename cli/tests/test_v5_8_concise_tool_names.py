@@ -122,6 +122,17 @@ def test_all_legacy_aliases_resolve_and_share_role_checks(tmp_path, monkeypatch)
         tools.call_tool("parhelion_unknown", {}, tmp_path)
 
 
+def test_mcp_imports_preserve_discovery_and_proxy_boundaries() -> None:
+    from scripts.architecture_audit import import_edges, reachable
+
+    graph = import_edges()
+    for metadata_consumer in ("opsb_core.mcp.roles", "opsb_core.agents.adapters"):
+        imports = reachable(graph, metadata_consumer)
+        assert "opsb_core.mcp.tools" not in imports
+        assert "opsb_core.mcp.server" not in imports
+    assert "opsb_core.daemon.server" not in reachable(graph, "opsb_core.mcp.handlers_agents")
+
+
 @pytest.mark.parametrize(("name", "role", "args", "message"), [
     ("sprint_start", "worker", {}, "disabled"),
     ("test", "recon", {}, "disabled"),
