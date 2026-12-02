@@ -6,7 +6,7 @@ import re
 from pathlib import Path
 from typing import Any
 
-from ..config import collective_memory_settings
+from .. import config as _cfg
 from .crystals import load_crystals
 from .schema import (
     WHISPER_MAX_BYTES,
@@ -33,7 +33,7 @@ def render_collective_md(
     now: datetime.datetime | None = None,
 ) -> str:
     """Render concise ``.parhelion/dossier/collective.md`` (< 1.6 KB progressive disclosure index)."""
-    s = collective_memory_settings()
+    s = _cfg.collective_memory_settings()
     limit = int(max_bytes or s.get("collective_md_max_bytes") or COLLECTIVE_MD_MAX_BYTES)
     crystals = load_crystals(ws, status="active", include_cold=True)
     sig = worker_sig or extract_worker_signature(ws, problem, triage=triage, rows=rows)
@@ -100,7 +100,7 @@ def render_startup_seeds(
     now: datetime.datetime | None = None,
 ) -> str:
     """Render concise Startup Pack Collective Seeds (<= 450 tokens / 1620 bytes)."""
-    s = collective_memory_settings()
+    s = _cfg.collective_memory_settings()
     if not s.get("enabled", True):
         return ""
     crystals = load_crystals(ws, status="active", include_cold=False)

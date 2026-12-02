@@ -10,7 +10,6 @@ from pathlib import Path
 from typing import Any
 
 from .. import config as _cfg
-from ..config import collective_memory_settings
 from ..ledger.auto import guard
 from . import bandit, graph_store
 from .crystals import load_crystals, locked, memory_root, text_similarity
@@ -357,7 +356,7 @@ def build_whisper_for_worker(
     now: datetime.datetime | None = None,
 ) -> dict[str, Any] | None:
     """Build (and optionally record delivery of) a Contrastive WhisperCard for a worker."""
-    s = collective_memory_settings()
+    s = _cfg.collective_memory_settings()
     if not s.get("enabled", True) or not s.get("whisper_enabled", True):
         return None
     cur_now = now or _cfg.utc_now()

@@ -7,7 +7,6 @@ from pathlib import Path
 from typing import Any
 
 from .. import config as _cfg
-from ..config import collective_memory_settings
 from ..ledger.gitref import valid_sha
 from .crystals import get_crystal, load_crystals, locked, refute_crystal, update_crystal, _persist, _read_all_unlocked
 from .schema import CrystalOrigin, ThoughtCrystal
@@ -38,7 +37,7 @@ def on_delivery(
     now: datetime.datetime | None = None,
 ) -> list[dict[str, Any]]:
     """Record delivery of crystals to a worker and demote ignored crystals to cold_pool."""
-    s = collective_memory_settings()
+    s = _cfg.collective_memory_settings()
     cold_limit = int(s.get("cold_delivery_limit") or 3)
     updated: list[dict[str, Any]] = []
     for cid in dict.fromkeys(str(x).strip() for x in (crystal_ids or []) if str(x).strip()):
@@ -190,7 +189,7 @@ def on_outcome(
 
     Outcomes: ``win`` | ``next_best`` | ``adopted`` | ``not_adopted`` | ``expired`` | ``refuted``.
     """
-    s = collective_memory_settings()
+    s = _cfg.collective_memory_settings()
     promote_min = int(s.get("promote_min_problems") or 2)
     cold_limit = int(s.get("cold_delivery_limit") or 3)
     ts = (now or _cfg.utc_now()).isoformat(timespec="seconds")
@@ -309,7 +308,7 @@ def apply_time_decay(
     decay_lambda: float | None = None,
 ) -> dict[str, Any]:
     """Apply exponential half-life decay e^(-lambda * delta_hr) across active crystals."""
-    s = collective_memory_settings()
+    s = _cfg.collective_memory_settings()
     lam = float(decay_lambda if decay_lambda is not None else s.get("pheromone_decay_lambda") or 0.03)
     decayed_count = 0
     ts = (now or _cfg.utc_now()).isoformat(timespec="seconds")

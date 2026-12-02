@@ -8,7 +8,6 @@ from pathlib import Path
 from typing import Any, Callable
 
 from .. import config as _cfg
-from ..config import collective_memory_settings
 from .crystals import consolidate_crystal
 from .schema import (
     BYTES_PER_TOKEN,
@@ -92,7 +91,7 @@ def _mechanism_text(*fields: str) -> str:
 
 def resolve_distiller_target(cfg: dict[str, Any] | None = None) -> dict[str, Any]:
     """Resolve the background distiller model from ``agents.role_models.knowledge`` (default gemini-4-hydrogen-high)."""
-    s = collective_memory_settings(cfg)
+    s = _cfg.collective_memory_settings(cfg)
     role = str(s.get("distill_role") or "knowledge").strip() or "knowledge"
     default_model = str(s.get("distill_model") or "gemini-4-hydrogen-high").strip()
     try:
@@ -171,7 +170,7 @@ def detect_inflection(
     settings: dict[str, Any] | None = None,
 ) -> dict[str, Any] | None:
     """Detect a local, receipt or handoff inflection."""
-    s = settings if settings is not None else collective_memory_settings()
+    s = settings if settings is not None else _cfg.collective_memory_settings()
     ev = str(event_type or "").strip().lower()
     speedup_min = float(s.get("speedup_jump_min") or DEFAULT_SPEEDUP_JUMP_MIN)
     receipt_min = float(s.get("receipt_jump_raw_min") or DEFAULT_RECEIPT_JUMP_RAW_MIN)
@@ -512,7 +511,7 @@ def distill_event(
     now: datetime.datetime | None = None,
 ) -> dict[str, Any]:
     """Detect inflection, slice <=25 lines, distill (LLM or deterministic fallback), and consolidate into store."""
-    s = collective_memory_settings()
+    s = _cfg.collective_memory_settings()
     if not s.get("enabled", True) or not s.get("distill_on_events", True):
         return {"ok": True, "action": "SKIPPED", "reason": "collective_memory disabled"}
 

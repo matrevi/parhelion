@@ -15,8 +15,9 @@ Submodules (stdlib, hot-reload safe):
 """
 from __future__ import annotations
 
-from ..config import collective_memory_settings as settings
+from typing import Any
 
+from .. import config as _cfg
 from .crystals import (
     consolidate_crystal,
     crystals_path,
@@ -77,6 +78,10 @@ from .whisper import (
     mark_whisper_attributed,
     select_contrastive_triad,
 )
+
+
+def settings(cfg: dict[str, Any] | None = None) -> dict[str, Any]:
+    return _cfg.collective_memory_settings(cfg)
 
 
 __all__ = [

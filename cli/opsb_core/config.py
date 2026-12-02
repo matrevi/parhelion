@@ -453,6 +453,7 @@ class ConfigRepository:
         )
         try:
             with tmp:
+                os.fchmod(tmp.fileno(), 0o600)
                 tmp.write(json.dumps(cfg, indent=2, ensure_ascii=False) + "\n")
             os.replace(tmp.name, cfg_path)
         finally:

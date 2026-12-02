@@ -90,7 +90,6 @@ def _seed_receipt(ws: Path, problem: str, sha: str, score: float = 55.0) -> None
 def test_memory_settings_merge_defaults_at_the_config_boundary(monkeypatch):
     from opsb_core.memory import settings
 
-    assert settings is _cfg.collective_memory_settings
     defaults = _cfg.DEFAULT_CONFIG["collective_memory"]
     assert settings({"collective_memory": {"enabled": not defaults["enabled"]}}) == {
         **defaults, "enabled": not defaults["enabled"],
@@ -105,6 +104,11 @@ def test_memory_settings_merge_defaults_at_the_config_boundary(monkeypatch):
     assert fallback == defaults
     fallback["enabled"] = not fallback["enabled"]
     assert settings()["enabled"] == defaults["enabled"]
+
+    # A reloaded config module can replace the function without reloading memory.
+    reloaded_settings = {}
+    monkeypatch.setattr(_cfg, "collective_memory_settings", lambda cfg: reloaded_settings)
+    assert settings() is reloaded_settings
 
 
 # ---------------------------------------------------------------- 1. Crystal CRUD & Mem0 Consolidation
