@@ -8,7 +8,7 @@
 | P0 | 配置与环境 | 工作区身份、部署配置适配、入口工作区发现、集体记忆默认值、驱动配置读写已收敛。控制端与远端仍重复定义部分设备默认值 | 逐入口核对默认值和原子写入，保留隔离 home、离线脚本和已有环境变量优先级 |
 | P0 | 提交与判题 | 已共享待处理日志判定，watch 读取实时策略，daemon 使用 CPU 自动预检。已判 SHA 的回滚按本次入队时间重评和结算。遇到响应不明且原账号或门禁暂不可用时，待确认记录仍会保留 | 将有尝试标记的只读历史核对接入现有对账，避免等待当前派发条件。保留离线预览、`--watch`、`--state-dir`、手动 FIFO 和现有 CLI 返回 |
 | P1 | 测试与 CI | pytest 已统一发现与 CLI 导入路径并迁移 40 个 pytest 模块。独立 unittest、SSH 与设备运行器仍有专用装配。macOS 工作流在分支中已定义 | 首次托管运行确认 Python 与 Swift；后续按真实入口审计剩余测试路径与可重复耗时 |
-| P1 | 依赖方向 | `mcp/handlers_agents.py` 代理 daemon，daemon 注册 MCP 路由；`agents/manager.py`、`drivers/registry.py` 与 `guidance/monitor.py` 有相互调用。回放和知识库的边界各移除一组循环，当前静态图剩 5 组，最大一组包含 100 个模块 | 协议入口只做身份、解析和接线。明确应用用例所有者，按已清理模块增加依赖方向检查 |
+| P1 | 依赖方向 | `mcp/handlers_agents.py` 代理 daemon，daemon 注册 MCP 路由；`agents/manager.py`、`drivers/registry.py` 与 `guidance/monitor.py` 有相互调用。回放和知识库的边界各移除一组循环，当前静态图有 6 组，最大一组包含 75 个模块，MCP 与 daemon 循环有 10 个模块 | 协议入口只做身份、解析和接线。明确应用用例所有者，按已清理模块增加依赖方向检查 |
 | P1 | API 与数据模型 | MCP schema/角色清单、CLI argparse 和 Swift Codable 各自描述部分公共字段。热/冷队列卡还根据 badge 文本分流 | 以字段契约和真实载荷测试覆盖两端。对旧 daemon 和 CLI 载荷留兼容读口 |
 | P1 | UI 和状态 | `ContestStore` 同时持有装配、冷刷新、配置、知识库和云环境。容器应让各业务状态的生命周期清楚。设计系统存在多个状态映射入口 | 保留旧工作区结果丢弃、刷新合并、热帧不阻塞、SwiftUI 卡片稳定身份 |
 | P1 | 持久化与缓存 | `config.py`、`parhelion_paths.py`、`judge_score_fetch.py`、知识库、CANNLab 各有原子读写。mode、加锁、NaN 修复和文件布局有真实差异 | 按协议逐类收敛，保留权限、原子性、重放顺序与线上数据兼容。热/冷缓存各自有明确失效原因 |
