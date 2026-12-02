@@ -258,6 +258,11 @@ def run_queue(args: argparse.Namespace) -> int:
         mode = getattr(args, "submit_mode", None)
         budgets = getattr(args, "problem_budget", None)
         if mode is not None:
+            from scheduler.gate import SUBMIT_MODES
+            if mode not in SUBMIT_MODES:
+                print(f"invalid submit mode: {mode}", file=sys.stderr)
+                return 2
+            sched["submit_mode"] = mode
             bridge_extra.extend(["--submit-mode", mode])
         if budgets:
             from scheduler.gate import parse_problem_budgets
@@ -297,6 +302,7 @@ def run_queue(args: argparse.Namespace) -> int:
             "closing_reserve": int(s_snap["closing_reserve"]),
             "available_normal_shots": int(s_snap["available_normal_shots"]),
             "noise_floor_delta": float(s_snap["noise_floor_delta"]),
+            "submit_mode": str(s_snap.get("submit_mode") or sched.get("submit_mode", "stats_gate")),
         }
         print(json.dumps({"ok": True, "scheduler": out_sched}, ensure_ascii=False))
         return 0

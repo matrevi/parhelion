@@ -194,6 +194,66 @@ def test_quiet_outbox_skips_unscored_pass_and_never_replays_stale_history(tmp_pa
     assert outbox.list_outbox(store, limit=100) == []
 
 
+def test_allow_same_harness_workers_unlocks_spawn_pool_and_hot_mesh(tmp_path, monkeypatch):
+    from opsb_core import config as cfg_mod
+    from opsb_core.drivers import availability, registry
+
+    monkeypatch.setenv("PARHELION_HOME", str(tmp_path / "home"))
+    monkeypatch.delenv("PARHELION_ALLOW_SAME_HARNESS_WORKERS", raising=False)
+    ws = tmp_path / "ws"
+    (ws / "Op").mkdir(parents=True)
+    (ws / "opsb.workspace.json").write_text(
+        json.dumps({"problems": [{"title": "Op", "path": "Op"}]}), encoding="utf-8",
+    )
+    cfg = cfg_mod.ConfigRepository.load()
+    cfg["active_driver"] = "antigravity"
+    cfg.setdefault("worker_models", {})["antigravity"] = "gemini-4-neon-high"
+    cfg["agents"] = {
+        **cfg.get("agents", {}),
+        "available_drivers": ["antigravity", "codex"],
+        "allow_same_harness_workers": False,
+        "role_models": {"bench_reviewer": {"driver": "antigravity", "model": "gemini-4-neon-high"}},
+    }
+    cfg_mod.ConfigRepository.save(cfg)
+
+    fake_doc = {
+        "active_driver": "antigravity",
+        "diagnostics": [
+            {"kind": "antigravity", "display_name": "Antigravity", "installed": True,
+             "auth_ok": True, "binary_path": "/usr/local/bin/agy", "protocol": "acp"},
+            {"kind": "codex", "display_name": "Codex", "installed": True,
+             "auth_ok": True, "binary_path": "/usr/local/bin/codex", "protocol": "app-server"},
+        ],
+    }
+    manager = mgr_mod.AgentMeshManager()
+    monkeypatch.setattr(manager, "_cached_doctor", lambda: fake_doc)
+
+    # Default off: self-dispatch blocked and active driver excluded from ready_drivers / eligible_external_drivers
+    assert availability.same_harness_allowed() is False
+    assert "antigravity" not in {d["kind"] for d in manager.get_harness_pool(ws)["eligible_external_drivers"]}
+    assert "antigravity" not in {d["kind"] for d in manager.build_hot_mesh(ws)["ready_drivers"]}
+    with pytest.raises(ValueError, match="Self-dispatch blocked"):
+        manager.spawn_agent(ws, driver="antigravity", role_label="bench_reviewer", problem="Op", task="review")
+
+    # Turn on via availability.set_same_harness(True)
+    res = availability.set_same_harness(True)
+    assert res == {"ok": True, "allow_same_harness_workers": True}
+    assert availability.same_harness_allowed() is True
+    pool = manager.get_harness_pool(ws)
+    assert pool["disabled_self_driver"] == ""
+    assert pool["dispatch_policy"]["same_harness_workers_allowed"] is True
+    assert "antigravity" in {d["kind"] for d in pool["eligible_external_drivers"]}
+    assert "antigravity" in {d["kind"] for d in manager.build_hot_mesh(ws)["ready_drivers"]}
+    assert registry.doctor_drivers()["allow_same_harness_workers"] is True
+
+    # Spawning agy Neon bench_reviewer on the active antigravity harness succeeds!
+    spawned = manager.spawn_agent(ws, role_label="bench_reviewer", problem="Op", task="")
+    assert spawned["ok"] is True
+    assert spawned["agent"]["driver"] == "antigravity"
+    assert spawned["agent"]["model"] == "gemini-4-neon-high"
+    assert spawned["agent"]["lifecycle_mode"] == "sleep_wake"
+
+
 def test_cannlab_multi_key_symlinks_and_ssh_keygen_sync(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setenv("PARHELION_HOME", str(tmp_path / ".parhelion"))

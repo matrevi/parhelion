@@ -76,3 +76,25 @@ def choose(preferred: str = "", cfg: dict[str, Any] | None = None) -> str:
     kinds = available(cfg)
     want = str(preferred or "").strip().lower()
     return want if want in kinds else (kinds[0] if kinds else "")
+
+
+def same_harness_allowed(cfg: dict[str, Any] | None = None) -> bool:
+    """Whether the orchestrator may spawn external workers on its own Harness driver."""
+    env = str(os.environ.get("PARHELION_ALLOW_SAME_HARNESS_WORKERS", "")).strip().lower()
+    if env in ("1", "true", "yes", "on"):
+        return True
+    if env in ("0", "false", "no", "off"):
+        return False
+    doc = _config(cfg)
+    agents = doc.get("agents") if isinstance(doc.get("agents"), dict) else {}
+    return bool(agents.get("allow_same_harness_workers", False))
+
+
+def set_same_harness(enabled: bool) -> dict[str, Any]:
+    """Persist ``agents.allow_same_harness_workers`` in ``config.json``."""
+    from .base import load_parhelion_config, save_parhelion_config
+    cfg = load_parhelion_config()
+    agents = cfg.get("agents") if isinstance(cfg.get("agents"), dict) else {}
+    cfg["agents"] = {**agents, "allow_same_harness_workers": bool(enabled)}
+    save_parhelion_config(cfg)
+    return {"ok": True, "allow_same_harness_workers": bool(enabled)}

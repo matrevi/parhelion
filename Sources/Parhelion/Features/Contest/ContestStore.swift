@@ -21,6 +21,7 @@ final class ContestStore: ObservableObject {
     @Published var triadEvolutionLogPath: String = ""
     @Published var isLoadingTriadKB: Bool = false
     @Published var activeDriver: String = "antigravity"
+    @Published var allowSameHarnessWorkers: Bool = false
     @Published var driverDiagnostics: [DriverDiagnosticModel] = []
     @Published var driverSessions: [DriverSessionModel] = []
     @Published var isLoadingDrivers: Bool = false

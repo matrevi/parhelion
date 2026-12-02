@@ -5,10 +5,36 @@ import Foundation
 struct DriverDoctorResponse: Codable {
     let activeDriver: String
     let diagnostics: [DriverDiagnosticModel]
+    let allowSameHarnessWorkers: Bool
 
     enum CodingKeys: String, CodingKey {
         case activeDriver = "active_driver"
         case diagnostics
+        case allowSameHarnessWorkers = "allow_same_harness_workers"
+    }
+
+    init(activeDriver: String, diagnostics: [DriverDiagnosticModel], allowSameHarnessWorkers: Bool = false) {
+        self.activeDriver = activeDriver
+        self.diagnostics = diagnostics
+        self.allowSameHarnessWorkers = allowSameHarnessWorkers
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        activeDriver = try c.decode(String.self, forKey: .activeDriver)
+        diagnostics = try c.decodeIfPresent([DriverDiagnosticModel].self, forKey: .diagnostics) ?? []
+        allowSameHarnessWorkers = try c.decodeIfPresent(Bool.self, forKey: .allowSameHarnessWorkers) ?? false
+    }
+}
+
+struct DriverSameHarnessResponse: Codable {
+    let ok: Bool?
+    let allowSameHarnessWorkers: Bool?
+    let error: String?
+
+    enum CodingKeys: String, CodingKey {
+        case ok, error
+        case allowSameHarnessWorkers = "allow_same_harness_workers"
     }
 }
 

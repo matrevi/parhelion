@@ -86,6 +86,17 @@ def run_driver(args: argparse.Namespace) -> int:
             print(json.dumps(res, ensure_ascii=False) if as_json else ", ".join(res["available_drivers"]) or "none")
             return 0
 
+        if sub == "same-harness":
+            from ..drivers import availability
+            if getattr(args, "enable", False):
+                res = availability.set_same_harness(True)
+            elif getattr(args, "disable", False):
+                res = availability.set_same_harness(False)
+            else:
+                res = {"ok": True, "allow_same_harness_workers": availability.same_harness_allowed()}
+            print(json.dumps(res, ensure_ascii=False) if as_json else ("enabled" if res["allow_same_harness_workers"] else "disabled"))
+            return 0
+
         if sub == "model":
             res = select_worker_model(args.kind, args.model)
             print(json.dumps(res, ensure_ascii=False) if as_json else res["worker_model"])
@@ -281,6 +292,13 @@ def register_driver_and_mcp_subcommands(sub: argparse._SubParsersAction) -> None
     d_av = drv_sub.add_parser("available", help="Show or set the Harnesses workers and scouts may use")
     d_av.add_argument("--set", help="Comma-separated driver kinds to enable, e.g. deepseek (others off)")
     d_av.add_argument("--json", action="store_true")
+
+    d_sh = drv_sub.add_parser("same-harness", help="Show or toggle allowing managed workers on the active orchestrator Harness")
+    d_sh_grp = d_sh.add_mutually_exclusive_group()
+    d_sh_grp.add_argument("--enable", action="store_true", help="Allow dispatching workers on the active orchestrator Harness")
+    d_sh_grp.add_argument("--disable", action="store_true", help="Disallow same-Harness worker dispatch (default)")
+    d_sh.add_argument("--json", action="store_true")
+    d_sh.set_defaults(func=run_driver)
     d_model = drv_sub.add_parser("model", help="Set the explicit model for new managed workers")
     d_model.add_argument("kind", choices=WORKER_MODELS)
     d_model.add_argument("model")
