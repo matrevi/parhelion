@@ -167,15 +167,4 @@ extension ContestStore {
             errorMessage = error.localizedDescription
         }
     }
-
-    func drainQueueOnce() async {
-        bannerMessage = "Running rate-limited queue consumer…"
-        do {
-            bannerMessage = try await repository.drainQueueOnce(workspace: selectedWorkspace)
-            await daemonClient.invalidate(workspace: selectedWorkspace)
-            await refreshLocal(force: true)
-        } catch {
-            errorMessage = error.localizedDescription
-        }
-    }
 }

@@ -119,15 +119,6 @@ struct OpsRepository: Sendable {
         _ = try await client.execute(["queue", "restore", problem, "--workspace", workspace])
     }
 
-    func drainQueueOnce(workspace: String) async throws -> String {
-        let data = try await client.execute(["queue", "drain", "--once", "--workspace", workspace, "--json"], timeout: 120.0)
-        if let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-           let out = obj["output"] as? String, !out.isEmpty {
-            return out.components(separatedBy: .newlines).last ?? "Queue consumer completed"
-        }
-        return "Queue consumer completed"
-    }
-
     func inviteCollaborator(workspace: String, username: String, permission: String, dryRun: Bool) async throws -> CollabInviteResponse {
         var args = ["collab", "invite", username, "--workspace", workspace, "--permission", permission, "--json"]
         if dryRun { args.append("--dry-run") }
