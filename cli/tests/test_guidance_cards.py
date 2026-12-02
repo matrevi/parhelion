@@ -7,14 +7,8 @@ from __future__ import annotations
 
 import datetime
 import json
-import sys
-from pathlib import Path
 
 import pytest
-
-CLI_DIR = Path(__file__).resolve().parents[1]
-if str(CLI_DIR) not in sys.path:
-    sys.path.insert(0, str(CLI_DIR))
 
 from opsb_core.guidance import cards, gap, monitor, settings  # noqa: E402
 from opsb_core.ledger import store as lstore  # noqa: E402

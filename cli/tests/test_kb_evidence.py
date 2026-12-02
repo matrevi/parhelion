@@ -7,7 +7,6 @@ from __future__ import annotations
 
 import json
 import os
-import sys
 from pathlib import Path
 from unittest import mock
 
@@ -15,9 +14,6 @@ import pytest
 
 CLI_DIR = Path(__file__).resolve().parents[1]
 REPO_ROOT = CLI_DIR.parent
-if str(CLI_DIR) not in sys.path:
-    sys.path.insert(0, str(CLI_DIR))
-
 from opsb_core.knowledge.migration import migrate_evidence_classes  # noqa: E402
 from opsb_core.knowledge.query import (  # noqa: E402
     EVIDENCE_CLASSES, STRONG_EVIDENCE_CLASSES, VALID_CATEGORIES,

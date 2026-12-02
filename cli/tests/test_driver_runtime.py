@@ -17,10 +17,6 @@ from unittest import mock
 
 import pytest
 
-CLI_DIR = Path(__file__).resolve().parents[1]
-if str(CLI_DIR) not in sys.path:
-    sys.path.insert(0, str(CLI_DIR))
-
 from opsb_core.commands.driver_mcp_cmd import register_driver_and_mcp_subcommands  # noqa: E402
 from opsb_core.drivers import (  # noqa: E402
     AcpSessionClient,

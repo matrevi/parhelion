@@ -4,7 +4,6 @@ from __future__ import annotations
 import argparse
 import ast
 import json
-import sys
 from pathlib import Path
 from typing import Any
 
@@ -12,9 +11,6 @@ import pytest
 
 CLI_DIR = Path(__file__).resolve().parents[1]
 REPO_ROOT = CLI_DIR.parent
-if str(CLI_DIR) not in sys.path:
-    sys.path.insert(0, str(CLI_DIR))
-
 from opsb_core.commands.tools_cmd import register_fast_tools_subcommands  # noqa: E402
 from opsb_core.services.fast_feedback_service import (  # noqa: E402
     VALID_OPERATOR_FAMILIES,

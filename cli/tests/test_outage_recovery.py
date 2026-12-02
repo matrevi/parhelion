@@ -7,12 +7,7 @@ relaunch with --resume fell back to a fresh session that knew nothing of the spr
 from __future__ import annotations
 
 import io
-import sys
 from pathlib import Path
-
-CLI_DIR = Path(__file__).resolve().parents[1]
-if str(CLI_DIR) not in sys.path:
-    sys.path.insert(0, str(CLI_DIR))
 
 from opsb_core.agents.bus_store import AgentBusStore  # noqa: E402
 from opsb_core.agents.manager import SUSPENDED_ERROR, AgentMeshManager  # noqa: E402

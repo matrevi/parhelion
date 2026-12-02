@@ -7,7 +7,6 @@ import http.client
 import json
 import os
 import statistics
-import sys
 import threading
 import time
 import uuid
@@ -15,10 +14,6 @@ from pathlib import Path
 from unittest import mock
 
 import pytest
-
-CLI_DIR = Path(__file__).resolve().parents[1]
-if str(CLI_DIR) not in sys.path:
-    sys.path.insert(0, str(CLI_DIR))
 
 from opsb_core.agents import event_hub as eh  # noqa: E402
 from opsb_core.agents.manager import AgentMeshManager  # noqa: E402

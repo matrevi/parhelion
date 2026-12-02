@@ -49,7 +49,7 @@ flowchart LR
 | 主机与账号 | [device_hosts](../../cli/opsb_core/device_hosts.py) 维护 CPU/NPU 池，[auth_service](../../cli/opsb_core/services/auth_service.py) 管 Judge/GitCode 账号与会话，`cannlab_*` 管云环境 | Keychain、SSH、CANNLab 进程及 Judge HTTP 分属外部适配。凭据经受限存储或 stdin 传递 |
 | 遥测与日志 | [probe](../../cli/opsb_core/probe) 只读采样远端状态，[npu_stream](../../cli/opsb_core/daemon/npu_stream.py) 管连接，[state_cache](../../cli/opsb_core/daemon/state_cache.py) 组合冷热投影，[metrics](../../cli/opsb_core/metrics) 对工具和模型用量计量 | 采样不得抢设备锁。热流可合并，高频数据不应触发冷快照重写。既有日志供回放工具读取 |
 | 经验与指导 | [ledger](../../cli/opsb_core/ledger) 是实验记录，[knowledge](../../cli/opsb_core/knowledge) 是审核过的五元知识与进化记录，[memory](../../cli/opsb_core/memory) 管晶体和低语，[guidance](../../cli/opsb_core/guidance) 管题内诊断与建议 | 本地、配对、线上三档证据以 [evidence](../../cli/opsb_core/evidence.py) 为权威词表。题内失败和未证实推断留在相应证据层 |
-| 工具链 | [replay](../../cli/opsb_core/replay) 在只读输入或隔离副本上重放，`Package.swift` 管 SwiftPM，[scripts](../../scripts) 管发布，[tools](../../tools) 管隔离席位镜像 | Python 全量、Swift 单测和离线交付链是基础验证。真机和判题联网验收按改动领域单独安排 |
+| 工具链 | [replay](../../cli/opsb_core/replay) 在只读输入或隔离副本上重放，`Package.swift` 管 SwiftPM，[scripts](../../scripts) 管发布，[tools](../../tools) 管隔离席位镜像 | Python 全量、Swift 单测和离线交付链是基础验证，默认发现和导入路径来自 [pytest.ini](../../pytest.ini)，[GitHub CI](../../.github/workflows/verify.yml) 在 macOS 运行两套测试。真机和判题联网验收按改动领域单独安排 |
 
 ## 状态所有权
 

@@ -14,16 +14,11 @@ Covered here in the plan's order:
 from __future__ import annotations
 
 import json
-import sys
 import threading
 import time
 from pathlib import Path
 
 import pytest
-
-CLI_DIR = Path(__file__).resolve().parents[1]
-if str(CLI_DIR) not in sys.path:
-    sys.path.insert(0, str(CLI_DIR))
 
 from opsb_core import evidence  # noqa: E402
 from opsb_core.agents import peer  # noqa: E402

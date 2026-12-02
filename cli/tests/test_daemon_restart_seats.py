@@ -5,12 +5,6 @@ mid-turn made its loop write `stopped`, and stop_all checked the status only aft
 """
 from __future__ import annotations
 
-import sys
-from pathlib import Path
-
-CLI_DIR = Path(__file__).resolve().parents[1]
-if str(CLI_DIR) not in sys.path:
-    sys.path.insert(0, str(CLI_DIR))
 
 from opsb_core.agents.bus_store import AgentBusStore  # noqa: E402
 from opsb_core.agents.manager import DAEMON_STOPPED, AgentMeshManager  # noqa: E402
