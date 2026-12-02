@@ -242,6 +242,21 @@ def test_gate_link_with_a_non_hypothesis_id_generates_one(contest, entry):
     assert hyp["id"] == link["id"] and hyp["sha"] == sha
 
 
+def test_gate_link_with_a_measurement_id_preserves_the_measurement(contest):
+    ws, sha = contest["ws"], contest["tile"]
+    led = store.Ledger(ws, "Op00", WORKER)
+    measured = led.append("measurement", {"key": "test.min_us", "value": 9.0, "claim": "smoke"})
+    before = led.rows()[0]
+
+    link = auto.on_gate_link(ws, "Op00", sha, WORKER, hypothesis_id=measured["id"],
+                             note="candidate", enqueued=True, predicted_effect={"delta_mu": 1.0})
+
+    assert link["auto"] and link["unknown_id"] == measured["id"] and "measurement" in link["note"]
+    assert view.head(led.rows(), measured["id"]) == before
+    hypothesis = view.head(led.rows(), link["id"])
+    assert (hypothesis["type"], hypothesis["sha"], hypothesis["status"]) == ("hypothesis", sha, "queued")
+
+
 def test_gate_link_preview_does_not_write_when_hypothesis_is_named(contest):
     ws, sha = contest["ws"], contest["tile"]
     hyp = _note({"type": "hypothesis", "claim": "tile helps", "priority": 1}, ws)

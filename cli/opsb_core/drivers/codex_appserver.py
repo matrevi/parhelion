@@ -7,12 +7,14 @@ import subprocess
 import tempfile
 import time
 import tomllib
+from contextlib import ExitStack
 from pathlib import Path
 from typing import IO, Any
 
 from .. import __version__ as _OPSB_VERSION
 from .. import config as _cfg
 from .. import worker_sandbox
+from ..process_io import close_process_pipes, wait_for_stdio_exit
 from .macos_gui import build_parhelion_mcp_command
 
 
@@ -535,9 +537,9 @@ def preseed_codex_thread(bin_path: str, real_wt: Path, name: str, c_home: Path) 
         cwd=str(real_wt), env=worker_sandbox.worker_env(os.environ, {"CODEX_HOME": str(c_home)}),
         stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8",
     )
-    assert proc.stdin is not None and proc.stdout is not None
-    client = CodexAppServerClient(proc.stdin, proc.stdout)
     try:
+        assert proc.stdin is not None and proc.stdout is not None
+        client = CodexAppServerClient(proc.stdin, proc.stdout)
         client.initialize()
         tid = client.open_thread(real_wt, persist_extended_history=True)
         if tid and name:
@@ -548,13 +550,11 @@ def preseed_codex_thread(bin_path: str, real_wt: Path, name: str, c_home: Path) 
         return tid
     finally:
         try:
-            proc.stdin.close()
-        except Exception:
+            wait_for_stdio_exit(proc, timeout=5)
+        except subprocess.TimeoutExpired:
             pass
-        try:
-            proc.wait(timeout=5)
-        except Exception:
-            proc.kill()
+        finally:
+            close_process_pipes(proc)
 
 
 def run_codex_headless_turn(
@@ -573,25 +573,22 @@ def run_codex_headless_turn(
     from .session_store import update_session
 
     log_path.parent.mkdir(parents=True, exist_ok=True)
-    with log_path.open("a", encoding="utf-8") as lf:
+    with log_path.open("a", encoding="utf-8") as lf, ExitStack() as cleanup:
         proc = subprocess.Popen(
             cmd, cwd=str(worktree), env=worker_sandbox.worker_env(os.environ, env),
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8",
         )
-        assert proc.stdin is not None and proc.stdout is not None
-        client = CodexAppServerClient(proc.stdin, proc.stdout, log_stream=lf)
+        cleanup.callback(close_process_pipes, proc)
         try:
+            assert proc.stdin is not None and proc.stdout is not None
+            client = CodexAppServerClient(proc.stdin, proc.stdout, log_stream=lf)
             client.initialize()
             thread_id = client.open_thread(worktree, resume_id=resume_id, model=model)
             if thread_id:
                 update_session(workspace, session_id, native_session_id=thread_id)
             client.start_turn(thread_id or native_session_id, brief)
         finally:
-            try:
-                proc.stdin.close()
-            except Exception:
-                pass
-            rc = proc.wait(timeout=10)
+            rc = wait_for_stdio_exit(proc, timeout=10)
             if proc.stderr is not None and (err_txt := proc.stderr.read()):
                 lf.write(json.dumps({"event": "stderr", "text": err_txt}) + "\n")
         return int(rc)

@@ -60,10 +60,18 @@ def is_sync_error_outcome(row: dict[str, Any]) -> bool:
     return st == "rejected" and ("poll error:" in detail or bool(sid))
 
 
+def _bound_submission_id(bound: Any) -> str:
+    return str(bound.get("board_submission_id") or "").strip() if isinstance(bound, dict) else ""
+
+
 def needs_score_backfill(row: dict[str, Any]) -> bool:
-    """Return True if an outcome is `Pass` with a `submission_id` but missing score."""
+    """Whether a scoreless Pass still needs evidence from the judge."""
     sid = str(row.get("submission_id") or "").strip()
-    return bool(sid and row.get("status") == "Pass" and row.get("score") is None)
+    if not sid or row.get("status") != "Pass" or row.get("score") is not None:
+        return False
+    board_sid = _bound_submission_id(row.get("best_score_bound"))
+    has_timings = row.get("timing_score") or row.get("case_results") or row.get("public_times_us")
+    return not (board_sid and board_sid != sid and has_timings)
 
 
 def collapse_reconciled_outcomes(outcome_rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -303,8 +311,11 @@ def _reconcile_one_candidate(
                 replay = reconstruct_timing_score(sub_detail, rule, ranking)
                 if replay and bound and replay["score"] > bound["score"]:
                     replay = None
-    if (needs_score_backfill(orig) and score is None and replay == orig.get("timing_score")
-            and (bound is None or bound == orig.get("best_score_bound"))):
+    # The bound's score can drift while the identity of the superseding receipt stays the same.
+    orig_board_sid = _bound_submission_id(orig.get("best_score_bound"))
+    if (orig.get("status") == "Pass" and orig.get("score") is None and score is None
+            and replay == orig.get("timing_score")
+            and (bound is None or _bound_submission_id(bound) == orig_board_sid)):
         return None
 
     is_orphan = orig.get("_reconcile_kind") == "orphan_receipt"

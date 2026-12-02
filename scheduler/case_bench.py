@@ -376,8 +376,8 @@ def run(
     `level` is smoke, standard or final; None means standard, except that a custom
     experiment without a level keeps the legacy targeted probe. The deprecated `suite`
     maps adaptive to smoke and all to standard, and also accepts the level names.
-    `cold` runs every case in a fresh device session; a formal run of a SHA with an
-    unconfirmed implausible reading (scheduler.plausibility) runs cold on its own.
+    `cold` runs every case in a fresh device session. The first formal cold check for
+    a SHA is automatic when a flagged reading needs cold confirmation.
     """
     from .offload_plan import require_execution_host
 
@@ -732,7 +732,7 @@ def _execute_run(repo, cfg, report, engine, modules, runner, dest, stream):
         if report.get("compare"):
             pair_statistics(folder.parents[2], report, rows)
         report["timing_score_eligible"] = not reasons
-        # Readings faster than physics or history allow wait for a cold confirmation.
+        # Flag readings that need independent confirmation before they count as evidence.
         report["implausible"] = plausibility.check(
             report, rows, list(case_map._reports(folder.parents[2], report["title"])), plausibility.peak_bandwidth())
         report["digest"] = build_digest(folder.parents[2], report, rows, reasons)

@@ -51,6 +51,22 @@ class _FakeAdapter(BaseWorkerAdapter):
 
 
 class AgentMeshAndMcpTests(unittest.TestCase):
+    def test_restart_and_stop_close_worker_pipes(self):
+        with tempfile.TemporaryDirectory() as tmp, mock.patch(
+            "opsb_core.agents.adapters.prepare_worker_command", side_effect=lambda cmd, *_: cmd
+        ):
+            ws = Path(tmp)
+            adapter = BaseWorkerAdapter(ws, ws, "deepseek", "test-restart", ws / "log")
+            try:
+                first = adapter._spawn_proc([sys.executable, "-c", "pass"], {})
+                first.wait(timeout=5)
+                next_proc = adapter._spawn_proc([sys.executable, "-c", "import time; time.sleep(60)"], {})
+                self.assertTrue(all(pipe.closed for pipe in (first.stdin, first.stdout, first.stderr)))
+            finally:
+                adapter.stop()
+            self.assertIsNotNone(next_proc.poll())
+            self.assertTrue(all(pipe.closed for pipe in (next_proc.stdin, next_proc.stdout, next_proc.stderr)))
+
     def test_error_reaps_native_group_and_drops_queued_turns(self):
         from opsb_core.agents.bus_store import AgentBusStore
         from opsb_core.agents.manager import _WorkerRunner

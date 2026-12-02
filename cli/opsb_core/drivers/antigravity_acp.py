@@ -7,12 +7,14 @@ import re
 import select
 import subprocess
 import time
+from contextlib import ExitStack
 from pathlib import Path
 from typing import IO, Any
 
 from .. import __version__ as _OPSB_VERSION
 from .. import config as _cfg
 from .. import worker_sandbox
+from ..process_io import close_process_pipes, wait_for_stdio_exit
 from .macos_gui import build_parhelion_mcp_command
 
 #: Antigravity ACP emits quota/capacity exhaustion as a plain `end_turn` text banner (often prefixed
@@ -365,14 +367,15 @@ def run_acp_headless_turn(
 
     log_path.parent.mkdir(parents=True, exist_ok=True)
     mcp_servers = build_acp_mcp_servers(workspace)
-    with log_path.open("a", encoding="utf-8") as lf:
+    with log_path.open("a", encoding="utf-8") as lf, ExitStack() as cleanup:
         proc = subprocess.Popen(
             cmd, cwd=str(worktree), env=worker_sandbox.worker_env(os.environ, env),
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8",
         )
-        assert proc.stdin is not None and proc.stdout is not None
-        client = AcpSessionClient(proc.stdin, proc.stdout, log_stream=lf)
+        cleanup.callback(close_process_pipes, proc)
         try:
+            assert proc.stdin is not None and proc.stdout is not None
+            client = AcpSessionClient(proc.stdin, proc.stdout, log_stream=lf)
             client.initialize()
             active_id, resumed = client.open_session(cwd=worktree, mcp_servers=mcp_servers, resume_id=resume_id,
                                                     model=model or None)
@@ -390,11 +393,7 @@ def run_acp_headless_turn(
             if live_seats is not None:
                 continue_turns(lambda text: client.send_prompt(active_id or native_session_id, text), live_seats)
         finally:
-            try:
-                proc.stdin.close()
-            except Exception:
-                pass
-            rc = proc.wait(timeout=10)
+            rc = wait_for_stdio_exit(proc, timeout=10)
             if proc.stderr is not None and (err_txt := proc.stderr.read()):
                 lf.write(json.dumps({"event": "stderr", "text": err_txt}) + "\n")
         return int(rc)

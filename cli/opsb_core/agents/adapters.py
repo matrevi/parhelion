@@ -10,7 +10,7 @@ import subprocess
 import threading
 import time
 from pathlib import Path
-from typing import Any, Callable
+from typing import IO, Any, Callable
 
 from .. import config as _cfg
 from .. import worker_boundary, worker_sandbox
@@ -24,6 +24,7 @@ from ..drivers.macos_gui import write_mcp_json_file
 from ..drivers.registry import get_driver, worker_model
 from ..ledger import checkpoint as ledger_checkpoint, seed as ledger_seed, seed_min
 from ..ledger.handoff import HANDOFF_PROMPT
+from ..process_io import close_process_pipes, close_stream
 from .ownership import owned_groups, reap_groups
 from .seat_environment import SeatEnvironment, mapped_worktree
 
@@ -89,6 +90,10 @@ def terminate_process_group(proc: subprocess.Popen[Any] | None, pgid: int | None
                 proc.kill()
             except OSError:
                 pass
+            try:
+                proc.wait(timeout=1.0)
+            except subprocess.TimeoutExpired:
+                pass
 
 
 def worker_runtime_dir(workspace: Path, agent_id: str) -> Path:
@@ -135,6 +140,7 @@ class BaseWorkerAdapter:
         self.native_session_id: str = ""
         self._lock = threading.Lock()
         self._closed = False
+        self._log_fh: IO[str] | None = None
         self.on_spawn: Callable[[int, int], None] | None = None
         #: 4.2 K: called with the boundary class when a live tool call reaches the platform.
         self.on_boundary: Callable[[str], None] | None = None
@@ -160,7 +166,18 @@ class BaseWorkerAdapter:
         with self._lock:
             if self._closed:
                 raise RuntimeError("Worker has been stopped")
+            if self.proc is not None and self.proc.poll() is not None:
+                close_process_pipes(self.proc)
+                close_stream(self._log_fh)
+                self._log_fh = None
             return self._launch(cmd, env)
+
+    def _open_rpc_log(self) -> IO[str]:
+        with self._lock:
+            if self._closed:
+                raise RuntimeError("Worker has been stopped")
+            self._log_fh = self.log_path.open("a", encoding="utf-8")
+            return self._log_fh
 
     @property
     def is_readonly(self) -> bool:
@@ -239,13 +256,19 @@ class BaseWorkerAdapter:
     def stop(self) -> None:
         with self._lock:
             self._closed = True
-            proc, pgid = self.proc, self.pgid
+            proc, pgid, log = self.proc, self.pgid, self._log_fh
             self.proc = None
             self.pid = self.pgid = None
-        if proc is not None and proc.poll() is None:
-            terminate_process_group(proc, pgid)
-        if pgid:
-            reap_groups(self.agent_id, {pgid} & owned_groups({self.agent_id}).get(self.agent_id, set()))
+            self._log_fh = None
+        try:
+            if proc is not None and proc.poll() is None:
+                terminate_process_group(proc, pgid)
+            if pgid:
+                reap_groups(self.agent_id, {pgid} & owned_groups({self.agent_id}).get(self.agent_id, set()))
+        finally:
+            if proc is not None:
+                close_process_pipes(proc)
+            close_stream(log)
 
 
 class AcpWorkerAdapter(BaseWorkerAdapter):
@@ -260,7 +283,6 @@ class AcpWorkerAdapter(BaseWorkerAdapter):
             model=model, worktree_mode=worktree_mode, role_label=role_label,
         )
         self._client: AcpSessionClient | None = None
-        self._log_fh: Any = None
 
     def _ensure_started(self, on_event: EventCallback | None) -> AcpSessionClient:
         if self._client is not None and self.proc is not None and self.proc.poll() is None:
@@ -279,9 +301,8 @@ class AcpWorkerAdapter(BaseWorkerAdapter):
             cmd = [*cmd, "--dangerously-skip-permissions"]
         proc = self._spawn_proc(cmd, env)
         assert proc.stdin is not None and proc.stdout is not None
-        self._log_fh = self.log_path.open("a", encoding="utf-8")
         client = AcpSessionClient(
-            proc.stdin, proc.stdout, log_stream=self._log_fh,
+            proc.stdin, proc.stdout, log_stream=self._open_rpc_log(),
             on_event=lambda u: self._on_update(u, on_event),
         )
         client.initialize()
@@ -379,15 +400,6 @@ class AcpWorkerAdapter(BaseWorkerAdapter):
             except Exception:
                 pass
 
-    def stop(self) -> None:
-        super().stop()
-        if self._log_fh is not None:
-            try:
-                self._log_fh.close()
-            except Exception:
-                pass
-            self._log_fh = None
-
 
 class CodexWorkerAdapter(BaseWorkerAdapter):
     """Persistent `codex app-server --listen stdio://` worker with isolated per-worker `CODEX_HOME`."""
@@ -402,7 +414,6 @@ class CodexWorkerAdapter(BaseWorkerAdapter):
         )
         self._client: CodexAppServerClient | None = None
         self._seat: SeatEnvironment | None = None
-        self._log_fh: Any = None
 
     @property
     def _codex_sandbox(self) -> str:
@@ -503,9 +514,8 @@ class CodexWorkerAdapter(BaseWorkerAdapter):
         }
         proc = self._spawn_proc(cmd, env)
         assert proc.stdin is not None and proc.stdout is not None
-        self._log_fh = self.log_path.open("a", encoding="utf-8")
         client = CodexAppServerClient(
-            proc.stdin, proc.stdout, log_stream=self._log_fh,
+            proc.stdin, proc.stdout, log_stream=self._open_rpc_log(),
             on_event=lambda m: self._on_message(m, on_event),
         )
         if self._seat:
@@ -593,12 +603,6 @@ class CodexWorkerAdapter(BaseWorkerAdapter):
         if self._seat is not None:
             self._seat.stop()
             self._seat = None
-        if self._log_fh is not None:
-            try:
-                self._log_fh.close()
-            except Exception:
-                pass
-            self._log_fh = None
 
 
 class ClaudeWorkerAdapter(BaseWorkerAdapter):
@@ -706,9 +710,13 @@ class CliTurnWorkerAdapter(BaseWorkerAdapter):
         env["PARHELION_MCP_ROLE"] = "worker"
         env["PARHELION_AGENT_ID"] = self.agent_id
         proc = self._spawn_proc(cmd, env)
-        assert proc.stdout is not None
-        out = proc.stdout.read()
-        rc = proc.wait()
+        try:
+            assert proc.stdout is not None
+            out = proc.stdout.read()
+            rc = proc.wait()
+        finally:
+            if proc.poll() is not None:
+                close_process_pipes(proc)
         self.native_session_id = self.native_session_id or self.agent_id
         if rc != 0:
             raise RuntimeError(f"{self.driver_kind} exited with rc={rc}: {out[-240:]}")

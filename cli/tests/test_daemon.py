@@ -247,21 +247,36 @@ class TestDaemonStateAndHttp(unittest.TestCase):
                 frames_notified.set()
 
         mgr = NpuStreamManager(host="npu", interval=1.0, on_frame=_on_frame)
+        procs = []
+        reconnected = threading.Event()
+
+        def spawn(*args, **kwargs):
+            proc = _FakeProc()
+            procs.append(proc)
+            if len(procs) == 2:
+                reconnected.set()
+            return proc
+
         with (
-            mock.patch("subprocess.Popen", return_value=_FakeProc()),
+            mock.patch("subprocess.Popen", side_effect=spawn),
             mock.patch("opsb_core.daemon.npu_stream.read_mac_npu_waiters", return_value=[]),
             mock.patch("os.killpg", side_effect=ProcessLookupError()),
         ):
             mgr.start()
-            self.assertTrue(frames_notified.wait(timeout=3.0))
-            snap = mgr.snapshot(compact_history=False)
-            self.assertTrue(snap["online"])
-            self.assertEqual(snap["probe_backend"], "dcmi")
-            self.assertEqual(snap["rtt_ms"], 1.9)
-            self.assertTrue(mgr.configure(host="npu-alt", interval=0.5))
-            self.assertEqual(mgr.host, "npu-alt")
-            self.assertEqual(mgr.interval, 0.5)
-            mgr.stop()
+            try:
+                self.assertTrue(frames_notified.wait(timeout=3.0))
+                snap = mgr.snapshot(compact_history=False)
+                self.assertTrue(snap["online"])
+                self.assertEqual(snap["probe_backend"], "dcmi")
+                self.assertEqual(snap["rtt_ms"], 1.9)
+                self.assertTrue(mgr.configure(host="npu-alt", interval=0.5))
+                self.assertEqual(mgr.host, "npu-alt")
+                self.assertEqual(mgr.interval, 0.5)
+                self.assertTrue(reconnected.wait(timeout=3.0))
+                self.assertTrue(procs[0].stdout.closed and procs[0].stderr.closed)
+            finally:
+                mgr.stop()
+        self.assertTrue(all(proc.stdout.closed and proc.stderr.closed for proc in procs))
 
 
 if __name__ == "__main__":

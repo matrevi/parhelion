@@ -24,9 +24,11 @@ from opsb_core.services.judge_score_fetch import reconstruct_timing_score
 from opsb_core.services.queue_service import compute_workspace_snapshot  # noqa: E402
 from opsb_core.services.submit_runner import _wait_and_fetch_score, spawn_jump_submit  # noqa: E402
 from opsb_core.services.sync_reconciler import (  # noqa: E402
+    _reconcile_one_candidate,
     collapse_reconciled_outcomes,
     find_unreconciled_sync_errors,
     has_pending_sync_error_for_commit,
+    needs_score_backfill,
     reconcile_sync_errors,
 )
 from scheduler.estimator import ScoreEstimator  # noqa: E402
@@ -84,6 +86,52 @@ def test_replay_follows_submission_identity_and_preserves_official_zero():
     assert latest_score_evidence(submission, {**board, "board_submission_id": "new"}) == (37.71, "matching_board")
     assert displayed_score_bound(submission, "old") == 37.71
     assert displayed_score_bound(submission, "other") is None
+
+
+@pytest.mark.parametrize("timings", [
+    {"timing_score": {"score": 40.0}},
+    {"case_results": [{"testcase_id": "a", "time_us": 3.5}]},
+    {"public_times_us": [3.5]},
+])
+def test_superseded_pass_with_timing_evidence_is_settled(timings):
+    orig = {"status": "Pass", "score": None, "submission_id": "superseded"}
+    bound = {"score": 43.02, "board_submission_id": "team-best"}
+    settled = {**orig, **timings, "best_score_bound": bound}
+    assert not needs_score_backfill(settled)
+    assert find_unreconciled_sync_errors([orig, settled]) == []
+    assert needs_score_backfill({**orig, **timings})
+    assert needs_score_backfill({**orig, "best_score_bound": bound})
+    assert needs_score_backfill({**settled, "best_score_bound": {**bound, "board_submission_id": "superseded"}})
+
+
+@pytest.mark.parametrize("timing_score", [None, {"score": 40.0}])
+def test_superseded_pass_bound_drift_does_not_append(tmp_path, timing_score):
+    ws, sha = _make_ws(tmp_path)
+    outcome = ws / "results" / "submit-queue-outcome.jsonl"
+    orig = {"title": "StridedSliceGrad", "sha": sha, "status": "Pass", "score": None,
+            "submission_id": "superseded", "timing_score": timing_score,
+            "best_score_bound": {"score": 43.02, "board_submission_id": "team-best"}}
+    before = json.dumps(orig) + "\n"
+    outcome.write_text(before, encoding="utf-8")
+    mtime = outcome.stat().st_mtime_ns
+
+    def fetch(_base, _cookie, path, timeout):
+        if path == "/api/submissions/superseded":
+            return {"_id": "superseded", "problem_id": "prob-1", "status": "Pass", "valid": True,
+                    "user_id": "u1", "judge_revision": 0}
+        if "/ranking" in path:
+            return {"pages": 1, "rows": [{"user_id": "u1", "submission_id": "team-best", "score": 43.0}]}
+        assert path == "/api/problems/prob-1"
+        return {"_id": "prob-1", "ranking_submission_mode": "best", "judge_revision": 0}
+
+    module = "opsb_core.services.sync_reconciler"
+    with mock.patch(f"{module}.resolve_sessions_for_account", return_value=[("judge", "cookie", "u1")]), \
+            mock.patch(f"{module}._fetch_json", side_effect=fetch) as request:
+        assert _reconcile_one_candidate(ws, outcome, outcome.with_suffix(".lock"), orig,
+                                        force=True, ttl_sec=60, request_timeout=5) is None
+    request.assert_any_call("judge", "cookie", "/api/problems/prob-1", timeout=5)
+    assert outcome.read_text(encoding="utf-8") == before
+    assert outcome.stat().st_mtime_ns == mtime
 
 
 def _make_ws(tmp_path: Path) -> tuple[Path, str]:

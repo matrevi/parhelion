@@ -10,6 +10,7 @@ import time
 from typing import Any, Callable
 
 from ..device_env import device_env_exports
+from ..process_io import close_process_pipes
 from ..services.npu_service import deploy_probe, enrich_npu_payload, read_mac_npu_waiters, sort_npu_payload
 
 PROBE_VERSION_MARKER = "OPSB_STREAM_PROBE_V7"
@@ -285,6 +286,10 @@ class NpuStreamManager:
 
             with self._lock:
                 self._proc = proc
+            if self._stop_event.is_set() or self._restart_event.is_set():
+                self._terminate_active_proc()
+                close_process_pipes(proc)
+                continue
 
             def _drain_stderr() -> None:
                 if proc.stderr is None:
@@ -300,7 +305,12 @@ class NpuStreamManager:
                     pass
 
             err_th = threading.Thread(target=_drain_stderr, daemon=True, name="opsb-ssh-stderr")
-            err_th.start()
+            try:
+                err_th.start()
+            except RuntimeError:
+                self._terminate_active_proc()
+                close_process_pipes(proc)
+                raise
 
             got_frame = False
             if proc.stdout is not None:
@@ -350,8 +360,10 @@ class NpuStreamManager:
                 rc = proc.wait(timeout=2.0)
             except subprocess.TimeoutExpired:
                 rc = proc.poll()
-            self._terminate_active_proc()
-            err_th.join(timeout=0.5)
+            finally:
+                self._terminate_active_proc()
+                err_th.join(timeout=0.5)
+                close_process_pipes(proc)
 
             if self._stop_event.is_set():
                 break

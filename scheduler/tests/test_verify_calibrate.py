@@ -233,6 +233,60 @@ def test_flag_clears_only_after_a_cold_rerun_agrees(tmp_path):
     assert case_map.local_minima(tmp_path, "Op", "s", None)[0] == {"01": 9.0, "02": 20.0}
 
 
+def _profiled_doc(run, sha, value, *, reasons=(), eligible=True, case="01"):
+    row = {"timing_source": "profiler", "profiler_min_us": value, "event_min_us": 25.0}
+    if reasons:
+        row["implausible"] = {"reasons": reasons}
+    return _doc(run, sha, [(case, value, row)], f"2026-01-{run}", eligible=eligible)
+
+
+def test_profiler_ratio_flag_accepts_a_second_warm_profiler_run():
+    flagged = _profiled_doc("01", "s", 2.08, reasons=["9x faster"])
+    noisy = _profiled_doc("02", "s", 2.40)
+    warm = _profiled_doc("03", "s", 2.19)
+    cold = _doc("04", "s", [("01", 25.0, {})], "2026-01-04", cold=True)
+    assert plausibility.unconfirmed([flagged, noisy, cold]) == {"01": {"01"}}
+    assert not plausibility.pending([flagged])
+    assert plausibility.unconfirmed([flagged, warm]) == {}
+
+
+def test_profiler_bandwidth_flag_still_needs_cold_confirmation():
+    flagged = _profiled_doc("01", "s", 2.08, reasons=["below the bandwidth floor", "9x faster"])
+    warm = _profiled_doc("02", "s", 2.19)
+    cold = _doc("03", "s", [("01", 25.0, {})], "2026-01-03", cold=True)
+    assert plausibility.unconfirmed([flagged, warm]) == {"01": {"01"}}
+    assert plausibility.pending([flagged, warm])
+    assert plausibility.unconfirmed([flagged, warm, cold]) == {}
+
+
+def test_profiler_consensus_advances_history_for_the_same_input():
+    baseline = _profiled_doc("01", "base", 18.92)
+    first = _profiled_doc("02", "a", 2.08, reasons=["9x faster"])
+    second = _profiled_doc("03", "b", 2.40, reasons=["8x faster"])
+    untrusted = {**second, "device_batch": {"profiler": [{"notes": ["fallback (order)"]}]}}
+    for other in (untrusted, _profiled_doc("03", "b", 2.40, eligible=False),
+                  _profiled_doc("03", "b", 2.40, case="02")):
+        docs = [baseline, first, other]
+        assert plausibility.unconfirmed(docs)["02"] == {"01"}
+        assert plausibility.history(docs)["k01"]["best"] == 18.92
+
+    docs = [baseline, first, second]
+    assert plausibility.unconfirmed(docs) == {}
+    assert plausibility.history(docs)["k01"]["best"] == 2.08
+    next_run = _profiled_doc("04", "c", 2.10)
+    row = next_run["cases"][0]
+    assert plausibility.check({**next_run, "selected": ["01"]}, {"01": row}, docs) == []
+    assert plausibility._history_by_source(docs)["k01", "profiler"]["best"] == 2.08
+
+
+def test_profiler_consensus_counts_distinct_runs():
+    first = _profiled_doc("01", "s", 2.08, reasons=["9x faster"])
+    second = _profiled_doc("02", "s", 2.40)
+    third = _profiled_doc("03", "s", 2.42)
+    assert plausibility.unconfirmed([first, second, second]) == {"01": {"01"}}
+    assert plausibility.unconfirmed([first, second, third]) == {}
+
+
 def test_pending_flag_makes_the_next_formal_run_cold(problem):
     ws, repo, sha = problem
     assert bench.run(ws, "Op", repo, sha, "npu", dry_run=True)["settings"]["reuse_session"] is True
@@ -242,6 +296,13 @@ def test_pending_flag_makes_the_next_formal_run_cold(problem):
     path.parent.mkdir(parents=True)
     path.write_text(json.dumps(doc))
     assert bench.run(ws, "Op", repo, sha, "npu", dry_run=True)["settings"]["reuse_session"] is False
+    cold = _doc("c" * 32, sha, [("01", 2.0, {})], "2026-01-02", cold=True)
+    cold_path = path.parent.parent / cold["run_id"] / "report.json"
+    cold_path.parent.mkdir()
+    cold_path.write_text(json.dumps(cold))
+    assert plausibility.unconfirmed([doc, cold]) == {doc["run_id"]: {"01"}}
+    assert not plausibility.pending([doc, cold])
+    assert bench.run(ws, "Op", repo, sha, "npu", dry_run=True)["settings"]["reuse_session"] is True
 
 
 # --- R2: calibration table --------------------------------------------------------------------

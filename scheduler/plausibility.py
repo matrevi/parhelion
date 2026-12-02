@@ -8,15 +8,15 @@ A warm minimum is ``implausible`` when
 - it is more than ``FACTOR`` (3x) faster than the best earlier reading of the same input on this
   problem, or more than ``HISTORY_FACTOR`` (2x) the largest earlier jump on that input.
 
-The flag is written on the run's case row and the reading stays in the immutable report, but it
-is not gate evidence (scheduler.case_map.local_minima, the estimator's case-bench minima) until
-another run of the same SHA reads the same input within ``AGREE`` (10%) and one of the two ran
-in a cold session (``reuse_session`` false). The next formal run of a SHA with an unconfirmed
-flag runs cold on its own (scheduler.case_bench.run).
+The flag stays in the immutable report. Event readings and bandwidth violations need an
+agreeing run of the same SHA, with at least one cold session. Ratio-only hardware profiler
+readings can be confirmed by independent profiler runs. The scheduler requests one automatic
+cold run per SHA when a flagged reading needs cold confirmation.
 """
 from __future__ import annotations
 
 import math
+from collections.abc import Iterable
 from typing import Any
 
 from . import timing
@@ -24,6 +24,7 @@ from . import timing
 FACTOR = 3.0
 HISTORY_FACTOR = 2.0
 AGREE = 0.10
+PROFILER_CONSENSUS = 0.25
 
 
 def _positive(value: Any) -> bool:
@@ -54,6 +55,14 @@ def _source(row: dict[str, Any]) -> str:
     return "profiler" if row.get("timing_source") == "profiler" else "event"
 
 
+def _is_bandwidth_flag(row: dict[str, Any]) -> bool:
+    return any("bandwidth floor" in reason for reason in (row.get("implausible") or {}).get("reasons") or [])
+
+
+def _needs_cold(row: dict[str, Any]) -> bool:
+    return _source(row) != "profiler" or _is_bandwidth_flag(row)
+
+
 def _value(doc: dict[str, Any], row: dict[str, Any], source: str) -> float | None:
     value = timing.doc_value(doc, row, source)
     if value is None and _source(row) == source and _positive(row.get("min_us")):
@@ -71,21 +80,55 @@ def _agree(doc_a: dict[str, Any], row_a: dict[str, Any], doc_b: dict[str, Any], 
     return False
 
 
+def _agree_source(doc_a: dict[str, Any], row_a: dict[str, Any], doc_b: dict[str, Any],
+                  row_b: dict[str, Any], source: str, tolerance: float = AGREE) -> bool:
+    if source == "profiler" and not (timing.profiler_trusted(doc_a) and timing.profiler_trusted(doc_b)):
+        return False
+    va, vb = _value(doc_a, row_a, source), _value(doc_b, row_b, source)
+    return va is not None and vb is not None and abs(va - vb) <= tolerance * min(va, vb)
+
+
+def _profiler_consensus(doc: dict[str, Any], row: dict[str, Any],
+                        readings: Iterable[tuple[dict[str, Any], dict[str, Any]]]) -> bool:
+    shas, runs = set(), set()
+    for other_doc, other_row in readings:
+        run = other_doc["run_id"]
+        if run in runs:
+            continue
+        if _agree_source(doc, row, other_doc, other_row, "profiler", PROFILER_CONSENSUS):
+            shas.add(other_doc["sha"])
+            runs.add(run)
+            if len(shas) >= 2 or len(runs) >= 3:
+                return True
+    return False
+
+
 def unconfirmed(docs: list[dict[str, Any]]) -> dict[str, set[str]]:
-    """``{run_id: case IDs}`` of flagged readings no other run of the same SHA has confirmed."""
+    """``{run_id: case IDs}`` of flagged readings that still need corroboration."""
     by_input: dict[tuple[str, str], list[tuple[str, bool, dict[str, Any], dict[str, Any]]]] = {}
+    profiler_by_input: dict[str, list[tuple[dict[str, Any], dict[str, Any]]]] = {}
     for doc in docs:
         for row in _readings(doc):
             by_input.setdefault((str(doc.get("sha")), row["key"]), []).append(
                 (str(doc.get("run_id")), _cold(doc), doc, row))
+            if (doc.get("timing_score_eligible") is True and doc.get("sha") and doc.get("run_id")
+                    and not _needs_cold(row)):
+                profiler_by_input.setdefault(row["key"], []).append((doc, row))
     out: dict[str, set[str]] = {}
     for doc in docs:
         run, cold = str(doc.get("run_id")), _cold(doc)
         for row in _readings(doc):
             if not row.get("implausible"):
                 continue
-            confirmed = any(other != run and (cold or other_cold) and _agree(doc, row, other_doc, other_row)
-                            for other, other_cold, other_doc, other_row in by_input[(str(doc.get("sha")), row["key"])])
+            peers = by_input[(str(doc.get("sha")), row["key"])]
+            if _needs_cold(row):
+                confirmed = any(other != run and (cold or other_cold) and _agree(doc, row, other_doc, other_row)
+                                for other, other_cold, other_doc, other_row in peers)
+            else:
+                confirmed = any(other != run and _source(other_row) == "profiler"
+                                and _agree_source(doc, row, other_doc, other_row, "profiler")
+                                for other, _, other_doc, other_row in peers)
+                confirmed = confirmed or _profiler_consensus(doc, row, profiler_by_input.get(row["key"], ()))
             if not confirmed:
                 out.setdefault(run, set()).add(row["id"])
     return out
@@ -168,5 +211,9 @@ def check(report: dict[str, Any], rows: dict[str, dict[str, Any]], reports: list
 
 
 def pending(docs: list[dict[str, Any]]) -> bool:
-    """Whether any run of this SHA still has an unconfirmed implausible reading."""
-    return bool(unconfirmed(docs))
+    """Whether this SHA needs its first cold run to confirm a flagged reading."""
+    if any(_cold(doc) for doc in docs):
+        return False
+    blocked = unconfirmed(docs)
+    return any(_needs_cold(row) and not gate_minimum(doc, row, blocked)
+               for doc in docs for row in _readings(doc))

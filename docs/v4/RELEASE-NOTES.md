@@ -2,6 +2,16 @@
 
 > 设计：[00-OVERVIEW.md](00-OVERVIEW.md) · 详细设计：[10-DETAILED-INDEX.md](10-DETAILED-INDEX.md) · v5.0 Glass Lab：[../v5/00-MASTER-PLAN.md](../v5/00-MASTER-PLAN.md)
 
+## 5.6.6 — 终结对账重复回填风暴、打破 Profiler 冷跑死循环与消除子进程管道 FD 泄漏
+
+- **终结 `sync_reconciler.py` 对已超越 `Pass(score=None)` 提交的无限重复回填**：
+  - `cli/opsb_core/services/sync_reconciler.py`：`needs_score_backfill()` 对已具备其他榜首 `board_submission_id` 的 `best_score_bound` 且已有逐例计时的超越提交返回 `False`；`_reconcile_one_candidate()` 按 `board_submission_id` 身份比对而非浮点分值比对，彻底阻止榜首 0.01 分衰减触发重复追加 `submit-queue-outcome.jsonl` 与反复冲刷 `cli_bridge` 缓存。
+- **打破 `plausibility.py` × `device_broker.py` 冷跑禁 Profiler 死循环（消除 146–204s 空烧 NPU 锁）**：
+  - `scheduler/plausibility.py` & `scheduler/case_bench.py`：硬件 `msprof` 纯倍速告警改由独立 `profiler` 复测（10% 内）或跨 SHA/多次运行共识（≥2 不同 SHA 或 ≥3 次运行在 25% 内）确认并推进 `previous_best_us`，不再触发禁 profiler 的冷跑；`pending()` 仅在存在需冷校验的 `event` 或带宽下限告警且该 SHA 尚未跑过冷会话时返回 `True`，避免单 SHA 陷入无限冷跑循环。
+- **修复守护进程子进程 `PIPE` FD 泄漏并加固账本回归**：
+  - 新增 `cli/opsb_core/process_io.py`，并在 `agents/adapters.py`、`daemon/npu_stream.py`、`drivers/antigravity_acp.py`、`drivers/codex_appserver.py` 退出/重连路径中显式关闭 `stdin`/`stdout`/`stderr` 与 RPC 日志句柄；补充 `measurement` ID 误传作 `hypothesis_id` 的回归测试。
+- App 版本为 `5.6.6` build `68`（`scheduler/plausibility.py` 与 `scheduler/case_bench.py` 在独立子进程即时生效；`sync_reconciler.py`/`adapters.py`/`npu_stream.py` 待下次安全重启守护进程生效）。
+
 ## 5.6.5 — 同 SoC 跨主机 Profiler 配对、防瞬时 `board=0.00` 门禁风暴、RE 尾部错误提取与 RESTORE 文案修复
 
 - **切换 NPU 主机（如 `npu → npu2`）后保留同 SoC 硬件 Profiler 估分配对**：

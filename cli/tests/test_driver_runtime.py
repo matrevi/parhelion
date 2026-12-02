@@ -672,6 +672,34 @@ def test_codex_headless_orchestrator_uses_selected_model(tmp_path):
     client.return_value.open_thread.assert_called_once_with(tmp_path, resume_id="previous", model="selected-model")
 
 
+@pytest.mark.parametrize("driver", ["antigravity_acp", "codex_appserver"])
+@pytest.mark.parametrize("timeout", [False, True])
+def test_headless_stdio_runners_close_pipes(tmp_path, driver, timeout):
+    from opsb_core.drivers import antigravity_acp, codex_appserver
+
+    if driver == "antigravity_acp":
+        module, client_name, run = antigravity_acp, "AcpSessionClient", antigravity_acp.run_acp_headless_turn
+    else:
+        module, client_name, run = codex_appserver, "CodexAppServerClient", codex_appserver.run_codex_headless_turn
+    proc = mock.Mock(stdin=io.StringIO(), stdout=io.StringIO(), stderr=io.StringIO("diagnostic"))
+    proc.wait.side_effect = [subprocess.TimeoutExpired(driver, 10), -9] if timeout else [0]
+    log = tmp_path / "turn.jsonl"
+    with mock.patch.object(module.subprocess, "Popen", return_value=proc), mock.patch.object(module, client_name) as client:
+        client.return_value.open_session.return_value = ("", False)
+        client.return_value.open_thread.return_value = ""
+        args = (tmp_path, tmp_path, "brief", "session", "native", None, [driver], {}, log)
+        if timeout:
+            with pytest.raises(subprocess.TimeoutExpired):
+                run(*args)
+            proc.kill.assert_called_once()
+            assert proc.wait.call_count == 2
+        else:
+            assert run(*args) == 0
+            assert json.loads(log.read_text(encoding="utf-8"))["text"] == "diagnostic"
+            proc.kill.assert_not_called()
+    assert all(pipe.closed for pipe in (proc.stdin, proc.stdout, proc.stderr))
+
+
 def test_dry_run_launch_worktree_brief_and_session_persistence(isolated_env: Path, tmp_path: Path) -> None:
     ws, op_dir = _make_git_workspace(tmp_path)
 
