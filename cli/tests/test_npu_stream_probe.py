@@ -1,6 +1,7 @@
 """Unit tests for `opsb_core.probe.npu_stream_probe` (DCMI mock, fallback TTL, /proc/locks, NDJSON stream)."""
 from __future__ import annotations
 
+import ast
 import json
 import os
 import sys
@@ -13,27 +14,29 @@ CLI_DIR = Path(__file__).resolve().parents[1]
 if str(CLI_DIR) not in sys.path:
     sys.path.insert(0, str(CLI_DIR))
 
+from opsb_core.probe import npu_probe  # noqa: E402
 from opsb_core.probe import npu_stream_probe as sp  # noqa: E402
 
 
 class TestNpuStreamProbe(unittest.TestCase):
-    def test_no_flock_calls_exist_in_stream_probe(self) -> None:
-        import ast
-
-        src = Path(sp.__file__).read_text(encoding="utf-8")
-        tree = ast.parse(src)
-        for node in ast.walk(tree):
-            if isinstance(node, ast.Import):
-                for alias in node.names:
-                    self.assertNotEqual(alias.name, "fcntl")
-            elif isinstance(node, ast.ImportFrom):
-                self.assertNotEqual(node.module, "fcntl")
-            elif isinstance(node, ast.Call):
-                func = node.func
-                if isinstance(func, ast.Attribute):
-                    self.assertNotEqual(func.attr, "flock")
-                elif isinstance(func, ast.Name):
-                    self.assertNotEqual(func.id, "flock")
+    def test_deployed_probes_use_read_only_standalone_boundaries(self) -> None:
+        for probe in (npu_probe, sp):
+            with self.subTest(probe=probe.__name__):
+                tree = ast.parse(Path(probe.__file__).read_text(encoding="utf-8"))
+                for node in ast.walk(tree):
+                    if isinstance(node, ast.Import):
+                        for alias in node.names:
+                            self.assertIn(alias.name.split(".")[0], sys.stdlib_module_names | {"npu_probe"})
+                            self.assertNotEqual(alias.name, "fcntl")
+                    elif isinstance(node, ast.ImportFrom):
+                        if node.level:
+                            self.assertEqual([alias.name for alias in node.names], ["npu_probe"])
+                        else:
+                            self.assertIn(node.module, sys.stdlib_module_names)
+                            self.assertNotEqual(node.module, "fcntl")
+                    elif isinstance(node, ast.Call):
+                        self.assertNotEqual(getattr(node.func, "attr", None), "flock")
+                        self.assertNotEqual(getattr(node.func, "id", None), "flock")
 
     def test_parse_proc_locks_holder_and_waiter(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

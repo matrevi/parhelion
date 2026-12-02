@@ -6,12 +6,14 @@ These tests replay that joining through a local ``sh -c`` and run the real scrip
 """
 from __future__ import annotations
 
+import json
 import os
 import signal
 import subprocess
 import sys
 import time
 
+from opsb_core.daemon.npu_stream import PROBE_VERSION_MARKER
 from opsb_core.services import npu_service
 
 _REAL_RUN = subprocess.run
@@ -28,6 +30,27 @@ def _fake_ssh(calls: list[list[str]]):
         return _REAL_RUN(["sh", "-c", " ".join(remote)], input=kw.get("input"),
                          capture_output=True, text=True, timeout=kw.get("timeout", 6.0))
     return run
+
+
+def test_deployed_probes_run_without_the_cli_package(monkeypatch, tmp_path):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.delenv("PYTHONPATH", raising=False)
+    monkeypatch.setattr(npu_service.subprocess, "run", _fake_ssh([]))
+    installed = npu_service.deploy_probe("npu-test")
+
+    assert installed["ok"], installed
+    assert installed["installed_paths"] == ["~/.opsb/npu_probe.py", "~/.opsb/npu_stream_probe.py"]
+    deployed = tmp_path / ".opsb"
+    assert PROBE_VERSION_MARKER in (deployed / "npu_stream_probe.py").read_text().splitlines()[1]
+    stream = installed["probe"]
+    assert isinstance(stream["tasks"], list) and isinstance(stream["die_locks"], list)
+
+    # The pre-stream fallback was a standalone file. Keep that upgrade path exercised.
+    (deployed / "npu_stream_probe.py").unlink()
+    legacy = _REAL_RUN([sys.executable, str(deployed / "npu_probe.py")],
+                       cwd=tmp_path, capture_output=True, text=True, timeout=8, check=True)
+    snapshot = json.loads(legacy.stdout)
+    assert isinstance(snapshot["tasks"], list) and isinstance(snapshot["die_locks"], list)
 
 
 def test_cancel_kills_the_task_through_a_joined_command_line(monkeypatch):

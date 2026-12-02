@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# OPSB_STREAM_PROBE_V7
+# OPSB_STREAM_PROBE_V8
 """Persistent, strictly read-only DCMI ctypes + /proc NPU telemetry stream probe.
 
 Deployed to `~/.opsb/npu_stream_probe.py` on the remote Accel NPU host.
@@ -27,121 +27,9 @@ import time
 from typing import Any
 
 if __package__:
-    from .npu_probe import estimate_waits, host_case_tasks, unregistered_holder
+    from . import npu_probe as host_probe
 else:
-    from npu_probe import estimate_waits, host_case_tasks, unregistered_holder
-
-# --------------------------------------------------------------------------- #
-# Deployment facts (SoC, toolchain, driver and remote work roots)
-# --------------------------------------------------------------------------- #
-# Neutral fallbacks; the real deployment facts live in ~/.parhelion/config.json
-# ("device").  The resolver is deliberately self-contained and stdlib-only: this
-# file is deployed to the compute host as one script, where the CLI package is
-# not importable, so it must never import `opsb_core`.
-_DEVICE_DEFAULTS: dict[str, Any] = {
-    "soc": "soc-a",
-    "soc_legacy": "soc-b",
-    "build_target": "soc-a",
-    "build_target_legacy": "soc-b",
-    "arch": "arch-v1",
-    "toolchain_env": "",
-    "toolchain_root": "",
-    "toolchain_dir": "",
-    "sdk_glob": "sdk-*",
-    "driver_root": "",
-    "driver_lib_dirs": [],
-    "driver_libs": {},
-    "dcmi_lib": "",
-    "driver_version_info": "",
-    "toolkit_info": "toolkit_install.info",
-    "toolkit_name": "toolkit",
-    "lib_runtime": "libruntime.so",
-    "visible_devices_env": "VISIBLE_DEVICES",
-    "extra_ops_env": "EXTRA_OPS_PATH",
-    "toolchain_home_env": "TOOLCHAIN_HOME",
-    "tpl_env": "TPL_SEL",
-    "tpl_prefix": "TPL_",
-    "profiler_bin": "profiler",
-    "profiler_acl_flag": "--acl",
-    "judge_base": "https://judge.invalid",
-    "judge_bot": "judge-bot",
-    "work_root": "/srv/work",
-    "work_prefix": "bench",
-    "repo_url_template": "https://git.invalid/{prefix}-{slug}.git",
-    "contest_org": "",
-    "contest_track": "",
-}
-
-
-def _device_settings() -> dict[str, Any]:
-    """Deployment facts for this host (config file < `OPSB_DEVICE_<KEY>` env override)."""
-    if os.environ.get("OPSB_DEVICE_ISOLATED") == "1":
-        return {k: (dict(v) if isinstance(v, dict) else v) for k, v in _DEVICE_DEFAULTS.items()}
-    merged: dict[str, Any] = {k: (dict(v) if isinstance(v, dict) else v) for k, v in _DEVICE_DEFAULTS.items()}
-    try:
-        raw = json.loads((pathlib.Path.home() / ".parhelion" / "config.json").read_text(encoding="utf-8"))
-        sect = raw.get("device") if isinstance(raw, dict) else None
-        if isinstance(sect, dict):
-            for key, value in sect.items():
-                if key in merged and value not in (None, ""):
-                    merged[key] = value
-    except Exception:
-        pass
-    for key in list(merged):
-        raw_env = os.environ.get("OPSB_DEVICE_" + key.upper())
-        if not raw_env:
-            continue
-        default = merged.get(key)
-        if isinstance(default, (dict, list)):
-            # Structured settings (driver library maps, directory lists) travel as JSON
-            # so a remote standalone copy can be configured without a local config file.
-            try:
-                parsed = json.loads(raw_env)
-            except Exception:
-                continue
-            if isinstance(parsed, type(default)):
-                merged[key] = parsed
-            continue
-        merged[key] = raw_env
-    return merged
-
-
-DEVICE = _device_settings()
-
-
-def device_text(key: str) -> str:
-    """One deployment fact as text (empty string when unset or not textual)."""
-    value = DEVICE.get(key, "")
-    return value if isinstance(value, str) else ""
-
-
-KNOWN_PROBLEMS = [
-    "ConcatD",
-    "ConfusionTransposeD",
-    "CTCLossV2",
-    "LayerNormV3",
-    "MultilabelMarginLoss",
-    "PadV3Grad",
-    "PReluGradUpdate",
-    "QuantUpdateScatter",
-    "StridedSliceGrad",
-    "SyncBatchNormGatherStats",
-]
-
-VENDOR_TO_PROBLEM = {
-    "concat_d": "ConcatD",
-    "confusion_transpose": "ConfusionTransposeD",
-    "ctc_loss_v2": "CTCLossV2",
-    "layer_norm_v3": "LayerNormV3",
-    "multilabel_margin_loss": "MultilabelMarginLoss",
-    "pad_v3_grad": "PadV3Grad",
-    "prelu_grad_update": "PReluGradUpdate",
-    "quant_update_scatter": "QuantUpdateScatter",
-    "strided_slice_grad": "StridedSliceGrad",
-    "sync_batch_norm_gather_stats": "SyncBatchNormGatherStats",
-}
-
-SHA_RE = re.compile(r"\b([0-9a-f]{40})\b")
+    import npu_probe as host_probe
 
 # DCMI utilization_rate input_type constants (from dcmi_interface_api.h)
 DCMI_UTILIZATION_RATE_AICORE = 2
@@ -150,7 +38,7 @@ DCMI_UTILIZATION_RATE_HBM_BANDWIDTH = 10
 DCMI_UTILIZATION_RATE_VECTORCORE = 12
 
 #: Driver library file names, configured per deployment (empty entries are skipped, never faked).
-_DRIVER_LIBS: dict[str, str] = DEVICE.get("driver_libs") if isinstance(DEVICE.get("driver_libs"), dict) else {}
+_DRIVER_LIBS: dict[str, str] = host_probe.DEVICE.get("driver_libs") if isinstance(host_probe.DEVICE.get("driver_libs"), dict) else {}
 
 
 def _driver_lib_path(subdir: str, key: str) -> str:
@@ -158,7 +46,7 @@ def _driver_lib_path(subdir: str, key: str) -> str:
     name = _DRIVER_LIBS.get(key) or ""
     if not name:
         return ""
-    return f"{device_text('driver_root')}/driver/lib64/{subdir}/{name}"
+    return f"{host_probe.device_text('driver_root')}/driver/lib64/{subdir}/{name}"
 
 
 # Loaded RTLD_GLOBAL in this order: the base HAL must come before the HAL that layers on it.
@@ -174,9 +62,9 @@ DCMI_PRELOAD_LIBS = [
     if lib
 ]
 # The DCMI library itself: an explicit `dcmi_lib` wins, else the `dcmi` driver-lib entry.
-_DCMI_LIB_NAME = device_text("dcmi_lib") or str(_DRIVER_LIBS.get("dcmi") or "")
-DCMI_LIB_PATH = f"{device_text('driver_root')}/driver/lib64/driver/{_DCMI_LIB_NAME}" if _DCMI_LIB_NAME else ""
-DRIVER_VERSION_INFO = pathlib.Path(f"{device_text('driver_root')}/driver/version.info")
+_DCMI_LIB_NAME = host_probe.device_text("dcmi_lib") or str(_DRIVER_LIBS.get("dcmi") or "")
+DCMI_LIB_PATH = f"{host_probe.device_text('driver_root')}/driver/lib64/driver/{_DCMI_LIB_NAME}" if _DCMI_LIB_NAME else ""
+DRIVER_VERSION_INFO = pathlib.Path(f"{host_probe.device_text('driver_root')}/driver/version.info")
 
 
 class _DcmiChipInfo(ctypes.Structure):
@@ -376,7 +264,7 @@ class DcmiProbe:
             cn = ci.chip_name.decode("utf-8", "replace").strip("\x00 ").strip()
             if cn:
                 return cn if cn.lower().startswith("accel") else f"{ct or 'Accel'}{cn}"
-        return device_text("soc")
+        return host_probe.device_text("soc")
 
     @staticmethod
     def _read_bus_id(lib: Any, cid: int, did: int) -> str:
@@ -592,10 +480,10 @@ def read_memory() -> dict[str, Any]:
 
 
 def read_sdk_version() -> str:
-    toolchain_dir = device_text("toolchain_dir")
+    toolchain_dir = host_probe.device_text("toolchain_dir")
     candidates = [
-        pathlib.Path(f"{toolchain_dir}/latest/aarch64-linux/{device_text('toolkit_info')}"),
-        pathlib.Path(f"{device_text('driver_root')}/{device_text('toolkit_name')}/latest/aarch64-linux/{device_text('toolkit_info')}"),
+        pathlib.Path(f"{toolchain_dir}/latest/aarch64-linux/{host_probe.device_text('toolkit_info')}"),
+        pathlib.Path(f"{host_probe.device_text('driver_root')}/{host_probe.device_text('toolkit_name')}/latest/aarch64-linux/{host_probe.device_text('toolkit_info')}"),
     ]
     for p in candidates:
         try:
@@ -610,12 +498,12 @@ def read_sdk_version() -> str:
 
 def read_npu_smi_fallback() -> dict[str, Any]:
     env = os.environ.copy()
-    driver_root = device_text("driver_root")
+    driver_root = host_probe.device_text("driver_root")
     lib_paths = [
         f"{driver_root}/driver/lib64",
         f"{driver_root}/driver/lib64/common",
         f"{driver_root}/driver/lib64/driver",
-        f"{device_text('toolchain_dir')}/latest/lib64",
+        f"{host_probe.device_text('toolchain_dir')}/latest/lib64",
     ]
     existing = env.get("LD_LIBRARY_PATH", "")
     env["LD_LIBRARY_PATH"] = ":".join(lib_paths + ([existing] if existing else []))
@@ -805,8 +693,8 @@ def _known_lock_inodes() -> tuple[dict[tuple[int, int], str], dict[int, str]]:
         return _LOCK_INODE_CACHE[1], _LOCK_INODE_CACHE[2]
     by_dev_ino: dict[tuple[int, int], str] = {}
     by_ino: dict[int, str] = {}
-    work_root = pathlib.Path(device_text("work_root"))
-    work_prefix = device_text("work_prefix")
+    work_root = pathlib.Path(host_probe.device_text("work_root"))
+    work_prefix = host_probe.device_text("work_prefix")
     candidates = [
         work_root / f"{work_prefix}-device0.lock",
         work_root / f"{work_prefix}-device1.lock",
@@ -874,33 +762,6 @@ def read_locks_procfs() -> list[dict[str, Any]]:
     return locks
 
 
-def get_descendants(root_pid: int, procs: dict[int, dict[str, Any]]) -> list[int]:
-    children_map: dict[int, list[int]] = {}
-    for pid, p in procs.items():
-        children_map.setdefault(p["ppid"], []).append(pid)
-    result: list[int] = []
-    stack = [root_pid]
-    seen = set()
-    while stack:
-        cur = stack.pop()
-        if cur in seen:
-            continue
-        seen.add(cur)
-        result.append(cur)
-        stack.extend(children_map.get(cur, []))
-    return result
-
-
-def _is_driver_wrapper(cmd: str) -> bool:
-    return "python3 -c" in cmd and (
-        re.search(r"[\w.-]+-repo-[\w.-]+\.lock", cmd) is not None
-        or "PHASE A:" in cmd
-        or "CONCATD_FAST" in cmd
-        or "BACKFILL_RESULT " in cmd
-        or ".opsb_backfill_build.json" in cmd
-    )
-
-
 def _collect_op_ancestors(root_pid: int, procs: dict[int, dict[str, Any]], max_depth: int = 8) -> set[int]:
     """Walk up driver/repo ancestors without climbing into generic login shells or sshd."""
     ancestors: set[int] = set()
@@ -911,8 +772,8 @@ def _collect_op_ancestors(root_pid: int, procs: dict[int, dict[str, Any]], max_d
         cmd = procs[cur].get("cmd", "")
         low = cmd.lower()
         if not (
-            _is_driver_wrapper(cmd)
-            or any(tok in low for tok in (device_text("work_prefix"), "npu-test", "validation", "build.sh", "backfill", "arena", "flock", "opsb"))
+            host_probe._is_driver_wrapper(cmd)
+            or any(tok in low for tok in (host_probe.device_text("work_prefix"), "npu-test", "validation", "build.sh", "backfill", "arena", "flock", "opsb"))
         ):
             break
         ancestors.add(cur)
@@ -922,87 +783,13 @@ def _collect_op_ancestors(root_pid: int, procs: dict[int, dict[str, Any]], max_d
 
 def _collect_tree_and_driver_peers(root_pid: int, procs: dict[int, dict[str, Any]]) -> set[int]:
     """Collect descendant tree plus owning driver wrapper subtree to avoid sibling PID duplicates."""
-    related = set(get_descendants(root_pid, procs))
+    related = set(host_probe.get_descendants(root_pid, procs))
     ancestors = _collect_op_ancestors(root_pid, procs)
     related.update(ancestors)
     for anc in ancestors:
-        if _is_driver_wrapper(procs.get(anc, {}).get("cmd", "")):
-            related.update(get_descendants(anc, procs))
+        if host_probe._is_driver_wrapper(procs.get(anc, {}).get("cmd", "")):
+            related.update(host_probe.get_descendants(anc, procs))
     return related
-
-
-def infer_problem_and_sha(pids: list[int], procs: dict[int, dict[str, Any]]) -> tuple[str | None, str | None]:
-    problem: str | None = None
-    sha: str | None = None
-    results_re = re.compile(rf"(?:{re.escape(device_text('work_prefix'))}|[\w.-]+)-results/[^/]+/([0-9a-f]{{7,40}})")
-    for pid in pids:
-        raw_cmd = procs.get(pid, {}).get("cmd", "")
-        cmd = "" if _is_driver_wrapper(raw_cmd) else raw_cmd
-        if cmd and not problem:
-            for p_name in KNOWN_PROBLEMS:
-                if p_name in cmd or p_name.lower() in cmd.lower():
-                    problem = p_name
-                    break
-        if cmd and not problem:
-            for vendor_key, p_name in VENDOR_TO_PROBLEM.items():
-                if vendor_key in cmd.lower():
-                    problem = p_name
-                    break
-        if cmd and not sha:
-            m40 = SHA_RE.search(cmd)
-            if m40:
-                sha = m40.group(1)
-            else:
-                m_res = results_re.search(cmd)
-                if m_res:
-                    sha = m_res.group(1)
-        if not _is_driver_wrapper(raw_cmd) and (not problem or not sha):
-            try:
-                cwd = os.readlink(f"/proc/{pid}/cwd")
-                if not problem:
-                    for p_name in KNOWN_PROBLEMS:
-                        if f"/{p_name}" in cwd:
-                            problem = p_name
-                            break
-                if problem and not sha:
-                    head_file = pathlib.Path(f"{device_text('work_root')}/{device_text('work_prefix')}/{problem}/.git/HEAD")
-                    if head_file.is_file():
-                        htxt = head_file.read_text().strip()
-                        if re.match(r"^[0-9a-f]{40}$", htxt):
-                            sha = htxt
-            except Exception:
-                pass
-    return problem, sha
-
-
-def classify_stage(
-    pids: list[int],
-    procs: dict[int, dict[str, Any]],
-    holds_die: bool,
-    substage_hint: str | None = None,
-) -> tuple[str, str]:
-    if not holds_die:
-        return "WAITING-DIE", "Waiting for exclusive NPU die lock"
-    non_driver = [
-        procs.get(pid, {}).get("cmd", "")
-        for pid in pids
-        if not _is_driver_wrapper(procs.get(pid, {}).get("cmd", ""))
-    ]
-    joined = "\n".join(non_driver)
-    low = joined.lower()
-    if "profiler" in low or "kperf.py" in low or substage_hint == "profiler":
-        m_case = re.search(r"--(?:ref-)?worker\s+(\S+)", joined)
-        detail = f"profiler ({m_case.group(1)})" if m_case else "Hardware kernel profiling (profiler)"
-        return "PROFILER", detail
-    if any(k in low for k in ("build.sh", "cmake", "/ccec", "compiler", "kernelc", "ninja", "g++")):
-        return "BUILD", "Compiling KernelC host/kernel package"
-    if "--fast" in low or "fast-lane" in low or "fast_lane" in low:
-        return "FAST-LANE", "Fast-lane smoke & public cases"
-    if "stress" in low or "determinism" in low:
-        return "STRESS", "Multi-run determinism & stress gate"
-    if "extended.py" in low or "verify" in low or "run-npu.sh" in low or "pytest" in low:
-        return "PRECISION", "Extended precision & boundary suite"
-    return "PRECISION", "Active NPU validation task"
 
 
 class StreamProbeSession:
@@ -1228,8 +1015,8 @@ class StreamProbeSession:
         t0 = time.monotonic()
         now_epoch = time.time()
         # Die-lock files are siblings of the work root, named after the work prefix.
-        work_root = device_text("work_root")
-        work_prefix = device_text("work_prefix")
+        work_root = host_probe.device_text("work_root")
+        work_prefix = host_probe.device_text("work_prefix")
 
         # 1. NPU hardware telemetry via DCMI (or 3s-cached npu-smi fallback)
         probe_backend = "dcmi"
@@ -1316,7 +1103,7 @@ class StreamProbeSession:
 
         for pid, p in procs.items():
             cmd = p["cmd"]
-            if _is_driver_wrapper(cmd):
+            if host_probe._is_driver_wrapper(cmd):
                 continue
             if re.search(r"[\w.-]+-device\d*\.lock", cmd) is not None and "flock" in cmd:
                 if pid not in die_holders.values():
@@ -1325,7 +1112,7 @@ class StreamProbeSession:
         holder_trees: dict[int, list[int]] = {}
         all_holder_pids: set[int] = set()
         for die_idx, h_pid in die_holders.items():
-            tree = get_descendants(h_pid, procs)
+            tree = host_probe.get_descendants(h_pid, procs)
             holder_trees[die_idx] = tree
             all_holder_pids.update(tree)
             all_holder_pids.update(_collect_tree_and_driver_peers(h_pid, procs))
@@ -1347,7 +1134,7 @@ class StreamProbeSession:
             h_pid = die_holders.get(die_idx)
             if h_pid is not None and h_pid in procs:
                 tree = holder_trees.get(die_idx, [h_pid])
-                prob, sha = infer_problem_and_sha(tree, procs)
+                prob, sha = host_probe.infer_problem_and_sha(tree, procs)
                 sess_matches = bool(
                     die_session
                     and int(die_session.get("die", 0)) == die_idx
@@ -1367,11 +1154,11 @@ class StreamProbeSession:
                 if is_backfill:
                     stage, detail = "BACKFILL", "Baseline perf-bucket backfill (B0)"
                 else:
-                    stage, detail = classify_stage(tree, procs, holds_die=True, substage_hint=substage_hint)
+                    stage, detail = host_probe.classify_stage(tree, procs, holds_die=True, substage_hint=substage_hint)
                 start = float(die_session.get("started_epoch") or 0) if sess_matches else 0
                 elapsed = int(max(0, now_epoch - start)) if start > 0 else None
                 if not sess_matches and not is_backfill:
-                    label, elapsed = unregistered_holder(h_pid, tree, procs)
+                    label, elapsed = host_probe.unregistered_holder(h_pid, tree, procs)
                     stage, detail, prob, sha = "UNREGISTERED", "Device lock without a platform session", label or prob, None
                 lock_entry: dict[str, Any] = {
                     "die": die_idx,
@@ -1443,10 +1230,10 @@ class StreamProbeSession:
             rel_pids = _collect_tree_and_driver_peers(w_pid, procs)
             if rel_pids & (all_holder_pids | all_waiting_pids):
                 continue
-            tree = get_descendants(w_pid, procs)
+            tree = host_probe.get_descendants(w_pid, procs)
             all_waiting_pids.update(rel_pids)
             tk = tickets_by_pid.get(w_pid, {})
-            prob, sha = infer_problem_and_sha(tree, procs)
+            prob, sha = host_probe.infer_problem_and_sha(tree, procs)
             prob = tk.get("title") or prob
             sha = tk.get("sha") or sha
             if not prob:
@@ -1462,7 +1249,7 @@ class StreamProbeSession:
                 is_boosted = False
                 lane_str = "B0"
             else:
-                stage, detail = classify_stage(tree, procs, holds_die=False)
+                stage, detail = host_probe.classify_stage(tree, procs, holds_die=False)
                 is_boosted = int(tk.get("tier") or 0) >= 50
                 if is_boosted:
                     detail = "Priority boosted by Parhelion"
@@ -1521,14 +1308,14 @@ class StreamProbeSession:
 
         occupied_pids = all_holder_pids | all_waiting_pids | cpu_build_tree_pids
         for pid, p in procs.items():
-            if pid in occupied_pids or _is_driver_wrapper(p["cmd"]):
+            if pid in occupied_pids or host_probe._is_driver_wrapper(p["cmd"]):
                 continue
             cmd_l = p["cmd"].lower()
             if any(k in cmd_l for k in ("build.sh", "/ccec", "compiler")) and "grep" not in cmd_l:
                 rel_c = _collect_tree_and_driver_peers(pid, procs)
                 if rel_c & occupied_pids:
                     continue
-                prob, sha = infer_problem_and_sha([pid], procs)
+                prob, sha = host_probe.infer_problem_and_sha([pid], procs)
                 b_is_bf = "/.backfill/" in p["cmd"]
                 if not b_is_bf:
                     try:
@@ -1574,7 +1361,7 @@ class StreamProbeSession:
                         if cb_bf
                         else f"CMake parallel limit: -j{cb['jobs']}" if cb.get("jobs") else "Phase A lock-free CPU build"
                     ),
-                    "subprocesses": len(get_descendants(cb["pid"], procs)) - 1,
+                    "subprocesses": len(host_probe.get_descendants(cb["pid"], procs)) - 1,
                 }
             )
 
@@ -1596,7 +1383,7 @@ class StreamProbeSession:
         build_pids = {t["pid"] for t in tasks if t["state"] == "CPU_BUILD"}
         parallel_cpu_builds = [cb for cb in parallel_cpu_builds if cb["pid"] in build_pids]
         waiting_tasks_list = [t for t in tasks if t.get("state") == "WAITING"]
-        host_case_tasks(self.opsb_home, tasks, now_epoch)
+        host_probe.host_case_tasks(self.opsb_home, tasks, now_epoch)
 
         primary_dev = (
             npu["devices"][0]
@@ -1604,7 +1391,7 @@ class StreamProbeSession:
             else {
                 "npu_id": 0,
                 "chip_id": 0,
-                "soc_name": device_text("soc"),
+                "soc_name": host_probe.device_text("soc"),
                 "health": "Unknown",
                 "bus_id": "",
                 "power_w": None,
@@ -1681,7 +1468,7 @@ class StreamProbeSession:
         avg_hold_sec = round(sum(holds) / len(holds), 2) if holds else None
         slots_per_hr = round(3600.0 / avg_hold_sec, 1) if avg_hold_sec else None
 
-        estimate_waits(waiting_tasks_list, die_locks_info, avg_hold_sec)
+        host_probe.estimate_waits(waiting_tasks_list, die_locks_info, avg_hold_sec)
 
         sample_ms = round((time.monotonic() - t0) * 1000, 2)
         return {
