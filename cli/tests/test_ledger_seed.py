@@ -223,6 +223,7 @@ def test_full_seed_records_its_scheme_and_size(contest):
 # ---------------------------------------------------------------- #7 compaction boundaries
 
 def test_compaction_needs_a_boundary_above_the_floor():
+    assert compact_window.compact_threshold is compact_threshold
     cfg = {"agents": {"compact_tokens": 100_000}}
     threshold = compact_threshold(1_000_000, cfg)
     assert threshold == 100_000

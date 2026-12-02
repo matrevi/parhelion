@@ -9,7 +9,7 @@ Three boundaries trigger a compaction:
 
 A boundary only acts once the context is at least ``agents.compact_floor_percent`` of the threshold
 (default 40%), so a worker does not pay for a handoff after every short turn. Boundary compaction is
-also skipped after ``squad_turn`` (peer message replies). ``manager.compact_threshold`` stays the hard
+also skipped after ``squad_turn`` (peer message replies). ``compact_threshold`` stays the hard
 ceiling: at the threshold the context is compacted whatever the boundary. A compaction never starts
 while a tool call is running, because the handoff prompt would race the running call.
 """
@@ -24,7 +24,8 @@ COMPACT_TEST_LEVELS = frozenset({"standard", "final"})
 FLOOR_PERCENT = 40
 FLOOR_MIN = 10
 FLOOR_MAX = 100
-DEFAULT_PERCENT = 70  # manager.COMPACT_PERCENT: the window's own percentage trigger stays a hard cap
+DEFAULT_CONTEXT_WINDOW = 200_000
+DEFAULT_PERCENT = 70
 
 
 def is_test_boundary(record: dict[str, Any] | None) -> bool:
@@ -32,6 +33,27 @@ def is_test_boundary(record: dict[str, Any] | None) -> bool:
     if not isinstance(record, dict) or record.get("build_only"):
         return False
     return str(record.get("level") or "").strip().lower() in COMPACT_TEST_LEVELS
+
+
+def compact_threshold(window: int | None = None, cfg: dict[str, Any] | None = None) -> int:
+    """Absolute-token compaction threshold.
+
+    Default: 30% of the reported model window clamped to [120k, 400k] (200k assumed when
+    no window was reported). `agents.compact_tokens` overrides it, clamped to [80k, 600k].
+    """
+    try:
+        doc = cfg if cfg is not None else _cfg.ConfigRepository.load()
+    except Exception:
+        doc = {}
+    agents_cfg = (doc or {}).get("agents") if isinstance(doc, dict) else None
+    override = agents_cfg.get("compact_tokens") if isinstance(agents_cfg, dict) else None
+    if override is not None:
+        try:
+            return max(80_000, min(600_000, int(override)))
+        except (TypeError, ValueError):
+            pass
+    size = int(window) if isinstance(window, int) and window > 0 else DEFAULT_CONTEXT_WINDOW
+    return max(120_000, min(400_000, int(size * 0.3)))
 
 
 def floor_percent(cfg: dict[str, Any] | None = None) -> int:
@@ -55,7 +77,6 @@ def should_compact(tokens: int | None, window: int | None, *, boundary: str = ""
     if tool_in_flight:
         return False, "tool_in_flight"
     if threshold is None:
-        from .manager import compact_threshold
         threshold = compact_threshold(window, cfg)
     used = int(tokens or 0)
     if used >= int(threshold) or int(percent or 0) >= DEFAULT_PERCENT:

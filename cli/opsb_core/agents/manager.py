@@ -51,6 +51,11 @@ from ..services.workspace_meta import resolve_problem_repo
 from .adapters import BaseWorkerAdapter, create_worker_adapter, worker_runtime_dir
 from . import blackboard, inbox_runtime, outbox
 from .bus_store import AgentBusStore
+from .compact_window import (
+    DEFAULT_CONTEXT_WINDOW as DEFAULT_CONTEXT_WINDOW,
+    DEFAULT_PERCENT as COMPACT_PERCENT,
+    compact_threshold as compact_threshold,
+)
 from .concurrency_pool import LLMConcurrencyPool, P1_REVIEWER, P2_ARCHITECT, P3_DREAMER
 from .event_hub import EventHub, inbox_predicate
 from .judge_feedback import build_receipt_board_payload, calibration_evidence, epoch_gains, judge_feedback, receipt_stamp
@@ -91,8 +96,6 @@ INBOX_COALESCE_SEC = 0.15
 _LOG = logging.getLogger(__name__)
 SUSPENDED_ERROR = "suspended: provider fault"
 DAEMON_STOPPED = "Daemon stopped; send a follow-up to resume this seat."
-DEFAULT_CONTEXT_WINDOW = 200_000
-COMPACT_PERCENT = 70
 #: 4.2 F: how long an idle recipient's peer queue may coalesce before one merged wake.
 PEER_COALESCE_SEC = 0.4
 
@@ -155,27 +158,6 @@ class _InboxWake:
             if self.adapter is not None:
                 self.adapter.stop()
                 self.adapter = None
-
-
-def compact_threshold(window: int | None = None, cfg: dict[str, Any] | None = None) -> int:
-    """Absolute-token compaction threshold.
-
-    Default: 30% of the reported model window clamped to [120k, 400k] (200k assumed when
-    no window was reported). `agents.compact_tokens` overrides it, clamped to [80k, 600k].
-    """
-    try:
-        doc = cfg if cfg is not None else _cfg.ConfigRepository.load()
-    except Exception:
-        doc = {}
-    agents_cfg = (doc or {}).get("agents") if isinstance(doc, dict) else None
-    override = agents_cfg.get("compact_tokens") if isinstance(agents_cfg, dict) else None
-    if override is not None:
-        try:
-            return max(80_000, min(600_000, int(override)))
-        except (TypeError, ValueError):
-            pass
-    size = int(window) if isinstance(window, int) and window > 0 else DEFAULT_CONTEXT_WINDOW
-    return max(120_000, min(400_000, int(size * 0.3)))
 
 
 def _git_branch_and_sha(path: Path) -> tuple[str, str]:
