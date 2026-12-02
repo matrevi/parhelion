@@ -13,7 +13,9 @@ from pathlib import Path
 from typing import Any
 
 from ..config import discover_default_workspace, read_json, resolve_python_exe
+from ..process_io import pid_alive
 from .cannlab_core import atomic_write_json, file_lock, get_account, now_iso, polls_dir, run_cannlab, status_name
+from .cannlab_core import list_polls as list_polls
 from .cannlab_service import connect_environment, recover_environment, start_environment
 from .cannlab_tunnels import sync_account_authorized_keys
 
@@ -24,16 +26,6 @@ def _job_path(job_id: str) -> Path:
     if not re.fullmatch(r"poll-[0-9a-f]{10}", job_id):
         raise ValueError("Invalid CANNLab poll job ID")
     return polls_dir() / f"{job_id}.json"
-
-
-def _pid_alive(pid: int | None) -> bool:
-    if not isinstance(pid, int) or pid <= 0:
-        return False
-    try:
-        os.kill(pid, 0)
-        return True
-    except OSError:
-        return False
 
 
 def _save_job(job: dict[str, Any]) -> bool:
@@ -57,33 +49,6 @@ def _load_job(job_id: str) -> dict[str, Any] | None:
     return raw if isinstance(raw, dict) and raw.get("id") else None
 
 
-def list_polls(*, limit: int = 20) -> list[dict[str, Any]]:
-    d = polls_dir()
-    if not d.is_dir():
-        return []
-    active: list[dict[str, Any]] = []
-    recent: list[dict[str, Any]] = []
-    for p in sorted(d.glob("*.json"), key=lambda x: x.stat().st_mtime, reverse=True):
-        job = read_json(p, {})
-        if not isinstance(job, dict) or not job.get("id"):
-            continue
-        if job.get("state") == "polling" and job.get("background"):
-            pid = job.get("pid")
-            if pid and pid != os.getpid() and not _pid_alive(pid):
-                # The worker may have saved its terminal state between our read and the PID check.
-                job = read_json(p, job)
-                if job.get("state") == "polling":
-                    message = "后台轮询进程意外退出"
-                    finished = datetime.datetime.fromtimestamp(p.stat().st_mtime, datetime.timezone.utc)
-                    job.update(state="failed", phase="failed", phase_message=message, last_error=message,
-                               last_error_kind="worker_error", next_attempt_at=None, finished_at=finished.isoformat())
-        if job.get("state") == "polling":
-            active.append(job)
-        elif len(recent) < limit:
-            recent.append(job)
-    return active + recent[:max(0, limit - len(active))]
-
-
 def stop_poll(job_id: str) -> dict[str, Any]:
     p = _job_path(job_id)
     if not p.is_file():
@@ -98,7 +63,7 @@ def stop_poll(job_id: str) -> dict[str, Any]:
                    phase_message="已停止抢卡", next_attempt_at=None, finished_at=now_iso())
         atomic_write_json(p, job)
     pid = job.get("pid")
-    if isinstance(pid, int) and pid > 0 and pid != os.getpid() and _pid_alive(pid):
+    if isinstance(pid, int) and pid > 0 and pid != os.getpid() and pid_alive(pid):
         try:
             os.kill(pid, signal.SIGTERM)
         except OSError:
