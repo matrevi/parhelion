@@ -223,7 +223,6 @@ def _render(ws: Path, title: str, rows: list[dict[str, Any]], pareto: dict[str, 
     from collections import Counter
     from scheduler import receipts
 
-    from ..drivers.brief import _board_line
     from ..guidance import gap
     from ..services import state_card_ext as ext
 
@@ -248,7 +247,7 @@ def _render(ws: Path, title: str, rows: list[dict[str, Any]], pareto: dict[str, 
         for s in (_sha_subject(ws, title, sha, subj_cache)[:36],)
     )
     split_detail = f" — {top_winners}" if top_winners else ""
-    lines = [f"# WAR ROOM: {title}", _board_line(ws, title, weight) or "Board: no official standing.",
+    lines = [f"# WAR ROOM: {title}", ext.board_line(ws, title, weight) or "Board: no official standing.",
              f"Weighted space to tbest: {triage['headroom_w']:.1f} pts. Top bottlenecks: {top}."
              if top else "Weighted space and top bottlenecks: awaiting official case times.",
              "## Pareto Envelope",

@@ -89,3 +89,31 @@ def resolve_workspace_meta(workspace: Path) -> dict[str, Any]:
         "gitcode_url": "https://gitcode.com/winbeau",
         "problems": normalized,
     }
+
+
+def resolve_problem_repo(workspace: Path, problem: str) -> tuple[str, Path, dict[str, Any] | None]:
+    """Resolve the canonical title, repository path and optional manifest entry."""
+    ws = workspace.expanduser().resolve()
+    meta = resolve_workspace_meta(ws)
+    probs = meta.get("problems") or []
+    matched = next((p for p in probs if str(p.get("title", "")).lower() == problem.lower()), None)
+    if matched:
+        title = str(matched["title"])
+        rel = str(matched.get("path") or title)
+        return title, (ws / rel).resolve(), matched
+    for cand in (ws / problem, ws / device_text("work_prefix") / problem):
+        if cand.is_dir():
+            return cand.name, cand.resolve(), None
+    return problem, (ws / problem).resolve(), None
+
+
+def is_official_template(repo: Path) -> bool:
+    """Official judge template: CMake project + run.sh, no legacy build.sh."""
+    try:
+        return (
+            (repo / "CMakeLists.txt").is_file()
+            and (repo / "run.sh").is_file()
+            and not (repo / "build.sh").is_file()
+        )
+    except OSError:
+        return False

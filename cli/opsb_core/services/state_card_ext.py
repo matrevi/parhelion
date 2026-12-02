@@ -27,6 +27,7 @@ from .. import config as _cfg
 from .judge_score_fetch import receipts_module
 
 MAX_EXT_BYTES = 8000
+RULES_LINE = "lab: inspect (elf/sdk/diff/stage) · test (build_only/probe/smoke/standard/final; sim: TPipe-only CPU debug) · submit_gate."
 TARGETS = 3
 CASE_LINES = 60
 CONF_RUNS = 2
@@ -78,7 +79,7 @@ def worktree_of(ws: Path, agent_id: str) -> str:
 
 def head_sha(ws: Path, title: str) -> str:
     try:
-        from ..drivers.brief import resolve_problem_repo
+        from .workspace_meta import resolve_problem_repo
         from .git_fast import read_head_fast
         _, repo, _ = resolve_problem_repo(ws, title)
         sha, _, _ = read_head_fast(repo) if repo.is_dir() else ("", None, "")
@@ -255,7 +256,6 @@ def data(ws: Path | str, title: str, agent_id: str | None = None) -> dict[str, A
 
 def render(doc: dict[str, Any]) -> str:
     """The card text, at most ``MAX_EXT_BYTES`` bytes; the rules line stays the last line."""
-    from .state_card import RULES_LINE
     cases = doc.get("cases") or []
     head = str(doc.get("head_sha") or "")[:7]
     lines = [f"EXT {doc.get('title')} @ {_cfg.utc_now().strftime('%H:%M')}"
@@ -313,7 +313,7 @@ MECHANISM_CHARS = 44
 def weight_of(ws: Path, title: str) -> int:
     """The problem's difficulty weight (the multiplier of the weighted space)."""
     try:
-        from ..drivers.brief import resolve_problem_repo
+        from .workspace_meta import resolve_problem_repo
         meta = resolve_problem_repo(Path(ws), title)[2] or {}
         return int(meta.get("difficulty") or _cfg.DEFAULT_DIFFICULTIES.get(title, 2))
     except Exception:
@@ -335,7 +335,7 @@ def standing(ws: Path, title: str, weight: int = 1) -> dict[str, Any]:
                     "source": "live-board"}
     except Exception:
         pass
-    try:  # the slim board cache brief.py's leader line reads; absent when the contest never stored one
+    try:  # Older workspaces may have only the slim board cache.
         from ..services.contest_service import load_slim_boards
         boards = load_slim_boards(Path(ws) / "results" / "scoring-evidence" / "board-summary.json")
         rows = ((boards.get(title) or {}).get("rows") or []) if isinstance(boards, dict) else []
@@ -350,6 +350,44 @@ def standing(ws: Path, title: str, weight: int = 1) -> dict[str, Any]:
     except Exception:
         pass
     return {"leader": None, "board": None, "weight": weight, "gap_weighted": None, "source": "none"}
+
+
+def board_line(ws: Path, title: str, weight: int | None = None) -> str:
+    """Format the offline standing for both worker briefs and the war room."""
+    snapshot = _cfg.read_json(ws / "results" / "score-snapshot.json", {})
+    row = snapshot.get(title) if isinstance(snapshot, dict) else None
+    score: float | None = None
+    leader: float | None = None
+    rank = ""
+    status = "-"
+    if isinstance(row, dict):
+        score = _num(row.get("score"))
+        for key in ("leader_score", "leader", "frontier_top1"):
+            leader = _num(row.get(key))
+            if leader is not None:
+                break
+        if row.get("rank"):
+            rank = f", rank #{row['rank']}"
+        status = str(row.get("status") or "-")
+    w = int(weight if weight is not None else _cfg.DEFAULT_DIFFICULTIES.get(title, 2))
+    if leader is None or score is None:
+        try:
+            stand = standing(ws, title, w)
+            if leader is None and isinstance(stand.get("leader"), (int, float)):
+                leader = float(stand["leader"])
+            if score is None and isinstance(stand.get("board"), (int, float)):
+                score = float(stand["board"])
+        except Exception:
+            pass
+    if score is None and leader is None:
+        return ""
+    if score is not None and leader is not None:
+        gap_w = max(0.0, leader - score) * w
+        return (f"Board: score {score:.2f} vs leader {leader:.2f} "
+                f"(weighted headroom {gap_w:.1f} pts; status {status}{rank}).")
+    if score is not None:
+        return f"Board: score {score:.2f} (status {status}{rank})."
+    return f"Board: leader {leader:.2f} (weighted headroom {leader * w:.1f} pts)."
 
 
 MECHANISM_TYPES = ("hypothesis", "experiment", "insight", "decision")

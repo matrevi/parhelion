@@ -14,7 +14,7 @@ import pytest
 from opsb_core.drivers import availability, brief  # noqa: E402
 from opsb_core.guidance import cards, gap, monitor, scout, settings  # noqa: E402
 from opsb_core.ledger import store as lstore  # noqa: E402
-from opsb_core.services import state_card  # noqa: E402
+from opsb_core.services import state_card, state_card_ext  # noqa: E402
 
 S = settings({})
 AGENT = "dee-aaaaaa"
@@ -330,7 +330,7 @@ def test_board_line_reads_leader_from_board_summary_cache(ws: Path) -> None:
         json.dumps({"boards": {"DemoOp": {"rows": [{"team": "top", "score": 88.0}]}}}),
         encoding="utf-8",
     )
-    line = brief._board_line(ws, "DemoOp", weight=4)
+    line = state_card_ext.board_line(ws, "DemoOp", weight=4)
     assert "50.00" in line and "leader 88.00" in line and "152.0 pts" in line
 
 

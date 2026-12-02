@@ -388,7 +388,7 @@ def test_state_card_empty_ledger_and_byte_budget(env, monkeypatch):
     suite.load_suite = lambda _ws, _title: {"suite_version": 0, "timed": [], "timing_scope": "official"}
     assert state_card.build(ws, "Demo").splitlines()[5].startswith("suite: v0 · timed official+0 ·")
 
-    monkeypatch.setattr(state_card, "_receipts", mock.Mock(side_effect=RuntimeError("boom")))
+    monkeypatch.setattr(state_card, "receipts_rows", mock.Mock(side_effect=RuntimeError("boom")))
     assert state_card.build(ws, "Demo") == "STATE Demo: unavailable"
 
 

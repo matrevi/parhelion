@@ -1,6 +1,6 @@
 # Parhelion 架构地图
 
-当前基线为 v6.0.0（`bd79c85`）。本文记录产品边界、依赖和数据所有者。实施进展见[进度](progress.md)，已选方案见[架构决策](decisions.md)，证据与待办见[任务池](backlog.md)。
+当前基线为 v6.0.1（`0c21f15`）。本文记录产品边界、依赖和数据所有者。实施进展见[进度](progress.md)，已选方案见[架构决策](decisions.md)，证据与待办见[任务池](backlog.md)。
 
 ## 产品链路
 
@@ -46,7 +46,7 @@ flowchart LR
 | --- | --- | --- |
 | SwiftUI | [app](../../sources/parhelion/app) 装配窗口和导航，[features](../../sources/parhelion/features) 组织比赛、设备、协作、知识库及设置，[domain](../../sources/parhelion/domain) 解码后端数据，[design_system](../../sources/parhelion/design_system) 绘制通用控件 | [core](../../sources/parhelion/core) 的 `DaemonClient` 持有 HTTP/SSE，`OpsRepository` 和 `ProcessClient` 持有 CLI/子进程协议。设置表单经仓库提交操作 |
 | 公共入口 | [opsb](../../cli/opsb) 提供 CLI，[MCP](../../cli/opsb_core/mcp) 注册工具和角色，[daemon](../../cli/opsb_core/daemon) 提供回环 HTTP/SSE 和后台派发 | MCP 代理经[回环客户端](../../cli/opsb_core/daemon/client.py)发现和调用 daemon。CLI 和 MCP 都接同一套调度服务，保留旧路由回退、工具表上限和分页 |
-| 比赛与仓库 | [比赛发现](../../cli/opsb_core/services/contest_scrape_service.py)、[脚手架](../../cli/opsb_core/services/scaffold_service.py)、[规则快照](../../cli/opsb_core/services/judge_rules.py) 管题目、公开模板和比赛规则 | `opsb.workspace.json` 与旧清单均能读。Git 分支和 SHA 定位源码，oracle 与受保护模板由平台冻结 |
+| 比赛与仓库 | [比赛发现](../../cli/opsb_core/services/contest_scrape_service.py)、[脚手架](../../cli/opsb_core/services/scaffold_service.py)、[规则快照](../../cli/opsb_core/services/judge_rules.py) 管题目、公开模板和比赛规则。[工作区元数据](../../cli/opsb_core/services/workspace_meta.py) 为控制端定位题目仓库并识别官方模板 | `opsb.workspace.json` 与旧清单均能读。Git 分支和 SHA 定位源码，oracle 与受保护模板由平台冻结 |
 | 运行与验证 | [test_runs](../../cli/opsb_core/services/test_runs.py) 管运行登记，[suite](../../scheduler/suite.py) 管用例，[case_bench](../../scheduler/case_bench.py) 聚合正式证据，[runtime](../../runtime) 管远端进程 | 历史结果目录、sim/probe 的非正式证据、CPU/NPU 角色隔离、逐次校验与计时源隔离 |
 | 估分与提交 | [estimator](../../scheduler/estimator.py)、[gate](../../scheduler/gate.py)、[receipts](../../scheduler/receipts.py) 提供估分、准入、回放，[queue_service](../../cli/opsb_core/services/queue_service.py)、[dispatch](../../cli/opsb_core/daemon/dispatch.py)、[submit_runner](../../cli/opsb_core/services/submit_runner.py) 持久化和派发 | best/latest、exploit/probe/restore、开局豁免、逃逸锁、在途互斥与按提交 ID 去重 |
 | 席位与权限 | [agents](../../cli/opsb_core/agents)、[drivers](../../cli/opsb_core/drivers) 管工作树、Harness 生命周期、消息、回执、休眠唤醒及并发池，[worker_access](../../cli/opsb_core/worker_access.py) 和 [worker_sandbox](../../cli/opsb_core/worker_sandbox.py) 管路由和隔离 | 五种 Harness 与只读席位的能力真实有别。访问角色由认证或平台登记给出。高风险提交走[延迟审批](../../cli/opsb_core/agents/outbox.py) |
@@ -93,7 +93,7 @@ python3 scripts/architecture_audit.py
 python3 scripts/architecture_audit.py --dot > /tmp/parhelion-imports.dot
 ```
 
-脚本遍历生产 Python 源码的静态 import，包括函数内导入，并拒绝通过旧的 `cli.opsb_core` 路径加载同一包。动态载入、进程边界与 Swift 依赖以模块表和行为测试为准。当前静态图有 275 个模块、1,115 条边，九个循环组件规模为 26、10、10、4、2、2、2、2、2。pytest 检查工具目录、代理、排名、回执恢复和设备选机的依赖方向。
+脚本遍历生产 Python 源码的静态 import，包括函数内导入，并拒绝通过旧的 `cli.opsb_core` 路径加载同一包。动态载入、进程边界与 Swift 依赖以模块表和行为测试为准。当前静态图有 276 个模块、1,120 条边，八个循环组件规模为 26、10、4、2、2、2、2、2。pytest 检查工具目录、代理、排名、回执恢复、设备选机和启动包输入的依赖方向。
 
 目标路径为 **入口 → 应用用例 → 领域规则**。外部调用、设备、持久化与显示均由当前入口组合。跨领域读写经领域所有者的有限接口。历史格式的兼容放在该格式的读取边界。状态投影应能从权威数据或实时源重建。拆分文件仅在它能封装完整职责和减少调用方需要知道的细节时进行。参考 [John Ousterhout 的设计讨论](https://web.stanford.edu/~ouster/cgi-bin/book.php)。
 

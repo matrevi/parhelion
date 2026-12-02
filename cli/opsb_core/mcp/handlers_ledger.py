@@ -154,7 +154,7 @@ def _scout_has_verifiable_citation(fields: dict[str, Any], workspace: Path, prob
 
     roots: list[Path] = [workspace.expanduser().resolve(), _cfg._resolve_parhelion_home()]
     try:
-        from ..drivers.brief import resolve_problem_repo
+        from ..services.workspace_meta import resolve_problem_repo
         _, repo, _ = resolve_problem_repo(workspace, problem)
         if repo.is_dir():
             roots.append(repo.resolve())

@@ -375,7 +375,7 @@ def _test_commit(workspace: Path, problem: str, revision: str, agent_id: str | N
     if not agent_id or not re.fullmatch(r"[0-9a-f]{40}", revision):
         return _problem_commit(workspace, problem, revision)
     from ..agents.candidate_publish import publication_pending, publish_candidate
-    from ..drivers.brief import _template_layout, resolve_problem_repo
+    from ..services.workspace_meta import is_official_template, resolve_problem_repo
     from .peek import agent_row
 
     title, repo, registered = resolve_problem_repo(workspace, problem)
@@ -394,7 +394,7 @@ def _test_commit(workspace: Path, problem: str, revision: str, agent_id: str | N
         existing = None
     if existing and not publication_pending(repo, revision):
         return existing
-    if not _template_layout(repo):
+    if not is_official_template(repo):
         raise ValueError("No publication file policy for this problem template")
 
     from ..agents.seat_environment import export_candidate
@@ -420,7 +420,7 @@ def _test_commit(workspace: Path, problem: str, revision: str, agent_id: str | N
 def tool_suite_update(args: dict[str, Any], workspace: Path) -> dict[str, Any]:
     from scheduler import suite as suites
 
-    from ..drivers.brief import resolve_problem_repo
+    from ..services.workspace_meta import resolve_problem_repo
     from .handlers_board import bound_problem, post_board
 
     problem, worker = bound_problem(args, workspace, args.get("problem"))
@@ -448,7 +448,7 @@ def tool_suite_propose(args: dict[str, Any], workspace: Path) -> dict[str, Any]:
     rationale = str(args.get("rationale") or "").strip()
     receipt_id = str(args.get("receipt_id") or "").strip()
 
-    from ..drivers.brief import resolve_problem_repo
+    from ..services.workspace_meta import resolve_problem_repo
     title, repo, _ = resolve_problem_repo(workspace, problem)
 
     from .handlers_board import bound_problem

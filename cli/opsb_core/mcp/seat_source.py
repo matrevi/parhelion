@@ -10,8 +10,8 @@ from contextlib import ExitStack
 from pathlib import Path
 from typing import Any
 
-from ..drivers.brief import resolve_problem_repo
 from ..agents.bus_store import AgentBusStore
+from ..services.workspace_meta import resolve_problem_repo
 from .handlers_board import bound_problem
 from .peek import agent_row
 

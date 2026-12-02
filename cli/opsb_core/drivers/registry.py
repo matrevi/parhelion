@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 from typing import Any
 
+from ..services.workspace_meta import resolve_problem_repo
 from .antigravity_driver import AntigravityDriver
 from .base import (
     ORCHESTRATOR_PROBLEM,
@@ -21,7 +22,6 @@ from .brief import (
     compose_session_brief,
     orchestrator_handoff,
     prepare_session_worktree,
-    resolve_problem_repo,
 )
 from .claude_driver import ClaudeDriver
 from .codex_driver import CodexDriver

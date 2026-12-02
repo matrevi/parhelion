@@ -50,7 +50,7 @@ def diff_hash(repo: Path | str, sha: str) -> str:
 def problem_repo(workspace: Path | str, problem: str) -> Path | None:
     """The problem's repository inside the contest workspace, or None."""
     try:
-        from ..drivers.brief import resolve_problem_repo
+        from ..services.workspace_meta import resolve_problem_repo
         _, repo, _ = resolve_problem_repo(Path(workspace).expanduser(), problem)
     except Exception:
         return None

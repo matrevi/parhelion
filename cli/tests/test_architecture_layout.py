@@ -1,4 +1,4 @@
-from scripts.architecture_audit import directory_naming_issues
+from scripts.architecture_audit import directory_naming_issues, import_edges, reachable
 
 
 def test_owned_directory_names_are_lowercase():
@@ -39,3 +39,15 @@ def test_directory_names_reject_case_collisions_in_fixtures():
     assert issues == [
         "cli/tests/fixtures/op conflicts with cli/tests/fixtures/Op on a case-insensitive filesystem",
     ]
+
+
+def test_prompt_inputs_do_not_import_the_driver_brief():
+    graph = import_edges()
+    for module in (
+        "opsb_core.drivers.startup_pack",
+        "opsb_core.memory_v6.war_room",
+        "opsb_core.ledger.gitref",
+        "opsb_core.services.state_card",
+    ):
+        assert "opsb_core.drivers.brief" not in reachable(graph, module), module
+    assert "opsb_core.services.state_card" not in reachable(graph, "opsb_core.services.state_card_ext")

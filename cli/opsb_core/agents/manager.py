@@ -29,7 +29,6 @@ from ..drivers.brief import (
     compose_seat_contract,
     compose_session_brief,
     prepare_session_worktree,
-    resolve_problem_repo,
 )
 from ..drivers import availability
 from ..drivers.registry import (
@@ -48,6 +47,7 @@ from ..ledger.handoff import HandoffSession
 from ..metrics.store import UsageMonitor, orchestrator_target, worker_target
 from ..memory_v6 import dreamer, redlines, war_room
 from ..services.git_fast import read_head_fast
+from ..services.workspace_meta import resolve_problem_repo
 from .adapters import BaseWorkerAdapter, create_worker_adapter, worker_runtime_dir
 from . import blackboard, inbox_runtime, outbox
 from .bus_store import AgentBusStore
