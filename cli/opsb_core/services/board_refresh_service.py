@@ -44,6 +44,11 @@ def live_board_path(workspace: Path) -> Path:
     return workspace / "results" / "scoring-evidence" / "live-board-tbest.json"
 
 
+def read_live_board(workspace: Path) -> dict:
+    payload = read_json(live_board_path(workspace), {})
+    return payload if isinstance(payload, dict) else {}
+
+
 def _lock_path(workspace: Path) -> Path:
     return workspace / "results" / "scoring-evidence" / ".board-refresh.lock"
 
@@ -159,10 +164,10 @@ def board_scope(workspace: Path) -> dict:
     return {"target": list(target), "team_id": ranking.get("team_id"), "team_name": ranking.get("team_name")}
 
 
-def current_board(workspace: Path, problems: dict) -> tuple[dict, dict, dict]:
+def current_board(workspace: Path, problems: dict, *, live_payload: dict | None = None) -> tuple[dict, dict, dict]:
     """One captain-scoped snapshot for the scheduler and the contest inspector."""
     scope = board_scope(workspace)
-    payload = read_json(live_board_path(workspace), {}) or {}
+    payload = read_live_board(workspace) if live_payload is None else live_payload
     snapshot = {} if scope else read_json(workspace / "results/score-snapshot.json", {}) or {}
     payload_scope = payload.get("scope", {})
     scope_matches = payload_scope == scope
@@ -201,13 +206,12 @@ def inspect_board_freshness(
     drift_threshold: float = DEFAULT_SCORE_DRIFT_PTS,
 ) -> dict[str, Any]:
     now_ep = utc_now().timestamp()
-    bp = live_board_path(workspace)
-    data = read_json(bp, {}) if bp.is_file() else {}
+    data = read_live_board(workspace)
     scope = board_scope(workspace)
     if data.get("scope", {}) != scope:
         data = {}
-    fetched_dt = parse_iso(data.get("fetched_at")) if isinstance(data, dict) else None
-    attempt_dt = parse_iso(data.get("attempt_at")) if isinstance(data, dict) else None
+    fetched_dt = parse_iso(data.get("fetched_at"))
+    attempt_dt = parse_iso(data.get("attempt_at"))
     last_sub_ep = _latest_submit_epoch(workspace)
 
     refresh_age_hrs = round((now_ep - fetched_dt.timestamp()) / 3600.0, 2) if fetched_dt else None
@@ -248,7 +252,7 @@ def inspect_board_freshness(
         "should_refresh": stale and not throttled and (not scope or bool(scope["team_name"])),
         "throttled": throttled,
         "reason": reason,
-        "last_refreshed_at": data.get("fetched_at") if isinstance(data, dict) else None,
+        "last_refreshed_at": data.get("fetched_at"),
         "refresh_age_hours": refresh_age_hrs,
         "hours_since_last_submit": submit_age_hrs,
         "max_age_hours": max_age_hours,

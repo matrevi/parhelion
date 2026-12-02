@@ -111,12 +111,16 @@ class ScoreState:
     """Share the same board, timing anchors and receipt ledger across scoring consumers."""
 
     def __init__(self, workspace: pathlib.Path) -> None:
+        from opsb_core.services.board_refresh_service import read_live_board
+
         self.workspace = workspace.resolve()
         self.problems_meta = self._load_problems()
-        self.public_tbest = self._load_public_tbest()
-        self.frontier = self._load_frontier()
+        live_board = read_live_board(self.workspace)
+        live_problems = live_board.get("problems", {})
+        self.public_tbest = self._load_public_tbest(live_problems)
+        self.frontier = self._load_frontier(live_problems)
         self.outcomes = self._load_outcomes()
-        self.snapshot = self._load_snapshot()
+        self.snapshot = self._load_snapshot(live_board)
 
     def _load_problems(self) -> dict[str, dict[str, Any]]:
         out: dict[str, dict[str, Any]] = {}
@@ -164,7 +168,7 @@ class ScoreState:
             out[title]["ranking_submission_mode"] = mode
         return out
 
-    def _load_public_tbest(self) -> dict[str, list[float]]:
+    def _load_public_tbest(self, live_problems: dict[str, Any]) -> dict[str, list[float]]:
         tbest = {k: list(v) for k, v in PUBLIC_TBEST_FALLBACK.items()}
         snap2 = self.workspace / "results" / "scoring-evidence" / "ranking-snapshot-2.json"
         if snap2.is_file():
@@ -177,19 +181,16 @@ class ScoreState:
             except Exception:
                 pass
         # Live 24h auto-refreshed tbest(t) overrides historical snapshot
-        live_bt = self.workspace / "results" / "scoring-evidence" / "live-board-tbest.json"
-        if live_bt.is_file():
-            try:
-                data = json.loads(live_bt.read_text()).get("problems", {})
-                for title, pdata in data.items():
-                    vals = pdata.get("tbest") or []
-                    if len(vals) == 5 and all(float(x) > 0 for x in vals):
-                        tbest[title] = [float(x) for x in vals]
-            except Exception:
-                pass
+        try:
+            for title, pdata in live_problems.items():
+                vals = pdata.get("tbest") or []
+                if len(vals) == 5 and all(float(x) > 0 for x in vals):
+                    tbest[title] = [float(x) for x in vals]
+        except Exception:
+            pass
         return tbest
 
-    def _load_frontier(self) -> dict[str, tuple[float, float]]:
+    def _load_frontier(self, live_problems: dict[str, Any]) -> dict[str, tuple[float, float]]:
         front = dict(FRONTIER_FALLBACK)
         bsum = self.workspace / "results" / "scoring-evidence" / "board-summary.json"
         if bsum.is_file():
@@ -204,17 +205,14 @@ class ScoreState:
             except Exception:
                 pass
         # Live 24h auto-refreshed frontier Top1/Top5 overrides historical snapshot
-        live_bt = self.workspace / "results" / "scoring-evidence" / "live-board-tbest.json"
-        if live_bt.is_file():
-            try:
-                data = json.loads(live_bt.read_text()).get("problems", {})
-                for title, pdata in data.items():
-                    t1 = pdata.get("frontier_top1")
-                    t5 = pdata.get("frontier_top5")
-                    if t1 is not None and t5 is not None and float(t1) > 0:
-                        front[title] = (float(t1), float(t5))
-            except Exception:
-                pass
+        try:
+            for title, pdata in live_problems.items():
+                t1 = pdata.get("frontier_top1")
+                t5 = pdata.get("frontier_top5")
+                if t1 is not None and t5 is not None and float(t1) > 0:
+                    front[title] = (float(t1), float(t5))
+        except Exception:
+            pass
         return front
 
     def _load_outcomes(self) -> list[dict[str, Any]]:
@@ -232,9 +230,9 @@ class ScoreState:
             row["canonical_sha"] = resolve_sha(self.workspace, row.get("title", ""), sha) if sha else ""
         return records
 
-    def _load_snapshot(self) -> dict[str, dict[str, Any]]:
+    def _load_snapshot(self, live_board: dict[str, Any]) -> dict[str, dict[str, Any]]:
         from opsb_core.services.board_refresh_service import current_board
-        snap, matched, scope = current_board(self.workspace, self.problems_meta)
+        snap, matched, scope = current_board(self.workspace, self.problems_meta, live_payload=live_board)
         self._board_scope = scope
         self._board_matched = bool(matched)
         return snap
