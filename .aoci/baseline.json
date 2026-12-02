@@ -1,7 +1,7 @@
 {
   "version": 1,
   "created_at": "2026-11-26T02:13:09Z",
-  "updated_at": "2026-12-02T13:11:40Z",
+  "updated_at": "2026-12-02T13:20:33Z",
   "files": {
     ".gitattributes": {
       "role": "index",
@@ -329,9 +329,9 @@
     },
     "Sources/Parhelion/Features/AgentMesh/AlwaysOnPanelsView.swift": {
       "role": "index",
-      "sha256": "ee7511e02fbc64394f55d2b9350bc96cc3fe5aec4215be74373d3005085534b8",
-      "size": 28866,
-      "normalized_sha256": "ee7511e02fbc64394f55d2b9350bc96cc3fe5aec4215be74373d3005085534b8"
+      "sha256": "a8855ee708ccdd13a71ef12859bc6d8741d94e73f0e25e0f283333bfc12cad09",
+      "size": 29417,
+      "normalized_sha256": "a8855ee708ccdd13a71ef12859bc6d8741d94e73f0e25e0f283333bfc12cad09"
     },
     "Sources/Parhelion/Features/AgentMesh/BlackboardFeedView.swift": {
       "role": "index",
@@ -635,9 +635,9 @@
     },
     "aoci.code.txt": {
       "role": "index",
-      "sha256": "38091e5b0935b6022bd349e8a58d98e18f61be312d0d768d53b97bb81ad6237b",
-      "size": 258081,
-      "normalized_sha256": "38091e5b0935b6022bd349e8a58d98e18f61be312d0d768d53b97bb81ad6237b"
+      "sha256": "4b0a0beb2a7d800ecfd681d976f3f987bc7d5f0810f257ed9dc96cc95b4a9360",
+      "size": 258192,
+      "normalized_sha256": "4b0a0beb2a7d800ecfd681d976f3f987bc7d5f0810f257ed9dc96cc95b4a9360"
     },
     "aoci.meta.txt": {
       "role": "index",
@@ -731,9 +731,9 @@
     },
     "cli/opsb_core/agents/manager.py": {
       "role": "index",
-      "sha256": "f118a2bdf0acd9bb60e6168d9d1f1ae2031db98bbaf95302a281c0405e0025d0",
-      "size": 124027,
-      "normalized_sha256": "f118a2bdf0acd9bb60e6168d9d1f1ae2031db98bbaf95302a281c0405e0025d0"
+      "sha256": "50f29ed9b2a5c03fc9efc48516ec914d33e0eda6aa76da32dcddccc342804b66",
+      "size": 125664,
+      "normalized_sha256": "50f29ed9b2a5c03fc9efc48516ec914d33e0eda6aa76da32dcddccc342804b66"
     },
     "cli/opsb_core/agents/outbox.py": {
       "role": "index",
@@ -2501,9 +2501,9 @@
     },
     "cli/tests/test_v6_0_1_bugfixes.py": {
       "role": "observe",
-      "sha256": "c8bab49290ade606c210a42e7cef88c0cbedb75cbaea54d4110de5702b7aecd1",
-      "size": 12341,
-      "normalized_sha256": "c8bab49290ade606c210a42e7cef88c0cbedb75cbaea54d4110de5702b7aecd1"
+      "sha256": "7c0b2373ffacb9449e3bfb73b6bf7669eb606e346b195c7f5f5a3f0f26046e96",
+      "size": 13648,
+      "normalized_sha256": "7c0b2373ffacb9449e3bfb73b6bf7669eb606e346b195c7f5f5a3f0f26046e96"
     },
     "cli/tests/test_v6_always_on_manager.py": {
       "role": "observe",
