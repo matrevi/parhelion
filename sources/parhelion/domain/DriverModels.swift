@@ -5,6 +5,30 @@ import Foundation
 struct DriverDoctorResponse: SnakeCaseResponse {
     let activeDriver: String
     let diagnostics: [DriverDiagnosticModel]
+    let allowSameHarnessWorkers: Bool
+
+    enum CodingKeys: String, CodingKey {
+        case activeDriver, diagnostics, allowSameHarnessWorkers
+    }
+
+    init(activeDriver: String, diagnostics: [DriverDiagnosticModel], allowSameHarnessWorkers: Bool = false) {
+        self.activeDriver = activeDriver
+        self.diagnostics = diagnostics
+        self.allowSameHarnessWorkers = allowSameHarnessWorkers
+    }
+
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        activeDriver = try values.decode(String.self, forKey: .activeDriver)
+        diagnostics = try values.decodeIfPresent([DriverDiagnosticModel].self, forKey: .diagnostics) ?? []
+        allowSameHarnessWorkers = try values.decodeIfPresent(Bool.self, forKey: .allowSameHarnessWorkers) ?? false
+    }
+}
+
+struct DriverSameHarnessResponse: SnakeCaseResponse {
+    let ok: Bool?
+    let allowSameHarnessWorkers: Bool?
+    let error: String?
 }
 
 struct DriverDiagnosticModel: Decodable, Identifiable, Hashable {

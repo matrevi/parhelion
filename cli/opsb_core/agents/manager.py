@@ -232,6 +232,11 @@ def claude_workers_allowed(cfg: dict[str, Any] | None = None) -> bool:
     return availability.is_available(CLAUDE_DRIVER, cfg)
 
 
+def same_harness_workers_allowed(cfg: dict[str, Any] | None = None) -> bool:
+    """Admin opt-in allowing the orchestrator to dispatch managed workers on its own Harness."""
+    return availability.same_harness_allowed(cfg)
+
+
 class _WorkerRunner:
     """Per-agent turn pump keeping persistent RPC adapters warm across follow-up messages."""
 
@@ -1531,6 +1536,7 @@ class AgentMeshManager:
         active = str(doc.get("active_driver") or get_active_driver_kind()).lower()
         store = self._store(workspace)
         allow_claude = claude_workers_allowed()
+        allow_same = same_harness_workers_allowed()
         eligible: list[dict[str, Any]] = []
         orchestrator_info: dict[str, Any] = {"kind": active, "display_name": active.upper(), "protocol": "", "gui_app_path": ""}
         for d in doc.get("diagnostics") or []:
@@ -1544,7 +1550,8 @@ class AgentMeshManager:
                     "installed": bool(d.get("installed")),
                     "auth_ok": bool(d.get("auth_ok")),
                 }
-                continue
+                if not allow_same:
+                    continue
             if k == CLAUDE_DRIVER and not allow_claude:
                 continue  # policy: Claude workers need explicit admin opt-in
             if not availability.is_available(k):
@@ -1564,12 +1571,13 @@ class AgentMeshManager:
             "ok": True,
             "workspace": str(workspace.expanduser().resolve()),
             "orchestrator": orchestrator_info,
-            "disabled_self_driver": active,
+            "disabled_self_driver": "" if allow_same else active,
             "eligible_external_drivers": eligible,
             "dispatch_policy": {
                 "available_drivers": availability.available(),
-                "prefer_native_subagents": True,
-                "external_spawn_scope": "admin_requested_multi_harness_only",
+                "prefer_native_subagents": not allow_same,
+                "same_harness_workers_allowed": allow_same,
+                "external_spawn_scope": "multi_or_same_harness" if allow_same else "admin_requested_multi_harness_only",
                 "claude_workers_allowed": allow_claude,
             },
             "squads": hot["squads"],
@@ -1628,10 +1636,12 @@ class AgentMeshManager:
             and bool(orch_model)
             and resolved_model.strip().lower() != orch_model.strip().lower()
         )
-        if drv_kind == active and not _sprint and not heterogeneous_aux:
+        allow_same = same_harness_workers_allowed(cfg)
+        if drv_kind == active and not _sprint and not heterogeneous_aux and not allow_same:
             raise ValueError(
                 f"Self-dispatch blocked: '{drv_kind}' is the primary orchestrator. "
-                "Manage homogeneous subagents natively; use Parhelion MCP only for OTHER Harnesses "
+                "Enable agents.allow_same_harness_workers (`opsb driver same-harness --enable`), "
+                "manage homogeneous subagents natively, or use Parhelion MCP for OTHER Harnesses "
                 "(or a distinct cheap model for scout/bench_calibrator/knowledge)."
             )
         if drv_kind != CLAUDE_DRIVER and availability.refusal(drv_kind):
@@ -2306,6 +2316,7 @@ class AgentMeshManager:
         scores_map = ws_sig.get("scores") or {}
 
         allow_claude = claude_workers_allowed()
+        allow_same = same_harness_workers_allowed()
         ready_drivers = [
             {
                 "kind": str(d.get("kind") or "").lower(),
@@ -2317,7 +2328,7 @@ class AgentMeshManager:
                 "has_cli": bool(d.get("binary_path")),
             }
             for d in (doc.get("diagnostics") or [])
-            if str(d.get("kind") or "").lower() != active
+            if (str(d.get("kind") or "").lower() != active or allow_same)
             and not (str(d.get("kind") or "").lower() == CLAUDE_DRIVER and not allow_claude)
             and availability.is_available(str(d.get("kind") or "").lower())
         ]

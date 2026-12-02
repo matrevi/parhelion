@@ -109,7 +109,18 @@ extension ContestStore {
         defer { isLoadingDrivers = false }
         if let res = try? await repository.fetchDriverDoctor() {
             activeDriver = res.activeDriver
+            allowSameHarnessWorkers = res.allowSameHarnessWorkers
             driverDiagnostics = res.diagnostics
+        }
+    }
+
+    func setSameHarnessWorkers(_ enabled: Bool) async {
+        do {
+            let res = try await repository.setSameHarnessWorkers(enabled)
+            allowSameHarnessWorkers = res.allowSameHarnessWorkers ?? enabled
+            await reloadDriverDoctor()
+        } catch {
+            errorMessage = error.localizedDescription
         }
     }
 

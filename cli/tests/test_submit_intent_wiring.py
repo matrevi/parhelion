@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
+import subprocess
 import sys
 from pathlib import Path
 
@@ -79,6 +81,31 @@ def test_gate_switches_expose_every_p23_switch() -> None:
     assert config.set_switch("probe_per_window=4") == ("probe_per_window", 4)
     assert isinstance(config.probe_per_window, int)  # an int switch stays an int
     assert config.set_switch("probe_window_hours=24") == ("probe_window_hours", 24.0)
+
+
+def test_queue_config_persists_only_an_accepted_submit_mode(tmp_path: Path) -> None:
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    (workspace / "opsb.workspace.json").write_text('{"problems":[]}')
+    home = tmp_path / "home"
+    home.mkdir()
+    config = home / "config.json"
+    config.write_text('{"scheduler":{"submit_mode":"stats_gate"}}')
+    env = {**os.environ, "PARHELION_HOME": str(home), "OPSB_DISABLE_BOARD_REFRESH": "1"}
+    cmd = [
+        sys.executable, str(CLI_DIR / "opsb"), "queue", "config",
+        "--workspace", str(workspace), "--submit-mode", "reviewer_gate",
+    ]
+    rejected = subprocess.run(
+        [*cmd, "--gate", "unknown_switch=1"], cwd=workspace, env=env, capture_output=True, text=True,
+    )
+    assert rejected.returncode == 2
+    assert "gate switch rejected" in rejected.stderr
+    assert json.loads(config.read_text())["scheduler"]["submit_mode"] == "stats_gate"
+
+    accepted = subprocess.check_output(cmd, cwd=workspace, env=env, text=True)
+    assert json.loads(accepted)["scheduler"]["submit_mode"] == "reviewer_gate"
+    assert json.loads(config.read_text())["scheduler"]["submit_mode"] == "reviewer_gate"
 
 
 def test_opsb_submit_writes_the_intent_into_the_queue_row(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

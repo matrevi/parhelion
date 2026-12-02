@@ -149,6 +149,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
     # role_models maps role -> {driver, model, fallback:[{driver, model}, ...]}.
     "agents": {
         "auto_replace_on_stagnation": False,
+        "allow_same_harness_workers": False,
         "max_aux_workers": 4,
         "role_models": {},
     },

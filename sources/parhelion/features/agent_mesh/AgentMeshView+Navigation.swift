@@ -4,7 +4,7 @@ extension AgentMeshView {
     var activeMesh: AgentMeshHotState {
         if let live = hotStore.agentMesh { return live }
         let ready = store.driverDiagnostics
-            .filter { $0.kind != store.activeDriver }
+            .filter { $0.available && ($0.kind != store.activeDriver || store.allowSameHarnessWorkers) }
             .map {
                 AgentReadyDriverHot(
                     kind: $0.kind, displayName: $0.displayName, protocolName: $0.protocolName,

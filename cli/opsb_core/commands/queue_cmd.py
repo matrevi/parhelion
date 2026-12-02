@@ -245,6 +245,8 @@ def run_queue(args: argparse.Namespace) -> int:
     ws = ConfigRepository.resolve_workspace(getattr(args, "workspace", None), cfg)
 
     if args.q_cmd == "config":
+        from scheduler.gate_config import SUBMIT_MODES, parse_problem_budgets
+
         sched = cfg.setdefault("scheduler", {})
         bridge_extra: list[str] = []
         if args.auto_consumer is not None:
@@ -258,9 +260,11 @@ def run_queue(args: argparse.Namespace) -> int:
         mode = getattr(args, "submit_mode", None)
         budgets = getattr(args, "problem_budget", None)
         if mode is not None:
+            if mode not in SUBMIT_MODES:
+                print(f"invalid submit mode: {mode}", file=sys.stderr)
+                return 2
             bridge_extra.extend(["--submit-mode", mode])
         if budgets:
-            from scheduler.gate_config import parse_problem_budgets
             try:
                 parse_problem_budgets(budgets)
             except ValueError as exc:
@@ -282,6 +286,8 @@ def run_queue(args: argparse.Namespace) -> int:
                 # printing an unchanged snapshot.
                 print("gate switch rejected: use NAME=VALUE with a name listed in --help", file=sys.stderr)
                 return 2
+            if mode is not None:
+                sched["submit_mode"] = mode  # The bridge has persisted the validated mode.
         invalidate_ttl_cache("scheduler_bridge")
         snap = compute_workspace_snapshot(ws, cfg)
         bridge = invoke_bridge(ws, "status", ["--offline"], use_cache=False)
@@ -297,6 +303,7 @@ def run_queue(args: argparse.Namespace) -> int:
             "closing_reserve": int(s_snap["closing_reserve"]),
             "available_normal_shots": int(s_snap["available_normal_shots"]),
             "noise_floor_delta": float(s_snap["noise_floor_delta"]),
+            "submit_mode": str(s_snap.get("submit_mode") or sched.get("submit_mode", "stats_gate")),
         }
         print(json.dumps({"ok": True, "scheduler": out_sched}, ensure_ascii=False))
         return 0

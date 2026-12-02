@@ -36,25 +36,29 @@ struct ActiveSubmissionsDeckView: View {
             }
         }
 
-        // Fallback for cold `inflight` entries when hot pipeline hasn't populated `activeSubmissions`.
-        for item in coldInflightItems {
-            let key = SubmissionKey.of(item)
-            guard seen.insert(key).inserted else { continue }
-            let synthesized = ActiveSubmissionItem(
-                id: item.id,
-                title: item.title,
-                sha: item.sha,
-                shortSha: item.shortSha,
-                phase: item.rawStatus.isEmpty ? "remote_running" : item.rawStatus,
-                accountId: "primary",
-                accountLabel: "Primary",
-                remoteSubmissionId: item.submissionId,
-                remoteJudgeId: nil,
-                remoteStatus: item.detail,
-                startedEpoch: 0,
-                elapsedSec: 0
-            )
-            out.append(ResolvedActiveCard(id: key, active: synthesized))
+        // Fallback for cold `inflight` entries ONLY when live hot pipeline is unavailable.
+        // When `hotStore.daemonOnline && hotStore.pipeline != nil`, the 1Hz hot stream is authoritative
+        // and lagging cold `inflight` rows must never resurrect as zombie "Primary · 0s" cards.
+        if !(hotStore.daemonOnline && hotStore.pipeline != nil) {
+            for item in coldInflightItems {
+                let key = SubmissionKey.of(item)
+                guard seen.insert(key).inserted else { continue }
+                let synthesized = ActiveSubmissionItem(
+                    id: item.id,
+                    title: item.title,
+                    sha: item.sha,
+                    shortSha: item.shortSha,
+                    phase: item.rawStatus.isEmpty ? "remote_running" : item.rawStatus,
+                    accountId: "primary",
+                    accountLabel: "Primary",
+                    remoteSubmissionId: item.submissionId,
+                    remoteJudgeId: nil,
+                    remoteStatus: item.detail,
+                    startedEpoch: 0,
+                    elapsedSec: 0
+                )
+                out.append(ResolvedActiveCard(id: key, active: synthesized))
+            }
         }
 
         return out

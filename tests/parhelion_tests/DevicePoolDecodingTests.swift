@@ -2,6 +2,30 @@ import XCTest
 @testable import Parhelion
 
 final class DevicePoolDecodingTests: XCTestCase {
+    func testSameHarnessResponsesDecodeAcrossCLIVersions() async throws {
+        let legacy = Data(#"{"active_driver":"codex","diagnostics":null}"#.utf8)
+        let old = try await DaemonClient.decodeOffMain(DriverDoctorResponse.self, from: legacy)
+        XCTAssertFalse(old.allowSameHarnessWorkers)
+        XCTAssertTrue(old.diagnostics.isEmpty)
+
+        let current = Data("""
+        {"active_driver":"codex","allow_same_harness_workers":true,
+         "diagnostics":[{"kind":"codex","protocol":"app-server","available":false}]}
+        """.utf8)
+        let new = try await DaemonClient.decodeOffMain(DriverDoctorResponse.self, from: current)
+        XCTAssertTrue(new.allowSameHarnessWorkers)
+        XCTAssertEqual(new.diagnostics.first?.protocolName, "app-server")
+        XCTAssertEqual(new.diagnostics.first?.available, false)
+
+        let disabled = Data(#"{"ok":true,"allow_same_harness_workers":false}"#.utf8)
+        let result = try await DaemonClient.decodeOffMain(DriverSameHarnessResponse.self, from: disabled)
+        XCTAssertEqual(result.allowSameHarnessWorkers, false)
+        let rejected = Data(#"{"ok":false,"error":"not saved"}"#.utf8)
+        let failure = try await DaemonClient.decodeOffMain(DriverSameHarnessResponse.self, from: rejected)
+        XCTAssertNil(failure.allowSameHarnessWorkers)
+        XCTAssertEqual(failure.error, "not saved")
+    }
+
     func testJudgeAccountSlotDecodesWithOrWithoutKeychainStatus() throws {
         let decoder = JSONDecoder()
         let status: [String: Any] = [

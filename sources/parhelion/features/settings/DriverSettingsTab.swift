@@ -26,51 +26,73 @@ struct DriverSettingsTab: View {
 
     private var headerCard: some View {
         SurfaceCard(padding: 12) {
-            HStack(spacing: 10) {
-                Image(systemName: "terminal.fill")
-                    .font(.system(size: 20))
-                    .foregroundStyle(Color.accentColor)
-                VStack(alignment: .leading, spacing: 3) {
-                    HStack(spacing: 6) {
-                        Text(lang.tr("统一 Harness 驱动控制", "Unified Harness Driver"))
-                            .font(.system(size: 13.5, weight: .bold))
-                        SemanticPill(text: store.activeDriver.uppercased(), compact: true)
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(spacing: 10) {
+                    Image(systemName: "terminal.fill")
+                        .font(.system(size: 20))
+                        .foregroundStyle(Color.accentColor)
+                    VStack(alignment: .leading, spacing: 3) {
+                        HStack(spacing: 6) {
+                            Text(lang.tr("统一 Harness 驱动控制", "Unified Harness Driver"))
+                                .font(.system(size: 13.5, weight: .bold))
+                            SemanticPill(text: store.activeDriver.uppercased(), compact: true)
+                        }
+                        Text(lang.tr(
+                            "选择默认调优对话 Harness（GUI Deep-Link / Headless CLI），并一键向当前工作区投影 Skills 与 MCP。",
+                            "Select active Harness Driver (GUI Deep-Link / Headless CLI) and sync isolated workspace Skills & MCP."
+                        ))
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
                     }
-                    Text(lang.tr(
-                        "选择默认调优对话 Harness（GUI Deep-Link / Headless CLI），并一键向当前工作区投影 Skills 与 MCP。",
-                        "Select active Harness Driver (GUI Deep-Link / Headless CLI) and sync isolated workspace Skills & MCP."
-                    ))
-                    .font(.system(size: 11))
-                    .foregroundStyle(.secondary)
-                }
-                Spacer()
-                Button {
-                    Task { await store.reloadDriverDoctor() }
-                } label: {
-                    if store.isLoadingDrivers {
-                        ProgressView().controlSize(.small)
-                    } else {
-                        Label(lang.tr("刷新 Doctor", "Doctor"), systemImage: "stethoscope")
-                            .font(.system(size: 11))
+                    Spacer()
+                    Button {
+                        Task { await store.reloadDriverDoctor() }
+                    } label: {
+                        if store.isLoadingDrivers {
+                            ProgressView().controlSize(.small)
+                        } else {
+                            Label(lang.tr("刷新 Doctor", "Doctor"), systemImage: "stethoscope")
+                                .font(.system(size: 11))
+                        }
                     }
-                }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-                .disabled(store.isLoadingDrivers)
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .disabled(store.isLoadingDrivers)
 
-                Button {
-                    Task { await store.syncActiveDriverWorkspace() }
-                } label: {
-                    if store.isSyncingDriver {
-                        ProgressView().controlSize(.small)
-                    } else {
-                        Label(lang.tr("同步工作区", "Sync Workspace"), systemImage: "arrow.triangle.2.circlepath")
-                            .font(.system(size: 11, weight: .semibold))
+                    Button {
+                        Task { await store.syncActiveDriverWorkspace() }
+                    } label: {
+                        if store.isSyncingDriver {
+                            ProgressView().controlSize(.small)
+                        } else {
+                            Label(lang.tr("同步工作区", "Sync Workspace"), systemImage: "arrow.triangle.2.circlepath")
+                                .font(.system(size: 11, weight: .semibold))
+                        }
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
+                    .disabled(store.isSyncingDriver || store.selectedWorkspace.isEmpty)
+                }
+
+                Divider()
+
+                Toggle(isOn: Binding(
+                    get: { store.allowSameHarnessWorkers },
+                    set: { enabled in Task { await store.setSameHarnessWorkers(enabled) } }
+                )) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(lang.tr("允许同 Harness 派发外部 Worker", "Allow same-Harness managed workers"))
+                            .font(.system(size: 11.5, weight: .semibold))
+                        Text(lang.tr(
+                            "开启后，主控可通过 Parhelion MCP 向当前默认 Harness（\(store.activeDriver)）派发受管 Worker 与 bench_reviewer 席位。",
+                            "When enabled, the orchestrator can dispatch managed workers and bench_reviewer seats on its own active Harness (\(store.activeDriver))."
+                        ))
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(.secondary)
                     }
                 }
-                .buttonStyle(.borderedProminent)
+                .toggleStyle(.switch)
                 .controlSize(.small)
-                .disabled(store.isSyncingDriver || store.selectedWorkspace.isEmpty)
             }
         }
     }

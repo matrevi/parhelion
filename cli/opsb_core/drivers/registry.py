@@ -234,7 +234,7 @@ def select_active_driver(kind: str) -> dict[str, Any]:
 
 
 def doctor_drivers(kind: str | None = None) -> dict[str, Any]:
-    from .availability import available
+    from .availability import available, same_harness_allowed
     active = get_active_driver_kind()
     ticked = available()
     targets = [kind.strip().lower()] if kind else list(VALID_DRIVERS)
@@ -246,7 +246,12 @@ def doctor_drivers(kind: str | None = None) -> dict[str, Any]:
         row["worker_model"] = worker_model(k)
         row["available"] = k in ticked  # 4.4 P34: ticked for workers and scouts in Settings > Drivers
         diagnostics.append(row)
-    return {"active_driver": active, "diagnostics": diagnostics, "available_drivers": ticked}
+    return {
+        "active_driver": active,
+        "diagnostics": diagnostics,
+        "available_drivers": ticked,
+        "allow_same_harness_workers": same_harness_allowed(),
+    }
 
 
 def sync_driver_workspace(
