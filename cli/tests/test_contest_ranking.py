@@ -1,6 +1,8 @@
 import json
 from unittest.mock import Mock
 
+import pytest
+
 from opsb_core.services import board_refresh_service as board
 from opsb_core.services import ranking_service as ranking
 
@@ -72,6 +74,35 @@ def test_team_scoped_board_drives_dashboard_and_restore_gate(tmp_path):
     assert model["Absent"]["wspt_tag"] == "TEAM UNRANKED"
     assert model["Other"]["wspt_tag"] == model["NoScore"]["wspt_tag"] == "BOARD UNKNOWN"
     assert model["Ranked"]["board_score"] == 24 and model["Ranked"]["latest_score"] == 25
+
+
+@pytest.mark.parametrize("cached_team,matches", [
+    ({}, True),
+    ({"team_id": "team"}, True),
+    ({"team_name": "Team"}, True),
+    ({"team_id": "other"}, False),
+    ({"team_name": "Other"}, False),
+    ({"team_id": "", "team_name": ""}, False),
+])
+def test_current_board_matches_incomplete_captain_team_only_without_conflict(tmp_path, cached_team, matches):
+    (tmp_path / "opsb.workspace.json").write_text(json.dumps({"contest_id": "chem"}))
+    cache = ranking._cache_path(tmp_path)
+    cache.parent.mkdir(parents=True)
+    captain = {"contest": ["public", "chem"], "account_id": "captain", "user_id": "user"}
+    marker = cache.with_name("ranking-captain.json")
+    marker.write_text(json.dumps(captain))
+    target = ["public", "chem", "", "captain", "user"]
+    cache.write_text(json.dumps({"target": target, **cached_team}))
+    scope = {"target": target, "team_id": "team", "team_name": "Team"}
+    rows = {"Op": {"listed": True, "our_score": 24}}
+    board.live_board_path(tmp_path).write_text(json.dumps({"scope": scope, "problems": rows}))
+
+    snapshot, live, _ = board.current_board(tmp_path, {"Op": {}})
+    assert live == (rows if matches else {})
+    assert snapshot.get("Op", {}).get("score") == (24 if matches else None)
+
+    marker.write_text(json.dumps({**captain, "account_id": "other-captain"}))
+    assert board.current_board(tmp_path, {"Op": {}})[:2] == ({}, {})
 
 
 def test_captain_switch_and_registration_changes(tmp_path, monkeypatch):

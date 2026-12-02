@@ -5,6 +5,8 @@ import json
 import pathlib
 import sys
 
+import pytest
+
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
@@ -21,7 +23,8 @@ def _catalog(keys, variants=()):
     return rows + [{"id": v, "source": "local", "key": "v-" + v} for v in variants]
 
 
-def _report(ws, sha, run, minima, finished, *, version, keys=KEYS, variants=(), stored=True, catalog=True):
+def _report(ws, sha, run, minima, finished, *, version, keys=KEYS, variants=(), stored=True, catalog=True,
+            host=None, soc=None, profiler=None):
     doc = {"formal": True, "verified": True, "exit_code": 0, "sha": sha, "run_id": run, "timing_score_eligible": True,
            "suite_version": version, "finished_at": finished,
            "cases": [{"id": cid, "source": "official", "min_us": us} for cid, us in minima.items()]}
@@ -29,6 +32,15 @@ def _report(ws, sha, run, minima, finished, *, version, keys=KEYS, variants=(), 
         doc["catalog"] = _catalog(keys, variants)
     if stored:
         doc["pairing_key"] = pairing.official_key(_catalog(keys, variants))
+    if host:
+        doc["host"] = host
+    if soc is not None:
+        doc["environment"] = {"soc": soc}
+    if profiler is not None:
+        doc["timing_source"] = "profiler"
+        for case in doc["cases"]:
+            if case["id"] in profiler:
+                case["profiler_min_us"] = profiler[case["id"]]
     path = ws / "results" / "Op" / sha / "bench-runs" / run / "report.json"
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(doc))
@@ -87,24 +99,48 @@ def test_best_known_minima_spans_a_variant_bump(tmp_path):
     assert case_bench.best_known_minima(ws, changed) == {}
 
 
-def _on_host(ws, sha, run, host):
-    path = ws / "results" / "Op" / sha / "bench-runs" / run / "report.json"
-    doc = json.loads(path.read_text())
-    doc["host"] = host
-    path.write_text(json.dumps(doc))
-
-
-def test_runs_pair_only_on_the_same_device_host(tmp_path):
-    """4.3.2: two device hosts are two instruments; a candidate measured on npu2 never pairs
-    with a board run measured on npu, so the gate falls back instead of mixing devices."""
+def test_event_runs_pair_only_on_the_same_device_host(tmp_path):
     ws = tmp_path
-    _report(ws, BASE, "r1", {"01": 10.0, "02": 100.0}, "2026-11-26T01:00:00+00:00", version=0)
-    _on_host(ws, BASE, "r1", "npu")
-    _report(ws, CAND, "r2", {"01": 10.0, "02": 50.0}, "2026-11-26T02:00:00+00:00", version=0)
-    _on_host(ws, CAND, "r2", "npu2")
+    _report(ws, BASE, "r1", {"01": 10.0, "02": 100.0}, "2026-11-26T01:00:00+00:00",
+            version=0, host="npu", soc="Ascend910B3")
+    _report(ws, CAND, "r2", {"01": 10.0, "02": 50.0}, "2026-11-26T02:00:00+00:00",
+            version=0, host="npu2", soc="Ascend910B3")
     est = _estimator(ws)
     assert est._case_bench_pair("Op", CAND, BASE) is None
-    _report(ws, BASE, "r3", {"01": 10.0, "02": 80.0}, "2026-11-26T03:00:00+00:00", version=0)
-    _on_host(ws, BASE, "r3", "npu2")
+    _report(ws, BASE, "r3", {"01": 10.0, "02": 80.0}, "2026-11-26T03:00:00+00:00",
+            version=0, host="npu2", soc="Ascend910B3")
     pair = est._case_bench_pair("Op", CAND, BASE)
     assert pair is not None and pair["runs_base"] == 1 and abs(pair["geo"] - (80 / 50) ** 0.5) < 1e-9
+
+
+def test_cross_host_profiler_pairs_on_same_soc_after_trying_same_host(tmp_path):
+    ws = tmp_path
+    _report(ws, BASE, "r1", {"01": 80.0, "02": 100.0}, "2026-11-26T01:00:00+00:00",
+            version=0, host="npu", soc="Ascend910B3", profiler={"01": 20.0})
+    _report(ws, CAND, "r2", {"01": 75.0, "02": 50.0}, "2026-11-26T02:00:00+00:00",
+            version=1, host="npu2", soc=" ascend910b3 ", profiler={"01": 10.0})
+    _report(ws, BASE, "r3", {"01": 90.0}, "2026-11-26T03:00:00+00:00",
+            version=1, host="npu2", soc="Ascend910B3")
+    est = _estimator(ws)
+    pair = est._case_bench_pair("Op", CAND, BASE)
+    assert pair["source"] == "profiler" and pair["cases"] == {"01": 2.0}
+    assert pair["runs_cand"] == pair["runs_base"] == 1
+
+    _report(ws, CAND, "r4", {"01": 60.0}, "2026-11-26T04:00:00+00:00",
+            version=1, host="npu2", soc="Ascend910B3")
+    pair = est._case_bench_pair("Op", CAND, BASE)
+    assert pair["source"] == "event" and pair["cases"] == {"01": 1.5}
+
+
+@pytest.mark.parametrize("soc,keys,profiler", [
+    ("Ascend910B2", KEYS, {"01": 10.0}),
+    (None, KEYS, {"01": 10.0}),
+    ("Ascend910B3", {**KEYS, "01": "different"}, {"01": 10.0}),
+    ("Ascend910B3", KEYS, {"02": 10.0}),
+])
+def test_cross_host_profiler_requires_matching_soc_inputs_and_cases(tmp_path, soc, keys, profiler):
+    _report(tmp_path, BASE, "r1", {"01": 80.0, "02": 100.0}, "2026-11-26T01:00:00+00:00",
+            version=0, host="npu", soc="Ascend910B3", profiler={"01": 20.0})
+    _report(tmp_path, CAND, "r2", {"01": 75.0, "02": 50.0}, "2026-11-26T02:00:00+00:00",
+            version=0, host="npu2", soc=soc, keys=keys, profiler=profiler)
+    assert _estimator(tmp_path)._case_bench_pair("Op", CAND, BASE) is None

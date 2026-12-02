@@ -2,6 +2,19 @@
 
 > 设计：[00-OVERVIEW.md](00-OVERVIEW.md) · 详细设计：[10-DETAILED-INDEX.md](10-DETAILED-INDEX.md) · v5.0 Glass Lab：[../v5/00-MASTER-PLAN.md](../v5/00-MASTER-PLAN.md)
 
+## 5.6.5 — 同 SoC 跨主机 Profiler 配对、防瞬时 `board=0.00` 门禁风暴、RE 尾部错误提取与 RESTORE 文案修复
+
+- **切换 NPU 主机（如 `npu → npu2`）后保留同 SoC 硬件 Profiler 估分配对**：
+  - `scheduler/estimator.py`：`_case_bench_pair()` 优先沿用同主机配对与 A/B 交替配对；仅当无可用同机基线时，新增同官方输入、同非空 SoC（如 `ascend910b3`）且**仅限 `profiler` 硬件任务计时**的跨主机兜底配对，彻底解决换机后 `case_map=unmapped` 题（如 `QuantScaleCalib`/`SgemmFp16Cube`）退回 `0 receipt(s)` 失明的问题（`event` 计时仍严格同机隔离）。
+- **消除队长排名缓存瞬时缺失引发的 `board=0.00` 门禁误放风暴**：
+  - `cli/opsb_core/services/board_refresh_service.py`：`current_board()` 在队长 `target` 一致且仅瞬时缺失 `team_id`/`team_name` 时复用已落盘的 `live-board-tbest.json`，不再把榜单清空为 `{}`。
+  - `scheduler/estimator.py`：`get_problem_ledger()` 记录 `_board_matched`，在 `best` 榜型下若榜单未匹配且无条目（`board-unknown`）而本地已有 `Pass` 回执时回落 `replayed_score`，防止瞬时 `board=0.00` 对旧 SHA 打出虚假高增益 `READY`。
+- **修复 `RE` 摘要截头隐藏真实 ACL 错误码**：
+  - `scheduler/case_bench.py`：`failure_detail()` 对多行日志反向匹配错误行（`RUN ERROR` / `ACL call failed` / `Traceback` / `SIGSEGV` 等）并从错误行起输出，无匹配时取尾部 200 字符，确保 `digest` 与压缩截断后仍保留关键错误码。
+- **修复 `[RESTORE]` 暂缓文案自相矛盾**：
+  - `scheduler/gate.py`：`BELOW_BEST_IN_RESTORE` 在 `UCB_vs_best >= floor` 时准确标注 `but restore-explore gate not met`，不再输出矛盾的 `UCB_vs_best=+2.93 < +1.90`。
+- App 版本为 `5.6.5` build `67`（`scheduler/*` 与 `board_refresh_service.py` 在独立子进程即时生效）。
+
 ## 5.6.4 — 消除守护进程热帧 CPU 飙高、SSH 255 断线报错、负均值门禁降级与校准回执防泛洪
 
 - **消除守护进程每秒全量扫描数千测试记录引发的 129% CPU 与 `/v1/stream/hot` 卡顿**：

@@ -501,6 +501,28 @@ def test_failures_reach_the_digest(device, monkeypatch):
     assert "01" in res["digest"]["hint"]
 
 
+def test_runtime_error_survives_failure_digest_truncation(tmp_path):
+    preamble = "DEVICE_US 721.1\n" + "Sample kernel completed successfully\n" * 14
+    error = "RUN ERROR: ACL call failed: 507035"
+    row = {"id": "01", "source": "official", "status": "RE", "detail": preamble + error}
+    assert bench.failure_detail(row)[:200] == error
+
+    report = {"title": "Op", "sha": "a" * 40, "selected": ["01"]}
+    doc = bench.build_digest(tmp_path, report, {"01": row})
+    assert doc["failures"][0]["detail"] == error
+    small = bench.shrink_digest(doc, limit=bench._size(doc) - 1)
+    assert small["failures"][0]["detail"] == error
+
+
+def test_failure_detail_uses_log_tail_when_no_error_line_matches():
+    plain = "mismatch in y\nexpected 1, got 2"
+    assert bench.failure_detail({"detail": plain}) == plain
+    log = "preamble\n" + "sample output\n" * 40 + "device exited with status 1\n"
+    tail = bench.failure_detail({"detail": log})
+    assert len(tail) <= 200 and tail.endswith("device exited with status 1")
+    assert "preamble" not in tail
+
+
 def test_digest_stays_under_two_kilobytes():
     doc = {
         "level": "standard", "suite_version": 3, "formal": True,

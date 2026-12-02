@@ -894,8 +894,9 @@ class ScoreEstimator:
 
     def _load_snapshot(self) -> dict[str, dict[str, Any]]:
         from cli.opsb_core.services.board_refresh_service import current_board
-        snap, _matched, scope = current_board(self.workspace, self.problems_meta)
+        snap, matched, scope = current_board(self.workspace, self.problems_meta)
         self._board_scope = scope
+        self._board_matched = bool(matched)
         return snap
 
     def _filtered_outcomes(self, title: str, as_of: datetime.datetime | None = None) -> list[dict[str, Any]]:
@@ -1088,8 +1089,10 @@ class ScoreEstimator:
             if raw_sc is None and board_status != "unranked":
                 board_status = "board-unknown"
             current_score = float(raw_sc) if isinstance(raw_sc, (int, float)) and board_status == "Pass" else 0.0
+            # Legacy unscoped snapshots may record the last failed receipt on a best board.
+            legacy_row = not getattr(self, "_board_scope", None) and "listed" not in snap_row
             if (board_mode == "best" and current_score == 0.0 and replayed_score > 0.0
-                    and not getattr(self, "_board_scope", None) and "listed" not in snap_row):
+                    and (not snap_row or legacy_row) and not getattr(self, "_board_matched", False)):
                 current_score = replayed_score
                 board_status = "Pass"
                 active_from_replay = replayed_best
@@ -1225,9 +1228,8 @@ class ScoreEstimator:
         and device host.
 
         Suite edits that leave the official cases alone (final-only variants) keep one group. Two
-        device hosts are two instruments (4.3.2), so a group is ``<pairing key>@<host>`` and a
-        candidate pairs with the board SHA only on a host both were measured on; a report that
-        predates the host field keeps the bare key.
+        device hosts are two instruments (4.3.2), so a group is ``<pairing key>@<host>`` for
+        same-host comparisons. A report that predates the host field keeps the bare key.
         """
         if not sha:
             return {}
@@ -1265,6 +1267,19 @@ class ScoreEstimator:
                 for doc in docs]
         return timing.minima_by_regime(kept)
 
+    @staticmethod
+    def _host_profiler_groups(groups: dict[str, list[dict[str, Any]]]):
+        """Profiler runs with a known SoC, grouped by inputs, SoC, and host, newest first."""
+        profiler_groups: dict[tuple[str, str, str], list[dict[str, Any]]] = {}
+        for docs in groups.values():
+            for doc in docs:
+                soc = str((doc.get("environment") or {}).get("soc") or "").strip().lower()
+                host = str(doc.get("host") or "")
+                if host and soc and timing.is_profiled_run(doc):
+                    profiler_groups.setdefault((pairing.pairing_key(doc), soc, host), []).append(doc)
+        return sorted(profiler_groups.items(), reverse=True,
+                      key=lambda group: max(d.get("finished_at") or "" for d in group[1]))
+
     def _case_bench_minima(self, title: str, sha: str | None, as_of: datetime.datetime | None = None,
                            key: str | None = None, source: str = "event"):
         """Best warm minimum per official case in one timing source over this SHA's formal,
@@ -1290,7 +1305,8 @@ class ScoreEstimator:
         SHAs (paired_timing; its arms alternate in one job, so drift between runs cancels); else
         same-regime event minima of separate runs (``event_clean`` vs ``event_clean``, or
         ``event_profiled`` vs ``event_profiled`` — never msprof-inflated ``event_us`` vs unprofiled
-        ``event_warm`` ``event_us``).
+        ``event_warm`` ``event_us``). Cross-host evidence is a fallback for hardware profiler runs
+        with identical official inputs and SoC.
         """
         if not cand_sha or not base_sha or cand_sha == base_sha:
             return None
@@ -1317,6 +1333,19 @@ class ScoreEstimator:
             return self._pair_summary(ratios, len(official) or len(ratios), rounds, rounds,
                                       paired=paired.get("run_id"), base_sha=base_sha,
                                       source=(paired.get("compare") or {}).get("source") or "event")
+        if not chosen:
+            base_profiler = self._host_profiler_groups(base_groups)
+            for (inputs, soc, host), cand_docs in self._host_profiler_groups(cand_groups):
+                cand_min = self._group_minima(cand_docs, "profiler")
+                for (base_inputs, base_soc, base_host), base_docs in base_profiler:
+                    if inputs != base_inputs or soc != base_soc or host == base_host:
+                        continue
+                    base_min = self._group_minima(base_docs, "profiler")
+                    if cand_min.keys() & base_min.keys():
+                        chosen = ("profiler", cand_min, base_min)
+                        break
+                if chosen:
+                    break
         if chosen is None:
             return None
         source, cand_min, base_min = chosen

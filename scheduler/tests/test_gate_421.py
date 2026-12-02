@@ -81,9 +81,19 @@ class BoardModeTest(unittest.TestCase):
         held = _verdict(est, mode="best", ledger=_ledger(best=59.56))
         self.assertFalse(held.approved)
         self.assertEqual(held.stages[1].code, "BELOW_BEST_IN_RESTORE")
+        self.assertIn("UCB_vs_best=-1.15 < +2.50", held.stages[1].reason)
         latest = _verdict(est, mode="latest", ledger=_ledger(best=59.56))
         self.assertTrue(latest.approved, latest.gate_reason)
         self.assertEqual(latest.stages[1].code, "LOW_GAIN_POSITIVE")
+
+    def test_restore_hold_reports_ucb_that_clears_the_floor(self) -> None:
+        est = _estimate(1.09, 4.0, current_score=57.32, estimated_score=58.41, ucb_delta=5.17)
+        held = _verdict(est, mode="best", ledger=_ledger(best=59.56), noise_floor_pts=1.90)
+        stage = held.stages[1]
+        self.assertFalse(held.approved)
+        self.assertEqual(stage.code, "BELOW_BEST_IN_RESTORE")
+        self.assertNotIn("< +1.90", stage.reason)
+        self.assertIn("UCB_vs_best=+2.93 >= +1.90 but restore-explore gate not met", stage.reason)
 
 
 class CircuitAdvisoryTest(unittest.TestCase):

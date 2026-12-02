@@ -1700,6 +1700,11 @@ class SubmissionGate:
                     },
                 )
             else:
+                ucb_reason = f"UCB_vs_best={ucb_vs_best:+.2f}"
+                if ucb_vs_best < floor:
+                    ucb_reason += f" < +{floor:.2f}"
+                else:
+                    ucb_reason += f" >= +{floor:.2f} but restore-explore gate not met"
                 s2 = StageResult(
                     stage="NOISE_FLOOR",
                     passed=False,
@@ -1707,7 +1712,7 @@ class SubmissionGate:
                     reason=(
                         f"In [RESTORE] regime (best={ref_best:.2f} vs board={estimate.current_score:.2f}): "
                         f"est={estimate.estimated_score:.2f} gives delta_vs_best={delta_vs_best:+.2f}, "
-                        f"UCB_vs_best={ucb_vs_best:+.2f} < +{floor:.2f}; "
+                        f"{ucb_reason}; "
                         f"holding to avoid eating cur->best delta"
                     ),
                     metrics={

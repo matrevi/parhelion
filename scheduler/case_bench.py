@@ -1095,12 +1095,24 @@ def baseline_comparison(ws, ledger, report, rows):
 
 
 DIGEST_LIMIT = 2048
+_ERROR_LINE = re.compile(
+    r"\b(?:RUN ERROR|ACL call failed|Traceback|\w*Error:|\w*Exception\b|SIGSEGV|Segmentation fault|"
+    r"Assertion|FATAL|Aborted|core dumped)", re.IGNORECASE,
+)
 
 
 def failure_detail(row):
-    """The device detail, or the first failing output check of a wrong answer."""
+    """The device error or log tail, or the first failing output check of a wrong answer."""
     if row.get("detail"):
-        return str(row["detail"])
+        detail = str(row["detail"])
+        lines = detail.splitlines()
+        if len(lines) > 1:
+            for i in range(len(lines) - 1, -1, -1):
+                if _ERROR_LINE.search(lines[i]):
+                    return "\n".join(lines[i:]).strip()
+            if len(detail) > 200:
+                return detail.rstrip()[-200:].lstrip()
+        return detail
     for name, check in (row.get("outputs") or {}).items():
         if isinstance(check, dict) and not check.get("pass", True):
             reason = check.get("reason") or {k: v for k, v in check.items() if k != "pass"}

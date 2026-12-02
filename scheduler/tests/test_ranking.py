@@ -34,6 +34,24 @@ def receipt(sid: str, title: str, sha: str, score: float, when: str, *, times: l
     return row
 
 
+def test_best_board_replays_pass_during_captain_ranking_cache_miss(tmp_path):
+    (tmp_path / "opsb.workspace.json").write_text(json.dumps({
+        "contest_id": "chem", "problems": [{"title": "Op"}, {"title": "Latest", "board_mode": "latest"}],
+    }))
+    journal(tmp_path, [receipt(title, title, A, 25, "2026-11-25T08:00:00Z") for title in ("Op", "Latest")])
+    evidence = tmp_path / "results/scoring-evidence"
+    evidence.mkdir()
+    (evidence / "ranking-captain.json").write_text(json.dumps({
+        "contest": ["public", "chem"], "account_id": "captain", "user_id": "user",
+    }))
+
+    estimator = ScoreEstimator(tmp_path)
+    ledger = estimator.get_problem_ledger("Op")
+    assert (ledger.board_status, ledger.current_score, ledger.active_board_sha) == ("Pass", 25, A)
+    latest = estimator.get_problem_ledger("Latest")
+    assert (latest.board_status, latest.current_score) == ("board-unknown", 0)
+
+
 def git(repo: pathlib.Path, *args: str) -> str:
     return subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True,
                           check=True).stdout.strip()

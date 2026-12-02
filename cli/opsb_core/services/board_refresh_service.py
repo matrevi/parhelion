@@ -161,7 +161,17 @@ def current_board(workspace: Path, problems: dict) -> tuple[dict, dict, dict]:
     scope = board_scope(workspace)
     payload = read_json(live_board_path(workspace), {}) or {}
     snapshot = {} if scope else read_json(workspace / "results/score-snapshot.json", {}) or {}
-    live = payload.get("problems", {}) if payload.get("scope", {}) == scope else {}
+    payload_scope = payload.get("scope", {})
+    scope_matches = payload_scope == scope
+    if (scope and not scope_matches and isinstance(payload_scope, dict)
+            and payload_scope.get("target") == scope.get("target")):
+        team_fields = ("team_id", "team_name")
+        # The captain target is stable while the ranking cache is temporarily unavailable.
+        scope_matches = (
+            any(scope.get(field) is None and payload_scope.get(field) for field in team_fields)
+            and all(scope.get(field) is None or scope[field] == payload_scope.get(field) for field in team_fields)
+        )
+    live = payload.get("problems", {}) if scope_matches else {}
     matched = {}
     for title, meta in problems.items():
         row = live.get(title) or {}
