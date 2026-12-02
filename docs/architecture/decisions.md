@@ -69,3 +69,11 @@ App 构建和 DMG 共用现有 `opsb_core.__version__`。打包器查询该值�
 当前本机 HTTP、SSE 和 MCP JSON-RPC 在标准库上自行组装。优先评估 Starlette 的路由、流响应与官方 MCP Python SDK 的传输能力。独立原型需回放 Swift 的 ETag、SSE 重连、worker 工具权限、响应上限、stdio 长等待及无额外常驻服务的打包启动。算净复杂度时包含部署和兼容适配，以及能实际删除的通用协议代码。[Starlette](https://starlette.dev/responses/)、[MCP Python SDK](https://py.sdk.modelcontextprotocol.io/run/asgi/)
 
 Temporal 与 Celery 分别提供耐久工作流和通用任务队列。评估点是判题提交崩溃恢复、次数幂等、人工介入和带来的部署成本。NPU 主机的独占锁、整题连续执行与单例 TLE 重排仍由设备端负责。OPA 可表达角色或静态权限；提交门禁优先统一同代估分、回执历史、试探回滚和派发配额的输入与判决。[Temporal](https://docs.temporal.io/durable-execution)、[Celery](https://docs.celeryq.dev/en/stable/getting-started/introduction.html)、[Open Policy Agent](https://www.openpolicyagent.org/docs)
+
+## 接受 · 控制端直达快速反馈和知识库
+
+CLI、MCP、工作区初始化与技能投影直接调用各领域的现行包。知识库 MCP 沿用统一的持久化、证据与角色规则，保留查询时补全模板文件的行为，历史数据按原格式读取。快速反馈保留已有的不可用响应契约。三个历史转发模块随调用方迁移后删除。
+
+## 接受 · 队列状态与手动派发共用日志判定
+
+队列视图和手动 drain 共用精确回执匹配、跳过记录和强制提交判断。共享结果按原始日志顺序返回。视图按候选归并卡片，手动预览在各自的显示和排序规则下统计原始待处理记录。自动派发与手动执行的选取和上传合并另开一批。
