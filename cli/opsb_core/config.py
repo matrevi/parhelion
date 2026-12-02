@@ -10,6 +10,7 @@ import re
 import secrets
 import shutil
 import sys
+import tempfile
 import threading
 import time
 from pathlib import Path
@@ -414,10 +415,13 @@ def resolve_python_exe(workspace: Path | None = None) -> str:
 
 class ConfigRepository:
     @staticmethod
-    def load() -> dict[str, Any]:
-        ensure_parhelion_migrated()
+    def load(*, isolated_home: Path | None = None) -> dict[str, Any]:
+        """Read defaults and overrides. An isolated home skips migration and workspace discovery."""
+        if isolated_home is None:
+            ensure_parhelion_migrated()
+        home = isolated_home if isolated_home is not None else _resolve_parhelion_home()
         cfg = json.loads(json.dumps(DEFAULT_CONFIG))
-        raw = read_json(_resolve_parhelion_home() / "config.json")
+        raw = read_json(home / "config.json")
         if isinstance(raw, dict):
             for k, v in raw.items():
                 if k in ("scheduler", "collective_memory") and isinstance(v, dict):
@@ -427,7 +431,7 @@ class ConfigRepository:
 
         ws_list = [str(w) for w in (cfg.get("workspaces") or []) if str(w).strip()]
         active = str(cfg.get("active_workspace") or "").strip()
-        if not active:
+        if not active and isolated_home is None:
             detected = discover_default_workspace()
             if detected is not None:
                 active = str(detected)
@@ -438,19 +442,21 @@ class ConfigRepository:
         return cfg
 
     @staticmethod
-    def save(cfg: dict[str, Any]) -> None:
-        ph = _resolve_parhelion_home()
+    def save(cfg: dict[str, Any], *, home: Path | None = None) -> None:
+        ph = home if home is not None else _resolve_parhelion_home()
         ph.mkdir(mode=0o700, parents=True, exist_ok=True)
         cfg_path = ph / "config.json"
-        tmp = cfg_path.with_name(f".{cfg_path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+        # config.json carries SSH hosts and workspace paths. The temporary file
+        # is private from creation, and concurrent writers get distinct paths.
+        tmp = tempfile.NamedTemporaryFile(
+            mode="w", encoding="utf-8", dir=ph, prefix=".config.json.", suffix=".tmp", delete=False,
+        )
         try:
-            tmp.write_text(json.dumps(cfg, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-            # config.json carries SSH hosts and workspace paths; the migration table sets it
-            # to 0600, so every later save must keep that instead of falling back to umask.
-            os.chmod(tmp, 0o600)
-            os.replace(tmp, cfg_path)
+            with tmp:
+                tmp.write(json.dumps(cfg, indent=2, ensure_ascii=False) + "\n")
+            os.replace(tmp.name, cfg_path)
         finally:
-            tmp.unlink(missing_ok=True)
+            Path(tmp.name).unlink(missing_ok=True)
 
     @staticmethod
     def resolve_workspace(explicit: str | None, cfg: dict[str, Any]) -> Path:

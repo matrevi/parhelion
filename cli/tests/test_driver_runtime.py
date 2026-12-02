@@ -17,6 +17,7 @@ from unittest import mock
 
 import pytest
 
+from opsb_core import config
 from opsb_core.commands.driver_mcp_cmd import register_driver_and_mcp_subcommands  # noqa: E402
 from opsb_core.drivers import (  # noqa: E402
     AcpSessionClient,
@@ -41,6 +42,7 @@ from opsb_core.drivers import (  # noqa: E402
     select_active_driver,
     sessions_file_path,
 )
+from opsb_core.drivers.base import load_parhelion_config
 
 
 def _make_git_workspace(tmp_path: Path) -> tuple[Path, Path]:
@@ -81,6 +83,26 @@ def isolated_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setenv("CODEX_HOME", str(codex_home))
     monkeypatch.setenv("GEMINI_HOME", str(gemini_home))
     return p_home
+
+
+def test_driver_config_override_uses_private_store_without_workspace_discovery(isolated_env: Path, monkeypatch):
+    monkeypatch.setattr(config, "discover_default_workspace", lambda: isolated_env.parent / "other-workspace")
+    assert load_parhelion_config()["active_workspace"] == ""
+    assert not isolated_env.exists()
+
+    isolated_env.mkdir()
+    cfg_path = isolated_env / "config.json"
+    cfg_path.write_text(
+        '{"active_driver": "codex", "collective_memory": {"enabled": false}}', encoding="utf-8",
+    )
+    cfg = load_parhelion_config()
+    assert get_active_driver_kind(cfg) == "codex"
+    assert cfg["collective_memory"] == {**config.DEFAULT_CONFIG["collective_memory"], "enabled": False}
+
+    select_active_driver("pi")
+    assert get_active_driver_kind() == "pi"
+    assert cfg_path.stat().st_mode & 0o777 == 0o600
+    assert not list(isolated_env.glob("*.tmp"))
 
 
 def test_discover_all_six_drivers_mocked(isolated_env: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
