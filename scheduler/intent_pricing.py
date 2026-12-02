@@ -45,7 +45,7 @@ def probe_budget(workspace: pathlib.Path, title: str, config: Any, outcomes: lis
                  as_of: datetime.datetime | None = None, exclude_sha: str = "",
                  used_override: int | None = None) -> dict[str, Any]:
     """Judged plus in-flight probes of this problem inside the rolling window (quota is unrelated)."""
-    from .submit_intent import _read_jsonl, queue_rows, receipt_intent  # readers live with the decisions
+    from .submit_intent import queue_rows, receipt_intent
 
     hours, limit = float(config.probe_window_hours), int(config.probe_per_window)
     start = _window_start(as_of, hours)
@@ -64,7 +64,7 @@ def probe_budget(workspace: pathlib.Path, title: str, config: Any, outcomes: lis
                 continue
             judged += 1
         done = {(str(o.get("title") or ""), _short(o.get("sha")), str(o.get("queued_at") or ""))
-                for o in _read_jsonl(pathlib.Path(workspace) / "results" / "submit-queue-outcome.jsonl")}
+                for o in receipts.journal_rows(receipts.ledger_path(workspace))}
         in_flight = 0
         for rec in queue_rows(workspace):
             if str(rec.get("title") or "") != title:

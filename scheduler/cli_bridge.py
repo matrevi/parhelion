@@ -57,25 +57,11 @@ def _utc_now() -> str:
     return datetime.datetime.now(datetime.timezone.utc).isoformat()
 
 
-def _read_jsonl(path: pathlib.Path) -> list[dict[str, Any]]:
-    if not path.is_file():
-        return []
-    out: list[dict[str, Any]] = []
-    for line in path.read_text(errors="replace").splitlines():
-        if line.strip():
-            try:
-                out.append(json.loads(line))
-            except ValueError:
-                continue
-    return out
-
-
 def _pending_queue_row(workspace: pathlib.Path, title: str, sha: str) -> dict[str, Any] | None:
     """The queue row of (title, sha) still waiting for a verdict, if any: when queued and how."""
-    results = workspace / "results"
     finished = {(o.get("title"), (o.get("sha") or "")[:7], o.get("queued_at"))
-                for o in _read_jsonl(results / "submit-queue-outcome.jsonl")}
-    rows = [q for q in _read_jsonl(results / "submit-queue.jsonl")
+                for o in receipts.journal_rows(receipts.ledger_path(workspace))}
+    rows = [q for q in submit_intent.queue_rows(workspace)
             if q.get("title") == title and (q.get("sha") or "")[:7] == sha[:7]
             and (title, sha[:7], q.get("queued_at")) not in finished]
     if not rows:
@@ -513,7 +499,7 @@ class SchedulerEngine:
     def build_submit_queue_view(self, limit_history: int = 25, *, quota: QuotaStatus | None = None) -> list[dict[str, Any]]:
         """Build unified `submit_queue` items with canonical `status_tag` and gate telemetry."""
         results = self.workspace / "results"
-        q_rows = _read_jsonl(results / "submit-queue.jsonl")
+        q_rows = submit_intent.queue_rows(self.workspace)
         outcomes = self.estimator.outcomes
         skipped_short = self._skipped_short_map()
         history_cache = _QueueViewCache(self.state_dir / "history_est_cache.json", 250)
@@ -965,12 +951,12 @@ class SchedulerEngine:
         grace = float(sched.get("auto_request_grace_sec") or 120)
         now = datetime.datetime.now(datetime.timezone.utc)
         results = self.workspace / "results"
-        outcomes = _read_jsonl(results / "submit-queue-outcome.jsonl")
+        outcomes = receipts.journal_rows(receipts.ledger_path(self.workspace))
         if queue is not None:
             busy = {item.get("title") for item in queue if item.get("kind") == "pending"}
         else:
             finished_claims = {(o.get("title"), o.get("sha"), o.get("queued_at")) for o in outcomes}
-            busy = {q.get("title") for q in _read_jsonl(results / "submit-queue.jsonl")
+            busy = {q.get("title") for q in submit_intent.queue_rows(self.workspace)
                     if (q.get("title"), q.get("sha"), q.get("queued_at")) not in finished_claims}
         for o in outcomes:
             done = _parse_iso(o.get("finished_at"))
@@ -1286,7 +1272,6 @@ class SchedulerEngine:
         """Single-consumer WSPT priority drain loop over `results/submit-queue.jsonl`."""
         while True:
             self.refresh_models()
-            q_path = self.workspace / "results" / "submit-queue.jsonl"
 
             outcomes = self.estimator.outcomes
             skipped_short = self._skipped_short_map()
@@ -1304,7 +1289,7 @@ class SchedulerEngine:
             }
 
             raw_pending: list[dict[str, Any]] = []
-            for rec in _read_jsonl(q_path):
+            for rec in submit_intent.queue_rows(self.workspace):
                 t = rec.get("title", "")
                 csha = resolve_sha(self.workspace, t, rec.get("sha")).lower()
                 q_at = rec.get("queued_at")

@@ -332,6 +332,21 @@ class AtomicIOAndCorruptGuardTest(unittest.TestCase):
 
 
 class StateMachineAndOrderingTest(unittest.TestCase):
+    def test_pending_queue_view_skips_non_object_journal_lines(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            ws = pathlib.Path(td)
+            results = ws / "results"
+            results.mkdir()
+            sha = "a" * 40
+            settled = {"title": "Op", "sha": sha, "queued_at": "first"}
+            pending = {**settled, "queued_at": "second", "intent": "restore", "note": "retry"}
+            (results / "submit-queue-outcome.jsonl").write_text("null\n[]\n" + json.dumps(settled) + "\n")
+            (results / "submit-queue.jsonl").write_text("broken\n42\n" + json.dumps(settled) + "\n"
+                                                      + json.dumps(pending) + "\n")
+            self.assertEqual(cli_bridge._pending_queue_row(ws, "Op", sha), {
+                "queued_at": "second", "forced": False, "note": "retry", "status": "waiting in the submit queue",
+            })
+
     def test_submit_queue_reuses_disk_caches_and_refreshes_on_evidence_or_config_changes(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             root = pathlib.Path(td)

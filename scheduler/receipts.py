@@ -26,7 +26,8 @@ from __future__ import annotations
 import json
 import math
 import pathlib
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
+from types import MappingProxyType
 from typing import Any
 
 SCHEMA = 1
@@ -212,15 +213,15 @@ def canonical(
     return [row for row in slots if row is not None]
 
 
-_ROWS: dict[str, tuple[tuple[int, int], list[dict[str, Any]]]] = {}
+_ROWS: dict[pathlib.Path, tuple[tuple[int, int, int, int], tuple[Mapping[str, Any], ...]]] = {}
 
 
-def read_rows(path: pathlib.Path) -> list[dict[str, Any]]:
-    """Every JSON object line of the journal (parsed once per file version; callers get copies)."""
+def journal_rows(path: pathlib.Path) -> tuple[Mapping[str, Any], ...]:
+    """Read the queue or receipt journal in file order, with read-only top-level rows."""
     try:
         stat = path.stat()
-        sig = (stat.st_mtime_ns, stat.st_size)
-        hit = _ROWS.get(str(path))
+        sig = (stat.st_dev, stat.st_ino, stat.st_mtime_ns, stat.st_size)
+        hit = _ROWS.get(path)
         if hit is None or hit[0] != sig:
             lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
             rows = []
@@ -230,11 +231,16 @@ def read_rows(path: pathlib.Path) -> list[dict[str, Any]]:
                 except ValueError:
                     continue
                 if isinstance(row, dict):
-                    rows.append(row)
-            _ROWS[str(path)] = hit = (sig, rows)
+                    rows.append(MappingProxyType(row))
+            _ROWS[path] = hit = (sig, tuple(rows))
     except OSError:
-        return []
-    return [dict(row) for row in hit[1]]
+        return ()
+    return hit[1]
+
+
+def read_rows(path: pathlib.Path) -> list[dict[str, Any]]:
+    """Copy the raw rows for callers that need writable dictionaries."""
+    return [dict(row) for row in journal_rows(path)]
 
 
 def ledger_path(workspace: pathlib.Path) -> pathlib.Path:

@@ -4,6 +4,7 @@ from __future__ import annotations
 import dataclasses
 import datetime
 import json
+import os
 import pathlib
 import subprocess
 import sys
@@ -421,6 +422,29 @@ class OpeningWindowTest(unittest.TestCase):
 
 
 class CalibrationExclusionTest(unittest.TestCase):
+    def test_queue_lookup_tracks_journal_replacement_and_keeps_exact_claim_priority(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            ws, title, sha = _make_workspace(pathlib.Path(td))
+            queue = submit_intent.queue_path(ws)
+            first = {"title": title, "sha": sha, "queued_at": "1", "force": True, "intent": "probe"}
+            second = {**first, "queued_at": "2", "force": False, "intent": "restore"}
+            queue.write_text("".join(json.dumps(row) + "\n" for row in (first, second)))
+            historical = {"title": title, "sha": sha, "queued_at": "1"}
+            self.assertEqual(submit_intent.calibration_marks(ws, historical), {"excluded": True, "intent": "probe"})
+            fallback = {"title": title, "sha": sha}
+            self.assertEqual(submit_intent.calibration_marks(ws, fallback), {"excluded": False, "intent": "restore"})
+
+            version = queue.stat()
+            replacement = queue.with_suffix(".new")
+            replacement.write_text("".join(json.dumps({**row, "sha": BASE}) + "\n" for row in (first, second)))
+            os.utime(replacement, ns=(version.st_atime_ns, version.st_mtime_ns))
+            replacement.replace(queue)
+            updated = queue.stat()
+            self.assertEqual((updated.st_mtime_ns, updated.st_size), (version.st_mtime_ns, version.st_size))
+            self.assertEqual(submit_intent.calibration_marks(ws, historical), {"excluded": False, "intent": "exploit"})
+            self.assertEqual(submit_intent.calibration_marks(ws, {**historical, "sha": BASE}),
+                             {"excluded": True, "intent": "probe"})
+
     def test_forced_receipts_leave_the_estimator_residuals(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             forced = _pass_row(BASE, 55.0, when="2026-11-20T00:00:00Z", force=True)

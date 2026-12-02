@@ -21,8 +21,8 @@ from __future__ import annotations
 
 import dataclasses
 import datetime
-import json
 import pathlib
+from collections.abc import Mapping, Sequence
 from typing import Any
 
 from . import receipts
@@ -38,7 +38,9 @@ RESTORE_CODE = "RESTORE_INTENT"
 RESTORE_AFTER_FAILURE = frozenset({"Wrong Answer", "Runtime Error", "Time Limit Exceeded",
                                    "Compile Error", "Memory Limit Exceeded", "System Error", "Fail"})
 
-_QUEUE_CACHE: dict[str, tuple[tuple[int, int], list[dict[str, Any]]]] = {}
+_QUEUE_BY_COMMIT: dict[pathlib.Path, tuple[
+    tuple[Mapping[str, Any], ...], dict[tuple[str, str], list[Mapping[str, Any]]]
+]] = {}
 
 
 def normalize_intent(raw: Any) -> str:
@@ -47,29 +49,6 @@ def normalize_intent(raw: Any) -> str:
     if text not in INTENTS:
         raise ValueError(f"intent must be one of {', '.join(INTENTS)}, not {text!r}")
     return text
-
-
-def _read_jsonl(path: pathlib.Path) -> list[dict[str, Any]]:
-    try:
-        stat = path.stat()
-    except OSError:
-        return []
-    hit = _QUEUE_CACHE.get(str(path))
-    if hit and hit[0] == (stat.st_mtime_ns, stat.st_size):
-        return hit[1]
-    rows: list[dict[str, Any]] = []
-    try:
-        for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
-            try:
-                row = json.loads(line)
-            except ValueError:
-                continue
-            if isinstance(row, dict):
-                rows.append(row)
-    except OSError:
-        return []
-    _QUEUE_CACHE[str(path)] = ((stat.st_mtime_ns, stat.st_size), rows)
-    return rows
 
 
 def _short(sha: Any) -> str:
@@ -86,7 +65,20 @@ def queue_path(workspace: pathlib.Path) -> pathlib.Path:
 
 
 def queue_rows(workspace: pathlib.Path) -> list[dict[str, Any]]:
-    return _read_jsonl(queue_path(workspace))
+    return receipts.read_rows(queue_path(workspace))
+
+
+def _queue_for_commit(workspace: pathlib.Path, title: str, short: str) -> Sequence[Mapping[str, Any]]:
+    path = queue_path(workspace)
+    rows = receipts.journal_rows(path)
+    hit = _QUEUE_BY_COMMIT.get(path)
+    if hit is None or hit[0] is not rows:
+        by_commit: dict[tuple[str, str], list[Mapping[str, Any]]] = {}
+        for row in rows:
+            key = (str(row.get("title") or ""), _short(row.get("sha")))
+            by_commit.setdefault(key, []).append(row)
+        _QUEUE_BY_COMMIT[path] = hit = (rows, by_commit)
+    return hit[1].get((title, short), ())
 
 
 def queued_intent(workspace: pathlib.Path, title: str, sha: str) -> str:
@@ -99,13 +91,11 @@ def queued_intent(workspace: pathlib.Path, title: str, sha: str) -> str:
     if not short:
         return ""
     done = {(str(o.get("title") or ""), _short(o.get("sha")), str(o.get("queued_at") or ""))
-            for o in _read_jsonl(pathlib.Path(workspace) / "results" / "submit-queue-outcome.jsonl")}
+            for o in receipts.journal_rows(receipts.ledger_path(workspace))}
     found = ""
-    for rec in queue_rows(workspace):
+    for rec in _queue_for_commit(workspace, title, short):
         intent = str(rec.get("intent") or "").strip().lower()
-        if not intent or intent not in INTENTS or str(rec.get("title") or "") != title:
-            continue
-        if _short(rec.get("sha")) != short:
+        if intent not in INTENTS:
             continue
         if (title, short, str(rec.get("queued_at") or "")) in done:
             continue
@@ -135,9 +125,9 @@ def receipt_intent(workspace: pathlib.Path, row: dict[str, Any]) -> str:
     title, short = str(row.get("title") or ""), _short(row.get("sha"))
     queued_at = str(row.get("queued_at") or "")
     best = ""
-    for rec in queue_rows(workspace):
+    for rec in _queue_for_commit(workspace, title, short):
         intent = str(rec.get("intent") or "").strip().lower()
-        if intent not in INTENTS or str(rec.get("title") or "") != title or _short(rec.get("sha")) != short:
+        if intent not in INTENTS:
             continue
         if queued_at and str(rec.get("queued_at") or "") == queued_at:
             return intent
@@ -156,15 +146,11 @@ def forced(row: dict[str, Any], workspace: pathlib.Path | None = None) -> bool:
     if workspace is None:
         return False
     title, short, queued_at = str(row.get("title") or ""), _short(row.get("sha")), str(row.get("queued_at") or "")
-    matched, all_forced = [], True
-    for rec in queue_rows(workspace):
-        if str(rec.get("title") or "") != title or _short(rec.get("sha")) != short:
-            continue
+    matched = _queue_for_commit(workspace, title, short)
+    for rec in matched:
         if queued_at and str(rec.get("queued_at") or "") == queued_at:
             return bool(rec.get("force"))
-        matched.append(bool(rec.get("force")))
-        all_forced = all_forced and bool(rec.get("force"))
-    return bool(matched) and all_forced
+    return bool(matched) and all(rec.get("force") for rec in matched)
 
 
 def calibration_marks(workspace: pathlib.Path, row: dict[str, Any], *,
