@@ -8,8 +8,11 @@ what the ``rules`` report view answers inside its byte budget.
 from __future__ import annotations
 
 import json
+import os
 import sys
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from threading import Barrier
 
 import pytest
 
@@ -19,10 +22,11 @@ for path in (str(CLI_DIR), str(ROOT)):
     if path not in sys.path:
         sys.path.insert(0, path)
 
+from opsb_core.config import ConfigRepository, judge_reconstruct_latest_enabled  # noqa: E402
 from opsb_core.mcp.tools import call_tool  # noqa: E402
 from opsb_core.mcp import handlers_report  # noqa: E402
 from opsb_core.services import judge_rules  # noqa: E402
-from opsb_core.services.judge_score_fetch import reconstruct_timing_score  # noqa: E402
+from opsb_core.services.judge_score_fetch import atomic_write_json, reconstruct_timing_score  # noqa: E402
 from opsb_core.services.sync_reconciler import _best_score_bound  # noqa: E402
 from scheduler import receipts  # noqa: E402
 
@@ -123,6 +127,46 @@ def test_save_writes_only_when_the_content_changes(tmp_path: Path) -> None:
     assert changed["saved"] is True
     assert judge_rules.load(ws, "Op")["ranking_submission_mode"] == "best"
     assert judge_rules.board_modes(ws) == {"Op": "best"}
+
+
+def test_concurrent_rule_saves_use_distinct_temporary_files(tmp_path: Path, monkeypatch) -> None:
+    target = judge_rules.path_for(tmp_path, "Op")
+    replace = os.replace
+    both_writers = Barrier(2)
+    temporary_paths = []
+
+    def wait_before_replace(source, destination):
+        if Path(destination) == target:
+            temporary_paths.append(Path(source))
+            both_writers.wait(timeout=5)
+        return replace(source, destination)
+
+    def save_revision(revision):
+        return judge_rules.save(tmp_path, "Op", dict(RULE, judge_revision=revision), fetched_at=FETCHED)
+
+    monkeypatch.setattr(os, "replace", wait_before_replace)
+    with ThreadPoolExecutor(max_workers=2) as writers:
+        results = list(writers.map(save_revision, (8, 9)))
+    assert all(result["saved"] for result in results)
+    assert len(set(temporary_paths)) == 2
+    assert judge_rules.load(tmp_path, "Op") in [result["snapshot"] for result in results]
+    assert not any(path.exists() for path in temporary_paths)
+
+
+def test_snapshot_publish_retains_legacy_encoding_and_cleans_up_failed_replace(tmp_path: Path, monkeypatch) -> None:
+    target = tmp_path / "results" / "score-snapshot.json"
+    atomic_write_json(target, {"卷积": float("nan")})
+    previous = '{\n  "卷积": NaN\n}\n'.encode()
+    assert target.read_bytes() == previous
+
+    def fail_replace(_source, _destination):
+        raise OSError("fixture replace failure")
+
+    monkeypatch.setattr(os, "replace", fail_replace)
+    with pytest.raises(OSError, match="fixture replace failure"):
+        atomic_write_json(target, {"卷积": 12.5})
+    assert target.read_bytes() == previous
+    assert not list(target.parent.glob(".*.tmp"))
 
 
 def test_refresh_reports_the_problems_it_could_not_read(tmp_path: Path, monkeypatch) -> None:
@@ -234,9 +278,10 @@ def test_reconstruct_replays_latest_against_the_judge_score() -> None:
     assert out["formula"] == "judge_log1p5_mean" and out["case_count"] == 3
 
 
-def test_reconstruct_latest_can_be_switched_off(monkeypatch) -> None:
+def test_reconstruct_latest_can_be_switched_off(tmp_path: Path, monkeypatch) -> None:
     detail, rule, ranking = _replay_fixture("latest")
-    monkeypatch.setattr(judge_rules, "reconstruct_latest_enabled", lambda cfg=None: False)
+    monkeypatch.setenv("PARHELION_HOME", str(tmp_path))
+    (tmp_path / "config.json").write_text('{"judge":{"reconstruct_latest":false}}', encoding="utf-8")
     assert reconstruct_timing_score(detail, rule, ranking) is None
     rule["ranking_submission_mode"] = "best"  # the 4.2.1 path is untouched by the switch
     assert (reconstruct_timing_score(detail, rule, ranking) or {}).get("score") is not None
@@ -258,11 +303,22 @@ def test_reconstruct_latest_keeps_every_other_precondition(monkeypatch) -> None:
 
 
 def test_reconstruct_latest_switch_reads_the_config() -> None:
-    assert judge_rules.reconstruct_latest_enabled({}) is True
-    assert judge_rules.reconstruct_latest_enabled({"judge": {}}) is True
-    assert judge_rules.reconstruct_latest_enabled({"judge": {"reconstruct_latest": True}}) is True
-    assert judge_rules.reconstruct_latest_enabled({"judge": {"reconstruct_latest": False}}) is False
-    assert judge_rules.reconstruct_latest_enabled({"judge": "not-a-block"}) is True
+    assert judge_rules.reconstruct_latest_enabled is judge_reconstruct_latest_enabled
+    assert judge_reconstruct_latest_enabled({}) is True
+    assert judge_reconstruct_latest_enabled({"judge": {}}) is True
+    assert judge_reconstruct_latest_enabled({"judge": {"reconstruct_latest": True}}) is True
+    assert judge_reconstruct_latest_enabled({"judge": {"reconstruct_latest": False}}) is False
+    assert judge_reconstruct_latest_enabled({"judge": "not-a-block"}) is True
+
+
+def test_latest_score_replay_uses_default_when_config_loading_fails(monkeypatch) -> None:
+    detail, rule, ranking = _replay_fixture()
+
+    def unreadable():
+        raise OSError("fixture config is unreadable")
+
+    monkeypatch.setattr(ConfigRepository, "load", staticmethod(unreadable))
+    assert reconstruct_timing_score(detail, rule, ranking)["score"] == ranking["rows"][0]["score"]
 
 
 def test_best_score_bound_stays_best_only() -> None:

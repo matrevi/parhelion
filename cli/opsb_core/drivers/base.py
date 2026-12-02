@@ -13,6 +13,7 @@ from typing import Any, Callable
 
 from .. import config as _cfg
 from .. import worker_sandbox
+from . import session_store
 from .macos_gui import (
     PARHELION_SKILLS_SUBDIR,
     build_parhelion_mcp_command,
@@ -25,20 +26,12 @@ from .macos_gui import (
     stage_brief_and_clipboard,
     write_mcp_json_file,
 )
-
-
-def resolve_parhelion_home() -> Path:
-    """Resolve active PARHELION_HOME dynamically (honors env overrides in tests)."""
-    override = os.environ.get("PARHELION_HOME") or os.environ.get("OPSB_HOME")
-    return Path(override).expanduser().resolve() if override else _cfg.PARHELION_HOME
-
-
-def resolve_workspace_data_dir(workspace: Path | str) -> Path:
-    return resolve_parhelion_home() / "workspaces" / _cfg.workspace_id(workspace)
-
-
-def resolve_workspace_state_dir(workspace: Path | str) -> Path:
-    return resolve_workspace_data_dir(workspace) / "state"
+from .session_store import (
+    SessionRecord as SessionRecord,
+    resolve_parhelion_home as resolve_parhelion_home,
+    resolve_workspace_data_dir as resolve_workspace_data_dir,
+    resolve_workspace_state_dir as resolve_workspace_state_dir,
+)
 
 
 def resolve_workspace_driver_dir(workspace: Path | str, kind: str) -> Path:
@@ -54,26 +47,13 @@ def load_parhelion_config() -> dict[str, Any]:
     ph = resolve_parhelion_home()
     if ph == _cfg.PARHELION_HOME:
         return _cfg.ConfigRepository.load()
-    cfg = _cfg._merge_config(_cfg.read_json(ph / "config.json"))
-    ws_list = [str(w) for w in (cfg.get("workspaces") or []) if str(w).strip()]
-    active = str(cfg.get("active_workspace") or "").strip()
-    if active and active not in ws_list:
-        ws_list.insert(0, active)
-    cfg["active_workspace"], cfg["workspaces"] = active, ws_list
-    return cfg
+    return _cfg.ConfigRepository.load(isolated_home=ph)
 
 
 def save_parhelion_config(cfg: dict[str, Any]) -> None:
     """Persist config.json atomically respecting runtime PARHELION_HOME overrides."""
     ph = resolve_parhelion_home()
-    if ph == _cfg.PARHELION_HOME:
-        _cfg.ConfigRepository.save(cfg)
-        return
-    ph.mkdir(mode=0o700, parents=True, exist_ok=True)
-    cfg_path = ph / "config.json"
-    tmp = cfg_path.with_suffix(".tmp")
-    tmp.write_text(json.dumps(cfg, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-    os.replace(tmp, cfg_path)
+    _cfg.ConfigRepository.save(cfg, home=ph if ph != _cfg.PARHELION_HOME else None)
 
 
 def which_binary(candidates: tuple[str, ...] | list[str]) -> str:
@@ -121,54 +101,6 @@ class DriverDiagnostic:
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
-
-
-@dataclass
-class SessionRecord:
-    session_id: str
-    driver: str
-    workspace: str
-    problem: str
-    worktree: str
-    native_session_id: str
-    status: str
-    pid: int | None
-    created_at: str
-    updated_at: str
-    brief_preview: str
-    launch_mode: str = "headless"
-    deep_link: str = ""
-    project_id: str = ""
-    brief_path: str = ""
-    observed_steps: int = 0
-    tokens_used: int = 0
-    #: 4.4.8: why the session ended (first 300 chars), ``provider`` when it was a provider fault
-    #: (``provider-resumed`` once the platform relaunched it), and whether ``--resume`` reloaded the
-    #: old conversation (``loaded``) or fell back to a fresh session with a handoff (``fresh``).
-    error: str = ""
-    fault: str = ""
-    resume: str = ""
-
-    def to_dict(self) -> dict[str, Any]:
-        return asdict(self)
-
-    @classmethod
-    def from_dict(cls, data: dict[str, Any]) -> SessionRecord:
-        return cls(
-            session_id=str(data.get("session_id") or ""), driver=str(data.get("driver") or ""),
-            workspace=str(data.get("workspace") or ""), problem=str(data.get("problem") or ""),
-            worktree=str(data.get("worktree") or ""), native_session_id=str(data.get("native_session_id") or ""),
-            status=str(data.get("status") or "idle"),
-            pid=int(data["pid"]) if data.get("pid") is not None else None,
-            created_at=str(data.get("created_at") or ""), updated_at=str(data.get("updated_at") or ""),
-            brief_preview=str(data.get("brief_preview") or ""),
-            launch_mode=str(data.get("launch_mode") or "headless"),
-            deep_link=str(data.get("deep_link") or ""), project_id=str(data.get("project_id") or ""),
-            brief_path=str(data.get("brief_path") or ""),
-            observed_steps=int(data.get("observed_steps") or 0), tokens_used=int(data.get("tokens_used") or 0),
-            error=str(data.get("error") or ""), fault=str(data.get("fault") or ""),
-            resume=str(data.get("resume") or ""),
-        )
 
 
 #: The problem label of the contest-wide orchestrator session (``opsb driver launch ALL``).
@@ -242,8 +174,6 @@ class BaseDriver(ABC):
         self, workspace: Path, problem: str, worktree: Path, brief: str, mode: str = "background",
         resume_id: str | None = None, dry_run: bool = False, preseed_thread: bool = False,
     ) -> SessionRecord:
-        from .session_store import save_session
-
         ws, wt = workspace.expanduser().resolve(), worktree.expanduser().resolve()
         norm_mode = "dry-run" if mode in ("dry-run", "dry_run") else mode
         if norm_mode not in ("dry-run", "headless", "background", "gui"):
@@ -304,7 +234,7 @@ class BaseDriver(ABC):
             native_session_id=native_id, status=status, pid=pid, created_at=now_iso, updated_at=now_iso,
             brief_preview=brief.strip().replace("\n", " ")[:180], launch_mode=launch_mode, brief_path=str(brief_path),
         )
-        save_session(ws, record)
+        session_store.save_session(ws, record)
         self.last_launch_meta = {
             "mode": norm_mode, "launch_mode": launch_mode, "dry_run": is_dry, "command": cmd, "env": env_overrides,
             "mcp_config_path": str(mcp_cfg_path), "log_path": str(log_path), "worktree": str(wt),
@@ -317,8 +247,6 @@ class BaseDriver(ABC):
         status: str, launch_mode: str, url: str, project_id: str, brief_path: Path,
         copied: bool, dry_run: bool, mcp_config_path: str | None, sync_res: dict[str, Any],
     ) -> SessionRecord:
-        from .session_store import save_session
-
         now_iso = _cfg.utc_now().isoformat()
         record = SessionRecord(
             session_id=session_id, driver=self.kind, workspace=str(ws), problem=problem, worktree=str(wt),
@@ -326,7 +254,7 @@ class BaseDriver(ABC):
             brief_preview=brief.strip().replace("\n", " ")[:180], launch_mode=launch_mode,
             deep_link=url, project_id=project_id, brief_path=str(brief_path),
         )
-        save_session(ws, record)
+        session_store.save_session(ws, record)
         self.last_launch_meta = {
             "mode": "gui", "launch_mode": launch_mode, "dry_run": dry_run, "command": ["open", url], "env": {},
             "mcp_config_path": mcp_config_path, "log_path": str(resolve_session_logs_dir() / f"{session_id}.jsonl"),

@@ -4,12 +4,15 @@ Native macOS SwiftUI telemetry & Bayesian submission supervisor + modular `opsb`
 
 ## Architecture
 
+See the [architecture map and incremental refactoring log](docs/architecture/README.md).
+
 Parhelion is a standalone, workspace-agnostic macOS application. All user configuration, credentials, per-workspace benchmark specs, scheduler runtime state, and cross-contest breakthroughs live cleanly under `~/.parhelion/` (`PARHELION_HOME`), never inside the application repository or `.app` bundle.
 
 ```text
 parhelion/
 ├── Package.swift                      # SwiftPM macOS 14+ App (`Parhelion`)
-├── Sources/Parhelion/                 # Native SwiftUI UI (App, Core, Domain, DesignSystem, Features)
+├── sources/parhelion/                 # Native SwiftUI implementation
+├── tests/parhelion_tests/             # SwiftPM tests
 ├── scripts/
 │   ├── generate_icon.swift            # CoreGraphics vector AppIcon generator
 │   ├── bundle_app.sh                  # Release build + codesigned `/Applications/Parhelion.app` bundler
@@ -121,6 +124,20 @@ external systems the submission pipeline expects:
 
 Add `--no-repos` to either command to skip both steps (offline or CI scaffolding).
 
+## Python tests
+
+From the repository root, install test dependencies with `python -m pip install -r requirements-test.txt`
+and run the suites with `python -m pytest -q`.
+For changes to judge receipts, scoring, or dispatch, use the focused suite first:
+
+```bash
+python -m pytest -q scheduler/tests/test_receipts.py cli/tests/test_sync_reconciler.py \
+  cli/tests/test_dispatch_lifecycle.py cli/tests/test_mcp_server.py::test_sprint_replay_and_candidate_feedback
+```
+
+For a faster full run, use `python -m pytest -n 4 --dist loadfile -q`.
+Add `--durations=15` to either full run to see which tests take the most time.
+
 ## Build, Install & Release DMG
 
 ```bash
@@ -130,3 +147,5 @@ chmod +x scripts/bundle_app.sh scripts/build_dmg.sh
 ```
 
 This builds `Parhelion.app`, installs it to `/Applications/Parhelion.app`, and symlinks `~/.local/bin/opsb`.
+
+The app bundle and DMG use `__version__` in `cli/opsb_core/__init__.py`. Increment the separate macOS build number (`CFBundleVersion`) in `scripts/bundle_app.sh` when cutting a release.

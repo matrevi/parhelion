@@ -3,10 +3,8 @@
 from __future__ import annotations
 
 import argparse
-import ast
 import datetime
 import fcntl
-import hashlib
 import json
 import math
 import os
@@ -17,213 +15,36 @@ import sys
 import uuid
 from collections import Counter
 from contextlib import ExitStack, contextmanager
-from copy import deepcopy
 from pathlib import Path
 
 from . import case_map, harness_check, hidden_final, pairing, plausibility, receipts, verdicts
 from . import suite as suites
 from . import paired_timing, timing
-from .case_transport import BOOTSTRAP, write_archive
+from .case_reference import catalog, committed, digest, has_reference, problem_repo
+from .case_transport import BOOTSTRAP, announce, write_archive
 from .parhelion_paths import (
     atomic_write_json,
     atomic_write_text,
-    load_problem_manifest,
-    workspace_bench_specs_dir,
+    device_setting,
+    legacy_bench_spec_paths,
+    read_json_object as read_doc,
 )
 
 RUNNER = Path(__file__).resolve().parents[1] / "runtime/npu_runtime/reference_cases.py"
 TIMING_LISTS = ("event_us", "event_cold_us", "profiler_us", "profiler_cold_us")
 STATUSES = {"PASS", "WA", "RE", "TLE", "ERROR", "SKIP", "NOT_RUN"}
-_CATALOG_CACHE: dict[tuple[str, str, str], tuple[str, list[dict]]] = {}
-
-
-def _dev(key: str, default: str = "") -> str:
-    """Deployment setting from `~/.parhelion/config.json` ("device").
-
-    `scheduler` may be imported without the CLI package on `sys.path`, so the
-    accessor is imported lazily and a missing CLI falls back to the neutral default.
-    """
-    try:
-        from cli.opsb_core.device_env import device_text
-        return device_text(key) or default
-    except Exception:
-        return default
 
 
 def profiler_settings(level):
     """Device-profiler task timing for this level (device.profiler_levels), else None."""
-    levels = {x.strip() for x in (_dev("profiler_levels") or "standard,final").split(",") if x.strip()}
+    levels = {x.strip() for x in (device_setting("profiler_levels") or "standard,final").split(",") if x.strip()}
     if level not in levels:
         return None
-    return {"bin": _dev("profiler_bin") or "profiler", "acl_flag": _dev("profiler_acl_flag") or "--acl"}
-
-
-def digest(value):
-    return hashlib.sha256(
-        json.dumps(
-            value, sort_keys=True, separators=(",", ":"), allow_nan=False
-        ).encode()
-    ).hexdigest()
+    return {"bin": device_setting("profiler_bin") or "profiler", "acl_flag": device_setting("profiler_acl_flag") or "--acl"}
 
 
 def now():
     return datetime.datetime.now(datetime.timezone.utc).isoformat()
-
-
-def committed(repo, rev, name=None):
-    args = (
-        ["show", f"{rev}:{name}"]
-        if name
-        else ["rev-parse", "--verify", "--end-of-options", rev + "^{commit}"]
-    )
-    return subprocess.check_output(
-        ["git", "-C", repo, *args], text=True, stderr=subprocess.DEVNULL
-    ).strip()
-
-
-def has_reference(repo, rev=None):
-    if rev:
-        try:
-            return bool(
-                re.search(
-                    r"^CASES\s*=", committed(repo, rev, "reference.py"), re.MULTILINE
-                )
-            )
-        except subprocess.CalledProcessError:
-            return False
-    path = repo / "reference.py"
-    return (
-        (repo / "main.asc").is_file()
-        and path.is_file()
-        and bool(
-            re.search(r"^CASES\s*=", path.read_text(errors="replace"), re.MULTILINE)
-        )
-    )
-
-
-def catalog(repo, sha, profile):
-    cache_key = None
-    if isinstance(sha, str) and re.fullmatch(r"[0-9a-f]{40}", sha):
-        cache_key = (str(Path(repo).resolve()), sha, json.dumps(profile, sort_keys=True))
-        if cache_key in _CATALOG_CACHE:
-            oracle, rows = _CATALOG_CACHE[cache_key]
-            return oracle, deepcopy(rows)
-    ref, sample, main = [
-        committed(repo, sha, n) for n in ("reference.py", "sample.py", "main.asc")
-    ]
-    oracle = digest([ref, sample, main])
-    tree = ast.parse(ref)
-    definitions = {
-        t.id: n.value
-        for n in tree.body
-        if isinstance(n, ast.Assign)
-        for t in n.targets
-        if isinstance(t, ast.Name)
-    }
-    perf = (
-        ast.literal_eval(definitions["PERF_CASES"])
-        if "PERF_CASES" in definitions
-        else []
-    )
-    single = (
-        ast.literal_eval(definitions["PERF_CASE_ID"])
-        if "PERF_CASE_ID" in definitions
-        else None
-    )
-    rows = []
-    for node in definitions["CASES"].elts:
-        fields = {k.value: v for k, v in zip(node.keys, node.values)}
-        key = ast.literal_eval(fields["id"])
-        if not isinstance(key, str) or not key or key.startswith("local/"):
-            raise ValueError("Unsupported reference case ID")
-        row = {
-            "id": key,
-            "base": key,
-            "name": ast.literal_eval(fields.get("name", fields["id"])),
-            "source": "official",
-            "perf": key in perf or key == single,
-        }
-        for field in ("seed", "params", "dtype"):
-            if field in fields:
-                try:
-                    row[field] = ast.literal_eval(fields[field])
-                except (ValueError, TypeError):
-                    pass  # Computed defaults are pinned by the oracle digest.
-        row["perf"] |= "性能" in row["name"] or str(
-            row.get("params", {}).get("mode", "")
-        ).startswith("perf")
-        rows.append(row)
-    by_id = {c["id"]: c for c in rows}
-    if not rows or len(by_id) != len(rows):
-        raise ValueError("Empty or duplicate official case IDs")
-    if (
-        set(profile)
-        - {"version", "variants", "buckets", "timing", "repeats", "case_timeout", "strict_fp32", "reuse_session"}
-        or profile.get("version", 1) != 1
-    ):
-        raise ValueError("Unsupported bench profile fields or version")
-    for variant in profile.get("variants", []):
-        key = variant["id"]
-        if (
-            not re.fullmatch(r"local/[\w.-]+", key)
-            or key in by_id
-            or variant["base"] not in by_id
-            or by_id[variant["base"]]["source"] != "official"
-            or set(variant) - suites.VARIANT_FIELDS
-            or variant.get("tier", "final") not in suites.VARIANT_TIERS
-        ):
-            raise ValueError(f"Invalid local variant: {key}")
-        row = {**by_id[variant["base"]], **variant, "source": "local"}
-        row["params"] = {
-            **by_id[variant["base"]].get("params", {}),
-            **variant.get("params", {}),
-        }
-        rows.append(row)
-        by_id[key] = row
-    buckets = profile.get("buckets", {})
-    for label, ids in buckets.items():
-        if not label or not isinstance(ids, list) or set(ids) - by_id.keys():
-            raise ValueError(f"Unknown case or invalid membership in bucket {label}")
-    for row in rows:
-        # A platform value transform (scheduler.hidden_final) changes the input; official keys
-        # and every earlier key stay as they were.
-        row["key"] = digest(
-            [oracle, row["base"], row.get("params", {}), row.get("seed")]
-            + ([row["transform"]] if row.get("transform") else [])
-        )
-        labels = [row["source"]]
-        if row["perf"]:
-            labels.append("performance")
-        row["buckets"] = sorted(
-            set(labels + [b for b, ids in buckets.items() if row["id"] in ids])
-        )
-    if len({c["key"] for c in rows}) != len(rows):
-        raise ValueError(
-            "Two case IDs describe the same input; use overlapping buckets instead"
-        )
-    if cache_key is not None:
-        _CATALOG_CACHE[cache_key] = (oracle, deepcopy(rows))
-    return oracle, rows
-
-
-def load_profile(ws, title, path=None):
-    """Catalog profile of the platform suite, of an explicit file, or of the legacy profile."""
-    if not path and suites.suite_path(ws, title).exists():
-        return suites.to_profile(suites.load_suite(ws, title))
-    if path and read_doc(Path(path)).get("version") == 2:
-        return suites.to_profile(suites.load_suite(ws, title, path))
-    file = (
-        Path(path)
-        if path
-        else workspace_bench_specs_dir(ws) / title / "case-profile.json"
-    )
-    profile = json.loads(file.read_text()) if path or file.exists() else {}
-    strict = profile.get("strict_fp32", read_doc(ws / "opsb.workspace.json").get("bench_strict_fp32", False))
-    if not isinstance(strict, bool):
-        raise ValueError("strict_fp32 must be true or false")
-    if strict:
-        profile["strict_fp32"] = True
-    return profile
 
 
 def summarize(rows):
@@ -311,34 +132,6 @@ def reusable_report(report, run_id, folder):
     except (KeyError, TypeError, ValueError):
         return False
     return 0 <= age <= 1800
-
-
-def adaptive_cases(folder, cases, timed=None):
-    """Retest a known failure first; otherwise probe one correctness anchor and one timed case."""
-    by_id = {case["id"]: case for case in cases}
-    timed = {c["id"] for c in cases if c["perf"]} if timed is None else set(timed)
-    # Profiles can change the input behind a local ID. Only reuse failure identity
-    # when the catalog also matches, and let a later pass supersede that failure.
-    seen = set()
-    reports = sorted((folder / "bench-runs").glob("*/report.json"),
-                     key=lambda p: p.stat().st_mtime_ns, reverse=True) if folder else []
-    for path in reports:
-        report = read_doc(path)
-        keys = {c["id"]: c.get("key") for c in report.get("catalog", [])}
-        for result in report.get("cases", []):
-            cid = result.get("id")
-            if cid not in by_id or cid in seen or keys.get(cid) != by_id[cid]["key"]:
-                continue
-            if result.get("status") in ("TLE", "WA", "RE"):
-                return [by_id[cid]], "retest_failure"
-            if result.get("status") == "PASS":
-                seen.add(cid)
-    anchor = next((c for c in cases if c["source"] == "official" and c["id"] not in timed),
-                  next((c for c in cases if c["source"] == "official"), cases[0]))
-    # Prefer a performance-marked case for the timed probe; any other timed case otherwise.
-    perf = next((c for c in cases if c.get("perf") and c["id"] in timed and c["id"] != anchor["id"]),
-                next((c for c in cases if c["id"] in timed and c["id"] != anchor["id"]), None))
-    return [anchor] + ([perf] if perf else []), "anchor_and_performance"
 
 
 def run(
@@ -470,16 +263,16 @@ def run(
         "timeout": proto["timeout"],
         "tier": proto["tier"],
         "job_timeout": min(proto["timeout"] * len(selected), 1800),
-        "arch": os.getenv("NPU_ARCH", _dev("arch")),
+        "arch": os.getenv("NPU_ARCH", device_setting("arch")),
         "device": os.getenv("OPSB_DEVICE_ID", "0"),
-        "lock": _dev("work_root") + "/" + _dev("work_prefix") + "-device0.lock",
-        "case_cache_bytes": _dev("case_cache_bytes") or None,  # global LRU budget on the device host
+        "lock": device_setting("work_root") + "/" + device_setting("work_prefix") + "-device0.lock",
+        "case_cache_bytes": device_setting("case_cache_bytes") or None,  # global LRU budget on the device host
         # Device-host directories for the case cache and its scratch; empty keeps the runtime
         # defaults. They must share a filesystem for hard links (case_cache copies otherwise).
-        "case_cache_dir": _dev("case_cache_dir") or None,
-        "case_tmp_dir": _dev("case_tmp_dir") or None,
+        "case_cache_dir": device_setting("case_cache_dir") or None,
+        "case_tmp_dir": device_setting("case_tmp_dir") or None,
         "profiler": profiler_settings(base),
-        "merge_batches": _dev("merge_batches") != "off",  # share one lock hold with other problems
+        "merge_batches": device_setting("merge_batches") != "off",  # share one lock hold with other problems
     }
     if base == "standard" and not custom and not base_sha:
         cfg["early_abort"] = early_abort_config(ws, title, sha, cases)
@@ -547,13 +340,6 @@ def run(
     return {**shared, "report": str(path)}
 
 
-def announce(run_id, folder, level, selected):
-    """The `OPSB_RUN_STARTED` line of the `opsb test` stdout protocol."""
-    print("OPSB_RUN_STARTED " + json.dumps(
-        {"run_id": run_id, "dir": str(Path(folder).resolve()), "level": level, "selected": selected}),
-        flush=True)
-
-
 #: Build fields a reference run records (4.3 P24) and Stage 1 / scheduler.health read back.
 BUILD_RECORD = (("phase_a_cpu_sec", "compile_sec"), ("template_instantiations", "template_instantiations"),
                 ("kernel_o_count", "kernel_o_count"), ("kernel_o_sum_bytes", "kernel_o_sum_bytes"),
@@ -607,8 +393,8 @@ def _execute_run(repo, cfg, report, engine, modules, runner, dest, stream):
             if offload.get("compile_error"):
                 log.write(offload["compile_log"])
                 raise ValueError(offload["compile_error"])
-            toolchain_dir = _dev("toolchain_dir").rstrip("/")
-            env_script = os.getenv("OPSB_TOOLCHAIN_ENV", _dev("toolchain_env") or
+            toolchain_dir = device_setting("toolchain_dir").rstrip("/")
+            env_script = os.getenv("OPSB_TOOLCHAIN_ENV", device_setting("toolchain_env") or
                                    (toolchain_dir + "/set_env.sh" if toolchain_dir else ""))
             while True:
                 loader = None
@@ -1367,64 +1153,10 @@ def compare_runs(left, right):
     }
 
 
-def read_doc(path):
-    try:
-        data = json.loads(path.read_text())
-        return data if isinstance(data, dict) else {}
-    except (OSError, ValueError):
-        return {}
-
-
-def formal_evidence(folder, repo, record):
-    """Bind the published pointer to a complete execution and the current required case set."""
-    rid = record.get("run_id")
-    if (
-        record.get("scheme") != "reference"
-        or not isinstance(rid, str)
-        or not re.fullmatch("[0-9a-f]{32}", rid)
-    ):
-        return {}
-    report = read_doc(folder / "bench-runs" / rid / "report.json")
-    if not (
-        report.get("formal") is True
-        and report.get("verified") is True
-        and report.get("exit_code") == 0
-        and report.get("run_id") == rid
-        and report.get("sha") == folder.name == record.get("sha")
-        and report.get("title") == folder.parent.name
-        and report.get("scheme") == "reference"
-    ):
-        return {}
-    try:
-        # The required set is what `standard` selects under the current suite; final-tier
-        # variants are optional, and unselected catalog rows appear as NOT_RUN.
-        spec = suites.load_suite(folder.parents[2], folder.parent.name)
-        oracle, cases = catalog(repo, folder.name, suites.to_profile(spec))
-        standard, _, _ = suites.select(cases, spec, "standard")
-        required = {c["id"]: c["key"] for c in standard}
-        rows = report["cases"]
-        if (
-            report["oracle"] == oracle
-            and bool(report.get("settings", {}).get("strict_fp32")) == bool(spec["strict_fp32"])
-            and {r["id"]: r["key"] for r in rows if r["id"] in required and r["status"] == "PASS"} == required
-        ):
-            return report
-    except (KeyError, OSError, TypeError, ValueError, subprocess.CalledProcessError):
-        pass
-    return {}
-
-
-def problem_repo(ws, title):
-    for row in load_problem_manifest(ws):
-        if row["title"] == title:
-            return ws / row["path"]
-    raise ValueError(f"Unknown problem: {title}")
-
-
 def list_cases(ws, title, repo, rev, profile_path=None):
     sha = committed(repo, rev)
     if has_reference(repo, sha):
-        profile = load_profile(ws, title, profile_path)
+        profile = suites.load_profile(ws, title, profile_path)
         oracle, cases = catalog(repo, sha, profile)
         folder = ws / "results" / title / sha / "bench-runs"
         runs = []
@@ -1451,9 +1183,7 @@ def list_cases(ws, title, repo, rev, profile_path=None):
             "cases": cases,
             "runs": sorted(runs, key=lambda r: r["started_at"] or "", reverse=True),
         }
-    from .calibration import BenchmarkCalibrator
-
-    corr, perf = BenchmarkCalibrator(ws)._spec_paths(title)
+    corr, perf = legacy_bench_spec_paths(ws, title)
     return {
         "scheme": "extended",
         "sha": sha,

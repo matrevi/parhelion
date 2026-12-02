@@ -5,15 +5,11 @@ from __future__ import annotations
 
 import json
 import subprocess
-import sys
 from pathlib import Path
 
 import pytest
 
 CLI_DIR = Path(__file__).resolve().parents[1]
-if str(CLI_DIR) not in sys.path:
-    sys.path.insert(0, str(CLI_DIR))
-
 from opsb_core.agents.adapters import BaseWorkerAdapter  # noqa: E402
 from opsb_core.agents.bus_store import AgentBusStore  # noqa: E402
 from opsb_core.agents.manager import AgentMeshManager  # noqa: E402
@@ -355,14 +351,14 @@ def test_a_plain_start_reports_the_live_replacement_not_the_stopped_seat(env):
     title = _make_contest(ws, 1)[0]
     old_id = start_sprint(mgr, ws, driver="deepseek")["assignments"][0]["agent_id"]
     new_id = start_sprint(mgr, ws, driver="deepseek", replace=[title])["replaced"][0]["agent_id"]
-    mgr._store(ws).update_agent(old_id, status="stopped")
+    mgr.stop_agent(ws, old_id)
     plan = start_sprint(mgr, ws, driver="deepseek", problems=[title], mode="solo", preview=True)
     slot = plan["assignments"][0]
     assert slot["state"] == "existing" and slot["agent_id"] == new_id
     assert slot["live_seat"] == "replace-1" and slot["replaces"] == old_id
     assert plan["ok"]
     # With the replacement stopped too, the seat is blocked again as before.
-    mgr._store(ws).update_agent(new_id, status="stopped")
+    mgr.stop_agent(ws, new_id)
     blocked = start_sprint(mgr, ws, driver="deepseek", problems=[title], mode="solo", preview=True)
     assert blocked["assignments"][0]["state"] == "blocked"
 
@@ -403,7 +399,7 @@ def test_replace_is_keyed_by_the_stagnation_event(env):
     assert _wait(lambda: mgr._runners[new_id].adapter.turns)
     assert "six paid attempts" in mgr._runners[new_id].adapter.turns[0]
     # A second stagnation event is a new trigger and may replace the problem again.
-    store.update_agent(first["replaced"][0]["agent_id"], status="stopped")
+    mgr.stop_agent(ws, new_id)
     store.append_message("platform", "worker_to_orch", "stagnation", "six more attempts",
                          problem=title, priority="strategic", event_key="strategy:s2:stagnation")
     second = start_sprint(mgr, ws, driver="deepseek", replace=[title])
@@ -446,10 +442,10 @@ def test_auto_replace_is_off_by_default_and_uses_the_switch(env):
 # 6. role permissions ------------------------------------------------------------------------
 
 def test_recon_and_knowledge_tables_are_shorter_and_enforced(env, monkeypatch):
-    from opsb_core.mcp import tools
+    from opsb_core.mcp import roles, tools
     from opsb_core.mcp.tools import call_tool, list_tool_schemas
 
-    monkeypatch.setattr(tools, "_SUBROLE_CACHE", {})
+    monkeypatch.setattr(roles, "_SUBROLE_CACHE", {})
     worker = {t["name"] for t in list_tool_schemas(role="worker")}
     recon = {t["name"] for t in list_tool_schemas(role="recon")}
     knowledge = {t["name"] for t in list_tool_schemas(role="knowledge")}

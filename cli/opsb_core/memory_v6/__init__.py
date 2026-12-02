@@ -18,7 +18,7 @@ def _component(name: str) -> str:
 
 def _problem_location(workspace: Path | str, problem: str) -> tuple[Path, str, Path | None]:
     from ..config import canonical_workspace
-    from ..drivers.brief import resolve_problem_repo
+    from ..services.workspace_meta import resolve_problem_repo
 
     ws = canonical_workspace(workspace)
     title, repo, _ = resolve_problem_repo(ws, _component(problem))

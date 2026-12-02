@@ -18,7 +18,7 @@ from pathlib import Path
 
 from ..config import ConfigRepository
 from ..drivers.base import resolve_parhelion_home, resolve_workspace_state_dir
-from ..drivers.brief import resolve_problem_repo
+from ..services.workspace_meta import resolve_problem_repo
 from .seat_checkout import Snapshot, snapshot, snapshot_refs
 
 VERSION = "0.173.0-alpha.4.1"

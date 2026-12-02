@@ -292,10 +292,3 @@ def attach(reply: Any, ws: Path | str, agent_id: str | None) -> Any:
     except Exception as exc:
         _warn("attach", exc)
     return out
-
-
-def seed_line(ws: Path | str, agent_id: str) -> str:
-    try:
-        return cards.seed_line(ws, agent_id)
-    except Exception:
-        return ""

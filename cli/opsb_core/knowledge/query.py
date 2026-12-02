@@ -23,7 +23,7 @@ MECHANISM_CONFIRMED_VALUES: tuple[str, ...] = ("yes", "no", "confounded")
 DEFAULT_MECHANISM_CONFIRMED = "no"
 
 # Category enum shared by every KB pillar. The last three are the 4.3 additions; they never add a pillar,
-# because pillars are a front-end contract (`Sources/Parhelion/Domain/TriadKBModels.swift`).
+# because pillars are a front-end contract (`sources/parhelion/domain/TriadKBModels.swift`).
 VALID_CATEGORIES: tuple[str, ...] = (
     "tiling-regime", "async-pipeline", "simd-transpose", "dma-coalescing",
     "separable-folding", "deterministic-sync", "vectorization", "hardware-law",

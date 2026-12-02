@@ -597,11 +597,11 @@ def _close(workspace: Path | str, problem: str | None, args: dict[str, Any], rol
     """
     _cfg.ensure_scheduler_path()
     from scheduler import close_sweep
-    from scheduler.estimator import ScoreEstimator
+    from scheduler.score_state import ScoreState
 
     ws = Path(workspace)
     keep = {title.lower() for title in _titles(ws, problem, role)}
-    doc = close_sweep.sweep(ws, ScoreEstimator(ws))
+    doc = close_sweep.sweep(ws, ScoreState(ws))
     rows = [row for row in doc["problems"] if str(row["title"]).lower() in keep]
     listed = {key: {str(r["title"]).lower() for r in doc[key]} for key in ("restore", "merge", "tag")}
     restore = [[r["title"], r["best_sha"], r["gap"], r["sigma_hat"]] for r in doc["restore"]

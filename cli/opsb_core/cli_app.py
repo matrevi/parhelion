@@ -19,7 +19,12 @@ from .commands.queue_cmd import run_queue, run_submit, run_test
 from .commands.replay_cmd import register_replay_subcommands
 from .commands.status_cmd import run_history, run_status
 from .commands.tools_cmd import register_fast_tools_subcommands
-from .daemon.server import run_daemon
+
+
+def run_daemon(args: argparse.Namespace) -> int:
+    from .daemon.server import run_daemon as dispatch
+
+    return dispatch(args)
 
 
 def run_bench_suite(args: argparse.Namespace) -> int:
@@ -203,7 +208,7 @@ def build_parser() -> argparse.ArgumentParser:
     q_ls.add_argument("--json", action="store_true")
     q_ls.set_defaults(func=run_queue_list)
     q_cfg = q_sub.add_parser("config")
-    from scheduler.gate import SUBMIT_MODES
+    from scheduler.gate_config import SUBMIT_MODES
     q_cfg.add_argument("--workspace", "-w")
     q_cfg.add_argument("--submit-mode", choices=SUBMIT_MODES)
     q_cfg.add_argument("--problem-budget", action="append", metavar="OP=N", help="24-hour cap per problem (repeatable)")
@@ -238,6 +243,7 @@ def build_parser() -> argparse.ArgumentParser:
     q_sn.add_argument("--note", default="")
     q_sn.add_argument("--account-id", default=None)
     q_sn.add_argument("--force", action="store_true")
+    q_sn.add_argument("--queued-at", help=argparse.SUPPRESS)
     q_sn.add_argument("--workspace", "-w")
     q_sn.set_defaults(func=run_queue)
     q_wk = q_sub.add_parser("_worker-submit-one")
@@ -246,6 +252,7 @@ def build_parser() -> argparse.ArgumentParser:
     q_wk.add_argument("--note", default="")
     q_wk.add_argument("--account-id", default="primary")
     q_wk.add_argument("--force", action="store_true")
+    q_wk.add_argument("--restore-queued-at", help=argparse.SUPPRESS)
     q_wk.add_argument("--workspace", "-w")
     q_wk.set_defaults(func=run_queue)
     q_dr = q_sub.add_parser("drain")

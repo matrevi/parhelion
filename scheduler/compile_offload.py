@@ -14,7 +14,7 @@ import time
 from pathlib import Path, PurePosixPath
 from typing import Any
 
-from .cpu_sim import SSH_OPTIONS
+from .case_transport import ssh_command
 from .parhelion_paths import atomic_write_json, get_parhelion_home
 
 TTL = 24 * 3600
@@ -26,10 +26,6 @@ _RECENT_ABIS: dict[tuple[str, str], tuple[tuple[str, str, str], tuple[str, str, 
 TOOLCHAIN = '${ASCEND_HOME_PATH:-${ASCEND_TOOLKIT_HOME:-${TOOLCHAIN_HOME:-}}}'
 
 
-def _ssh(host: str, script: str) -> list[str]:
-    return ["ssh", *SSH_OPTIONS, "--", host, "bash -lc " + shlex.quote(script)]
-
-
 def probe_host_abi(host: str) -> tuple[str, str, str]:
     """Return architecture, GLIBC version, and the resolved CANN installation."""
     return _probe(host, int(time.time()) // 900)
@@ -37,8 +33,8 @@ def probe_host_abi(host: str) -> tuple[str, str, str]:
 
 @functools.lru_cache(maxsize=32)
 def _probe(host: str, window: int) -> tuple[str, str, str]:
-    from cli.opsb_core.config import ConfigRepository
-    from cli.opsb_core.device_hosts import host_role
+    from opsb_core.config import ConfigRepository
+    from opsb_core.device_hosts import host_role
 
     cfg = ConfigRepository.load()
     device = cfg.get("device") or {}
@@ -51,7 +47,7 @@ def _probe(host: str, window: int) -> tuple[str, str, str]:
     script = (source + f'cann="{TOOLCHAIN}"\n'
               f'printf "{ABI_MARKER}%s\\t%s\\t%s\\n" "$(uname -m)" '
               '"$(getconf GNU_LIBC_VERSION)" "$(test -z "$cann" || readlink -f -- "$cann")"')
-    raw = subprocess.check_output(_ssh(host, script), timeout=15, text=True, stderr=subprocess.PIPE)
+    raw = subprocess.check_output(ssh_command(host, script), timeout=15, text=True, stderr=subprocess.PIPE)
     line = next((line for line in raw.splitlines() if line.startswith(ABI_MARKER)), "")
     fields = line[len(ABI_MARKER):].split("\t")
     if len(fields) != 3 or not fields[0] or not re.search(r"\d+\.\d+", fields[1]):
@@ -180,7 +176,7 @@ def build_sample_on_cpu(cpu_host: str, source_files: dict[str, bytes], *, arch: 
               'cd "$work"\ntar -xzf -\n' + source
               + f"timeout -k 2s {max(1, int(timeout - 4))}s {launch}")
     try:
-        proc = subprocess.run(_ssh(cpu_host, script), input=_tar_sources(source_files, source_modes or {}),
+        proc = subprocess.run(ssh_command(cpu_host, script), input=_tar_sources(source_files, source_modes or {}),
                               capture_output=True, timeout=timeout)
         log = proc.stderr.decode("utf-8", "replace")
         if proc.returncode:

@@ -22,14 +22,13 @@ from typing import Any, Callable
 from .. import config as _cfg
 from .. import evidence as _evidence
 from .. import worker_boundary
-from ..drivers.base import resolve_session_logs_dir, resolve_workspace_state_dir
+from ..drivers.base import resolve_session_logs_dir
 from ..drivers.brief import (
     SEAT_CONTRACTS,
     compose_bench_author_brief,
     compose_seat_contract,
     compose_session_brief,
     prepare_session_worktree,
-    resolve_problem_repo,
 )
 from ..drivers import availability
 from ..drivers.registry import (
@@ -48,10 +47,17 @@ from ..ledger.handoff import HandoffSession
 from ..metrics.store import UsageMonitor, orchestrator_target, worker_target
 from ..memory_v6 import dreamer, redlines, war_room
 from ..services.git_fast import read_head_fast
+from ..services.workspace_meta import resolve_problem_repo
 from .adapters import BaseWorkerAdapter, create_worker_adapter, worker_runtime_dir
-from . import blackboard, inbox_runtime, outbox
+from . import blackboard, inbox_runtime, outbox, provider_health
 from .bus_store import AgentBusStore
+from .compact_window import (
+    DEFAULT_CONTEXT_WINDOW as DEFAULT_CONTEXT_WINDOW,
+    DEFAULT_PERCENT as COMPACT_PERCENT,
+    compact_threshold as compact_threshold,
+)
 from .concurrency_pool import LLMConcurrencyPool, P1_REVIEWER, P2_ARCHITECT, P3_DREAMER
+from .provider_health import AUTH_OR_QUOTA_FAULT, PROVIDER_FAULT as PROVIDER_FAULT, RATE_LIMIT_FAULT
 from .event_hub import EventHub, inbox_predicate
 from .judge_feedback import build_receipt_board_payload, calibration_evidence, epoch_gains, judge_feedback, receipt_stamp
 from .ownership import claim_runner, owned_groups, reap_groups
@@ -75,24 +81,11 @@ REVIEWER_BRIEF = (
 )
 MAX_BACKFILL_CALIBRATION = 3
 MAX_STOPPED_SEATS_PER_PROBLEM = 2
-AUTH_BILLING_FAULT = re.compile(
-    r"insufficient balance|billing|payment required|\b402\b|\b401\b"
-    r"|unauthori[sz]ed|invalid api key", re.I)
-QUOTA_CAPACITY_FAULT = re.compile(
-    r"insufficient[_ ]quota|quota (?:exceeded|exhausted)|exceeded your current quota|individual quota reached"
-    r"|model capacity|\b1308\b|5\s*小时的使用上限", re.I)
-AUTH_OR_QUOTA_FAULT = re.compile(
-    f"{AUTH_BILLING_FAULT.pattern}|{QUOTA_CAPACITY_FAULT.pattern}", re.I)
-RATE_LIMIT_FAULT = re.compile(r"rate[-_ ]limit|\b429\b|too many requests", re.I)
-# Full provider-fault vocabulary retained for compatibility across adapters and callers.
-PROVIDER_FAULT = re.compile(f"{AUTH_OR_QUOTA_FAULT.pattern}|{RATE_LIMIT_FAULT.pattern}", re.I)
 TURN_RATE_LIMIT_RETRIES = 3
 INBOX_COALESCE_SEC = 0.15
 _LOG = logging.getLogger(__name__)
 SUSPENDED_ERROR = "suspended: provider fault"
 DAEMON_STOPPED = "Daemon stopped; send a follow-up to resume this seat."
-DEFAULT_CONTEXT_WINDOW = 200_000
-COMPACT_PERCENT = 70
 #: 4.2 F: how long an idle recipient's peer queue may coalesce before one merged wake.
 PEER_COALESCE_SEC = 0.4
 
@@ -157,27 +150,6 @@ class _InboxWake:
                 self.adapter = None
 
 
-def compact_threshold(window: int | None = None, cfg: dict[str, Any] | None = None) -> int:
-    """Absolute-token compaction threshold.
-
-    Default: 30% of the reported model window clamped to [120k, 400k] (200k assumed when
-    no window was reported). `agents.compact_tokens` overrides it, clamped to [80k, 600k].
-    """
-    try:
-        doc = cfg if cfg is not None else _cfg.ConfigRepository.load()
-    except Exception:
-        doc = {}
-    agents_cfg = (doc or {}).get("agents") if isinstance(doc, dict) else None
-    override = agents_cfg.get("compact_tokens") if isinstance(agents_cfg, dict) else None
-    if override is not None:
-        try:
-            return max(80_000, min(600_000, int(override)))
-        except (TypeError, ValueError):
-            pass
-    size = int(window) if isinstance(window, int) and window > 0 else DEFAULT_CONTEXT_WINDOW
-    return max(120_000, min(400_000, int(size * 0.3)))
-
-
 def _git_branch_and_sha(path: Path) -> tuple[str, str]:
     if not path.is_dir():
         return "", ""
@@ -218,7 +190,7 @@ def _git_diff_stat(path: Path) -> str:
         return ""
 
 
-CLAUDE_DRIVER = "claude"
+CLAUDE_DRIVER = availability.CLAUDE
 
 
 def claude_workers_allowed(cfg: dict[str, Any] | None = None) -> bool:
@@ -269,15 +241,15 @@ class _WorkerRunner:
         self._tools_running = 0
         self.compact_reason = ""
         self.lease = claim_runner(store.db_path.parent, agent_id)
-        if resume:
-            try:
-                current = store.get_agent(agent_id)
-                if not current or current["status"] == "stopped":
-                    raise RuntimeError("Worker seat is inactive")
+        try:
+            current = store.get_agent(agent_id)
+            if not current or current["status"] == "stopped":
+                raise RuntimeError("Worker seat is inactive")
+            if resume:
                 reap_groups(agent_id, owned_groups({agent_id}).get(agent_id, set()))
-            except BaseException:
-                self.lease.close()
-                raise
+        except BaseException:
+            self.lease.close()
+            raise
         self.adapter.on_spawn = lambda pid, pgid: store.update_agent(agent_id, pid=pid, pgid=pgid)
         # 4.2 K: a live hit alerts the orchestrator and the administrator once per class; no auto-stop.
         self.adapter.on_boundary = self._on_boundary
@@ -463,8 +435,9 @@ class _WorkerRunner:
                     self.store.mark_board_read(self.agent_id, seq)
                 self._tools_running = 0  # the turn is over: no tool call is in progress any more
                 branch, sha7 = _git_branch_and_sha(self.adapter.worktree)
-                if not self._update_turn_state(
-                    status="idle" if not self._stop_flag.is_set() else "stopped",
+                # The manager classifies shutdown as an explicit stop or a resumable interruption.
+                if self._stop_flag.is_set() or not self._update_turn_state(
+                    status="idle",
                     pid=self.adapter.pid,
                     pgid=self.adapter.pgid,
                     native_session_id=self.adapter.native_session_id,
@@ -537,7 +510,6 @@ class AgentMeshManager:
         )
         self._lock = threading.Lock()
         self.sprint_lock = threading.Lock()
-        self._suspend_lock = threading.Lock()
         self.last_outage_resume: dict[str, Any] = {}
         self._cond = threading.Condition(self._lock)
         self._stores: dict[str, AgentBusStore] = {}
@@ -786,47 +758,11 @@ class AgentMeshManager:
         return self.event_hub(ws).wait_board(**filters)
 
     # ---- provider fault circuit breaker -------------------------------------------------
-    @staticmethod
-    def _suspensions_path(ws: Path) -> Path:
-        return resolve_workspace_state_dir(Path(ws).expanduser().resolve()) / "driver_suspensions.json"
-
-    def _read_suspensions(self, ws: Path) -> dict[str, Any]:
-        doc = _cfg.read_json(self._suspensions_path(ws), {})
-        return doc if isinstance(doc, dict) else {}
-
-    def _write_suspensions(self, ws: Path, doc: dict[str, Any]) -> None:
-        path = self._suspensions_path(ws)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = path.with_name(f".{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
-        tmp.write_text(json.dumps(doc, ensure_ascii=False, indent=2), encoding="utf-8")
-        os.replace(tmp, path)
-
-    @staticmethod
-    def suspension_key(driver: str, model: str = "", reason: str = "") -> tuple[str, str]:
-        """Return ``(key, scoped_model)`` for a provider fault.
-
-        Auth/billing faults (401/402/invalid api key/insufficient balance) suspend the whole
-        ``driver``. Quota/capacity/rate-limit faults (429/quota/capacity/1308) suspend only
-        ``f"{driver}:{model}"`` when ``model`` is known so other models on the same driver keep
-        running.
-        """
-        drv = str(driver or "").strip().lower()
-        mod = str(model or "").strip()
-        if AUTH_BILLING_FAULT.search(str(reason or "")):
-            return drv, ""
-        text = str(reason or "")
-        if mod and (QUOTA_CAPACITY_FAULT.search(text) or RATE_LIMIT_FAULT.search(text) or not text.strip()):
-            return f"{drv}:{mod}", mod
-        return drv, ""
-
     def suspended_keys(self, ws: Path) -> set[str]:
-        return set(self._read_suspensions(ws).keys())
+        return set(provider_health.read(ws))
 
     def is_target_suspended(self, ws: Path, driver: str, model: str = "") -> bool:
-        doc = self._read_suspensions(ws)
-        drv = str(driver or "").strip().lower()
-        mod = str(model or "").strip()
-        return drv in doc or (bool(mod) and f"{drv}:{mod}" in doc)
+        return availability.is_target_suspended(provider_health.read(ws), driver, model)
 
     def driver_suspended(self, ws: Path, driver: str, model: str = "") -> bool:
         """True when ``driver`` (or its requested/default model) is suspended."""
@@ -837,7 +773,7 @@ class AgentMeshManager:
     def suspension_rows(self, ws: Path, workers: list[dict[str, Any]]) -> list[dict[str, Any]]:
         """Provider-fault suspensions with the workers they stopped, for the hot mesh."""
         rows = []
-        for key, entry in sorted(self._read_suspensions(ws).items()):
+        for key, entry in sorted(provider_health.read(ws).items()):
             entry = entry if isinstance(entry, dict) else {}
             drv = str(entry.get("driver") or (key.split(":", 1)[0] if ":" in key else key)).lower()
             mod = str(entry.get("model") or (key.split(":", 1)[1] if ":" in key else ""))
@@ -859,35 +795,10 @@ class AgentMeshManager:
         return rows
 
     def clear_driver_suspension(self, ws: Path, driver: str, model: str = "") -> bool:
-        raw = str(driver or "").strip()
-        mod = str(model or "").strip()
-        if ":" in raw and not mod:
-            drv, mod = raw.split(":", 1)
-            drv = drv.strip().lower()
-            mod = mod.strip()
-        else:
-            drv = raw.lower()
-        with self._suspend_lock:
-            doc = self._read_suspensions(ws)
-            removed = False
-            if mod:
-                scoped = f"{drv}:{mod}"
-                if scoped in doc:
-                    doc.pop(scoped, None)
-                    removed = True
-                if drv in doc:
-                    doc.pop(drv, None)
-                    removed = True
-            else:
-                if drv in doc:
-                    doc.pop(drv, None)
-                    removed = True
-                for k in [k for k in list(doc) if k.startswith(f"{drv}:")]:
-                    doc.pop(k, None)
-                    removed = True
-            if not removed:
-                return False
-            self._write_suspensions(ws, doc)
+        cleared = provider_health.clear(ws, driver, model)
+        if cleared is None:
+            return False
+        drv, mod = cleared
         self._notify()
         try:
             self.last_outage_resume = self.resume_after_outage(ws, drv, model=mod)
@@ -993,33 +904,9 @@ class AgentMeshManager:
     def suspend_target(self, ws: Path, driver: str, model: str = "", reason: str = "") -> dict[str, Any]:
         """Pause dispatch to ``driver`` (auth/billing) or ``driver:model`` (quota/capacity) after a fault."""
         ws = Path(ws).expanduser().resolve()
-        drv = str(driver or "").strip().lower()
-        key, scoped_model = self.suspension_key(drv, model, reason)
-        text = " ".join(str(reason or "").split())[:300]
-        with self._suspend_lock:
-            doc = self._read_suspensions(ws)
-            entry = doc.get(key)
-            fresh = not isinstance(entry, dict)
-            if fresh:
-                entry = {
-                    "since": _cfg.utc_now().strftime("%Y-%m-%dT%H:%M:%SZ"),
-                    "reason": text,
-                    "driver": drv,
-                    "model": scoped_model,
-                    "outage_id": uuid.uuid4().hex,
-                }
-                doc[key] = entry
-                self._write_suspensions(ws, doc)
+        result = provider_health.suspend(ws, driver, model, reason, store_for=self._store)
+        drv, scoped_model = result["driver"], result["model"]
         store = self._store(ws)
-        target_label = f"{drv}:{scoped_model}" if scoped_model else drv
-        outbox.emit_outbox(store, "PROVIDER_DEGRADED", f"Provider suspended: {target_label}", entry["reason"],
-                           severity="warning", meta={"driver": drv, "model": scoped_model, "since": entry["since"]},
-                           dedup_key=f"outbox:provider:{key}:{entry.get('outage_id') or entry['since']}")
-        if fresh:
-            store.append_message(
-                "platform", "worker_to_orch", "error",
-                f"驱动 {target_label} 因供应商故障暂停：{entry['reason']}。恢复后用 sprint_start 或 agent_spawn 重新派发。",
-                priority="strategic", event_key=f"suspend:{key}:{str(entry['since'])[:13]}")
         with self._lock:
             runners = [
                 r for r in self._runners.values()
@@ -1045,11 +932,11 @@ class AgentMeshManager:
                 runner.stop()
             except Exception:
                 pass
-            store.update_agent(runner.agent_id, status="error", error=SUSPENDED_ERROR, last_tool="")
-            stopped.append(runner.agent_id)
+            updated = store.update_agent(runner.agent_id, status="error", error=SUSPENDED_ERROR, last_tool="")
+            if updated and updated["status"] == "error":
+                stopped.append(runner.agent_id)
         self._notify()
-        return {"ok": True, "key": key, "driver": drv, "model": scoped_model,
-                "since": entry["since"], "stopped": stopped, "new": fresh}
+        return {**result, "stopped": stopped}
 
     def suspend_driver(self, ws: Path, driver: str, reason: str, *, model: str = "") -> dict[str, Any]:
         """Pause dispatch to ``driver`` (or ``driver:model`` for quota faults) after a provider fault."""
@@ -1322,6 +1209,11 @@ class AgentMeshManager:
         if result.get("seats") or result.get("reaped_aux"):
             self._notify()
         return result
+
+    def _start_doc_scout(self, workspace: Path, *, driver: str, problem: str) -> dict[str, Any]:
+        from .sprint import start_sprint
+
+        return start_sprint(self, workspace, driver=driver, problems=[problem], role="scout")
 
     def auto_replace_on_stagnation(self, workspace: Path, title: str) -> dict[str, Any]:
         """Run the seat replacement for a fresh stagnation event when the switch is on (00-PLAN D4).
@@ -1642,8 +1534,8 @@ class AgentMeshManager:
                 "manage homogeneous subagents natively, or use Parhelion MCP for OTHER Harnesses "
                 "(or a distinct cheap model for scout/bench_calibrator/knowledge)."
             )
-        if drv_kind != CLAUDE_DRIVER and availability.refusal(drv_kind):
-            raise ValueError(availability.refusal(drv_kind))  # 4.4 P34: only the user-ticked Harnesses
+        if drv_kind != CLAUDE_DRIVER and (unavailable_reason := availability.refusal(drv_kind)):
+            raise ValueError(unavailable_reason)
         if drv_kind == CLAUDE_DRIVER and not claude_workers_allowed():
             raise ValueError(
                 "Claude workers are disabled by policy: prefer the orchestrator's own native "
@@ -2232,6 +2124,9 @@ class AgentMeshManager:
             if not runner or rec.get("pid"):
                 reap_groups(agent_id, owned_groups({agent_id}).get(agent_id, set()))
             updated = store.update_agent(agent_id, status="stopped", pid=None, pgid=None, last_tool="")
+        with self._lock:
+            if self._runners.get(agent_id) is runner:
+                self._runners.pop(agent_id, None)
         removed_wt = False
         if cleanup_worktree and rec.get("worktree_mode") == "isolated" and rec.get("worktree"):
             wt_p = Path(rec["worktree"])
@@ -2276,21 +2171,13 @@ class AgentMeshManager:
         # A daemon shutdown is not an administrator stopping the seat: `stopped` refuses follow-ups and
         # blocks sprint_start, so a restart used to end every worker of a running sprint (4.3 run 2).
         # The seat stays resumable, as after a crash (`recover_workers`).
-        # 4.4.6: read the status before stopping. Stopping a runner mid-turn makes its loop write `stopped`
-        # itself, and the old check (after the stop) then left every live seat stopped; only a seat the
-        # administrator had already stopped stays stopped.
         for r in runners:
-            try:
-                before = (r.store.get_agent(r.agent_id) or {}).get("status")
-            except Exception:
-                before = None
             try:
                 r.stop()
             except Exception:
                 pass
             try:
-                if before and before != "stopped":
-                    r.store.update_agent(r.agent_id, status="error", pid=None, pgid=None, error=DAEMON_STOPPED)
+                r.store.update_agent(r.agent_id, status="error", pid=None, pgid=None, error=DAEMON_STOPPED)
             except Exception:
                 pass
 

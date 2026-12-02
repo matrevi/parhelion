@@ -105,8 +105,7 @@ class DoctorCasesTests(unittest.TestCase):
             rc, out = _run(["doctor", "--cases", "--remote", "--json"])
         self.assertEqual(rc, 0)
         cmd, script = calls[0]
-        self.assertEqual(cmd[:3], ["ssh", "-o", "BatchMode=yes"])
-        self.assertIn("dev-host", cmd)
+        self.assertEqual(cmd, ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "dev-host", "python3", "-"])
         self.assertIn("PURGE = False", script)
         self.assertEqual(out["cases"]["host"], "dev-host")
         self.assertTrue(self.entry.is_dir())

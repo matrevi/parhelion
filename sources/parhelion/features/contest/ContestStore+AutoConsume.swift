@@ -1,0 +1,37 @@
+import Foundation
+
+extension ContestStore {
+    func jumpSubmitNow(
+        problem: String,
+        sha: String,
+        note: String,
+        force: Bool = false
+    ) async {
+        if isLaunchingSubmit { return }
+        isLaunchingSubmit = true
+        defer { isLaunchingSubmit = false }
+
+        do {
+            let res = try await repository.jumpSubmitNow(
+                workspace: selectedWorkspace,
+                problem: problem,
+                sha: sha,
+                note: note,
+                force: force
+            )
+            if res.ok {
+                bannerMessage = tr(
+                    "正在打包 \(problem) (\(String(sha.prefix(7))))",
+                    "Packaging \(problem) (\(String(sha.prefix(7))))"
+                )
+                await daemonClient.invalidate(workspace: selectedWorkspace)
+                await refreshLocal(force: true)
+                await refreshNpu(silent: true)
+            } else {
+                errorMessage = res.message
+            }
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+}

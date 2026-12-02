@@ -6,14 +6,11 @@ import io
 import json
 import subprocess
 import sys
+from threading import Event
 from pathlib import Path
 from unittest import mock
 
 import pytest
-
-CLI_DIR = Path(__file__).resolve().parents[1]
-if str(CLI_DIR) not in sys.path:
-    sys.path.insert(0, str(CLI_DIR))
 
 from opsb_core.commands.driver_mcp_cmd import register_driver_and_mcp_subcommands  # noqa: E402
 from opsb_core.mcp import (  # noqa: E402
@@ -470,7 +467,7 @@ def test_escape_lock_blocks_submit_gate(isolated_mcp_env: Path, tmp_path: Path) 
 def test_lazy_fast_feedback_and_test_and_submit_gate(isolated_mcp_env: Path, tmp_path: Path) -> None:
     ws, _, sha = _make_mcp_workspace(tmp_path)
 
-    # Real merged Track 1 fast_feedback integration (`available=True`)
+    # Real fast-feedback integration (`available=True`)
     pmu_real = call_tool("pmu_card", {"problem": "PadV3Grad"}, ws)
     assert pmu_real["available"] is True
     assert pmu_real["title"] == "PadV3Grad"
@@ -481,19 +478,21 @@ def test_lazy_fast_feedback_and_test_and_submit_gate(isolated_mcp_env: Path, tmp
     assert c3_real["title"] == "PadV3Grad"
     assert "elf_guard" in c3_real and "cold3_probe" in c3_real
 
-    # Fallback when Track 1 is unavailable (`available=False`)
-    with mock.patch.dict(sys.modules, {"opsb_core.services.fast_feedback_service": None}):
+    # Fallback when fast feedback is unavailable (`available=False`)
+    with mock.patch.dict(sys.modules, {"opsb_core.fast_feedback": None}):
         pmu_fb = call_tool("pmu_card", {"problem": "PadV3Grad"}, ws)
         assert pmu_fb["available"] is False
+        assert pmu_fb["reason"] == "fast_feedback_service unavailable"
         c3_fb = call_tool("elf_cold3_check", {"problem": "PadV3Grad"}, ws)
         assert c3_fb["available"] is False
+        assert c3_fb["reason"] == "fast_feedback_service unavailable"
 
-    # Lazy delegation with mocked Track 1 responses
+    # Lazy delegation with mocked fast-feedback responses
     fake_ff = mock.MagicMock()
     fake_ff.build_pmu_torch_card.return_value = {"title": "PadV3Grad", "dominant_bottleneck": "mte2-bound", "markdown_card": "card"}
     fake_ff.evaluate_elf_guard.return_value = {"status": "warn", "alerts": []}
     fake_ff.evaluate_cold3_probe.return_value = {"status": "redline", "bimodal_spike_detected": True}
-    with mock.patch.dict(sys.modules, {"opsb_core.services.fast_feedback_service": fake_ff}):
+    with mock.patch.dict(sys.modules, {"opsb_core.fast_feedback": fake_ff}):
         pmu_ok = call_tool("pmu_card", {"problem": "PadV3Grad"}, ws)
         assert pmu_ok["available"] is True
         assert pmu_ok["dominant_bottleneck"] == "mte2-bound"
@@ -557,30 +556,41 @@ def _out_of_order_requests() -> str:
                                "params": {"name": "status", "arguments": {}}}) + "\n" for i in (1, 2))
 
 
-def _slow_first(msg):
-    import time
-    if msg["id"] == 1:
-        time.sleep(1.0)
-    return {"jsonrpc": "2.0", "id": msg["id"], "result": {"pad": "x" * 20000, "id": msg["id"]}}
-
-
 @pytest.mark.parametrize("worker", [False, True])
 def test_mcp_stdio_dispatches_concurrently(isolated_mcp_env: Path, tmp_path: Path, monkeypatch, worker) -> None:
-    import time
     from opsb_core.mcp import server as mcp_server
+
+    first_started = Event()
+    second_written = Event()
+
+    class ReplyStream(io.StringIO):
+        def write(self, line: str) -> int:
+            written = super().write(line)
+            if json.loads(line)["id"] == 2:
+                second_written.set()
+            return written
+
+    def reply(msg):
+        if msg["id"] == 1:
+            first_started.set()
+            assert second_written.wait(5), "second reply blocked by the first request"
+        else:
+            assert first_started.wait(5), "first request never started"
+        return {"jsonrpc": "2.0", "id": msg["id"], "result": {"pad": "x" * 20000, "id": msg["id"]}}
 
     seen: list[str] = []
     if worker:
-        monkeypatch.setattr(mcp_server, "forward_worker_request",
-                            lambda ws, aid, msg: (seen.append(aid), _slow_first(msg))[1])
+        def forward(ws, aid, msg):
+            seen.append(aid)
+            return reply(msg)
+
+        monkeypatch.setattr(mcp_server, "forward_worker_request", forward)
     else:
-        monkeypatch.setattr(mcp_server, "handle_mcp_payload", lambda msg, **kw: _slow_first(msg))
-    stdout = io.StringIO()
-    started = time.monotonic()
-    rc = serve_stdio(tmp_path, role="worker" if worker else "orchestrator", agent_id="w-1" if worker else None,
-                     stdin=io.StringIO(_out_of_order_requests()), stdout=stdout, stderr=io.StringIO())
-    assert rc == 0 and time.monotonic() - started < 1.8
-    replies = [json.loads(ln) for ln in stdout.getvalue().splitlines()]
+        monkeypatch.setattr(mcp_server, "handle_mcp_payload", lambda msg, **kw: reply(msg))
+    stdout = ReplyStream()
+    assert serve_stdio(tmp_path, role="worker" if worker else "orchestrator", agent_id="w-1" if worker else None,
+                       stdin=io.StringIO(_out_of_order_requests()), stdout=stdout, stderr=io.StringIO()) == 0
+    replies = [json.loads(line) for line in stdout.getvalue().splitlines()]
     assert [r["id"] for r in replies] == [2, 1]
     assert all(r["result"]["pad"] == "x" * 20000 for r in replies)
     if worker:

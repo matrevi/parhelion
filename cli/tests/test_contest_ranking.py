@@ -1,10 +1,40 @@
 import json
+from pathlib import Path
 from unittest.mock import Mock
 
 import pytest
 
 from opsb_core.services import board_refresh_service as board
 from opsb_core.services import ranking_service as ranking
+
+
+def test_scoring_uses_one_live_board_for_all_current_evidence(tmp_path, monkeypatch):
+    from scheduler.estimator import ScoreEstimator
+
+    (tmp_path / "opsb.workspace.json").write_text(json.dumps({"problems": [{"title": "Op", "path": "Op"}]}))
+    live = board.live_board_path(tmp_path)
+    live.parent.mkdir(parents=True)
+    live.touch()
+    before = {"listed": True, "our_score": 71, "frontier_top1": 81, "frontier_top5": 73,
+              "tbest": [2.0] * 5, "our_public_times_us": [4.0] * 5}
+    after = {**before, "our_score": 51, "frontier_top1": 61, "frontier_top5": 53, "tbest": [3.0] * 5}
+    read_text = Path.read_text
+    observed_boards = []
+
+    def read_during_refresh(path, *args, **kwargs):
+        if path != live:
+            return read_text(path, *args, **kwargs)
+        row = after if observed_boards else before
+        observed_boards.append(row)
+        return json.dumps({"problems": {"Op": row}})
+
+    monkeypatch.setattr(Path, "read_text", read_during_refresh)
+    estimator = ScoreEstimator(tmp_path)
+    ledger = estimator.get_problem_ledger("Op")
+    assert observed_boards == [before]
+    assert ledger.current_score == 71
+    assert (ledger.frontier_top1, ledger.frontier_top5) == (81, 73)
+    assert ledger.public_score == 5.0
 
 
 def test_workspace_rebind_rejects_other_boards(tmp_path, monkeypatch):

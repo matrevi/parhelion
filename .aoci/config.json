@@ -39,7 +39,7 @@
   "hook_strict": false,
   "ledger_enabled": true,
   "line_ending_tolerance": true,
-  "cognition_refresh_threshold": 30,
+  "cognition_refresh_threshold": 60,
   "overview_delivery": {
     "chunk_tokens": 7000
   },

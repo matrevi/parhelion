@@ -3,16 +3,11 @@ from __future__ import annotations
 
 import json
 import subprocess
-import sys
 import time
 from pathlib import Path
 from unittest import mock
 
 import pytest
-
-CLI_DIR = Path(__file__).resolve().parents[1]
-if str(CLI_DIR) not in sys.path:
-    sys.path.insert(0, str(CLI_DIR))
 
 from opsb_core.agents.adapters import BaseWorkerAdapter  # noqa: E402
 from opsb_core.agents.bus_store import AgentBusStore  # noqa: E402
@@ -58,7 +53,9 @@ def isolated_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setenv("HOME", str(fake_home))
     monkeypatch.setenv("PARHELION_HOME", str(tmp_path / "phome"))
     monkeypatch.setenv("PARHELION_DISABLE_DAEMON_PROXY", "1")
-    monkeypatch.setattr(tools, "_SUBROLE_CACHE", {})
+    from opsb_core.mcp import roles
+
+    monkeypatch.setattr(roles, "_SUBROLE_CACHE", {})
     return fake_home
 
 

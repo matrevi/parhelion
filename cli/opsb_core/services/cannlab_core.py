@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any, Iterator
 
 from ..config import _resolve_parhelion_home, read_json, utc_now
+from ..process_io import pid_alive
 from .cannlab_errors import (  # noqa: F401
     DEVENV_ERROR_DETAILS,
     STATUS_MAP,
@@ -36,6 +37,34 @@ def profiles_dir() -> Path:
 
 def polls_dir() -> Path:
     return parhelion_home() / "cannlab-polls"
+
+
+def list_polls(*, limit: int = 20) -> list[dict[str, Any]]:
+    """Return active jobs first and observe worker failures without writing the registry."""
+    d = polls_dir()
+    if not d.is_dir():
+        return []
+    active: list[dict[str, Any]] = []
+    recent: list[dict[str, Any]] = []
+    for p in sorted(d.glob("*.json"), key=lambda x: x.stat().st_mtime, reverse=True):
+        job = read_json(p, {})
+        if not isinstance(job, dict) or not job.get("id"):
+            continue
+        if job.get("state") == "polling" and job.get("background"):
+            pid = job.get("pid")
+            if pid and pid != os.getpid() and not (isinstance(pid, int) and pid_alive(pid)):
+                # The worker may have saved its terminal state between our read and the PID check.
+                job = read_json(p, job)
+                if job.get("state") == "polling":
+                    message = "后台轮询进程意外退出"
+                    finished = datetime.datetime.fromtimestamp(p.stat().st_mtime, datetime.timezone.utc)
+                    job.update(state="failed", phase="failed", phase_message=message, last_error=message,
+                               last_error_kind="worker_error", next_attempt_at=None, finished_at=finished.isoformat())
+        if job.get("state") == "polling":
+            active.append(job)
+        elif len(recent) < limit:
+            recent.append(job)
+    return active + recent[:max(0, limit - len(active))]
 
 
 def logins_dir() -> Path:

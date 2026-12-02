@@ -8,14 +8,14 @@ from pathlib import Path
 from typing import Any
 
 from ..config import ConfigRepository
-from ..services.contest_service import resolve_workspace_meta
-from ..services.fast_feedback_service import (
+from ..fast_feedback import (
     VALID_OPERATOR_FAMILIES,
     build_pmu_torch_card,
     evaluate_cold3_probe,
     evaluate_elf_guard,
     scaffold_bench_specs,
 )
+from ..services.workspace_meta import resolve_workspace_meta
 
 
 def _list_workspace_problems(ws: Path) -> list[str]:

@@ -16,7 +16,6 @@ import sys
 import threading
 import time
 import urllib.parse
-import urllib.request
 from pathlib import Path
 from typing import Any
 
@@ -34,14 +33,16 @@ from ..config import (
 from ..agents import inbox_runtime
 from ..agents.manager import AgentMeshManager
 from ..mcp.handlers_agents import bind_daemon_agent_manager, process_pending_inboxes
-from . import dispatch as _dispatch
+from . import client, dispatch as _dispatch
 from .agent_routes import handle_agent_get, handle_agent_post
+from ..process_io import pid_alive as _pid_alive
 from .hot_reload import daemon_reloader
 from .npu_stream import NpuStreamManager
 from .. import device_hosts
 from .state_cache import WorkspaceStateCache
 from ..services.auth_service import auto_refresh_expiring_accounts
 from ..services.submit_runner import spawn_jump_submit
+from ..services.sync_reconciler import reconcile_sync_errors_async
 from ..ipc_bridge import invoke_bridge
 from ..worker_access import worker_token
 from ..services import test_runs
@@ -74,69 +75,17 @@ class _ThreadingHTTPServer(socketserver.ThreadingMixIn, http.server.HTTPServer):
         super().handle_error(request, client_address)
 
 
-def _pid_alive(pid: int) -> bool:
-    if pid <= 0:
-        return False
-    try:
-        os.kill(pid, 0)
-        return True
-    except OSError:
-        return False
-
-
 def read_daemon_state() -> dict[str, Any] | None:
-    if not DAEMON_STATE_PATH.is_file():
-        return None
-    try:
-        data = json.loads(DAEMON_STATE_PATH.read_text(encoding="utf-8"))
-        if isinstance(data, dict) and data.get("port") and data.get("token"):
-            return data
-    except Exception:
-        pass
-    return None
+    return client.read_daemon_state(DAEMON_STATE_PATH)
 
 
 def probe_daemon_health(state: dict[str, Any] | None = None, timeout: float = 1.2) -> dict[str, Any] | None:
-    st = state or read_daemon_state()
-    if not st:
-        return None
-    pid = int(st.get("pid") or 0)
-    if pid and not _pid_alive(pid):
-        return None
-    port = int(st["port"])
-    token = str(st["token"])
-    req = urllib.request.Request(
-        f"http://127.0.0.1:{port}/v1/health",
-        headers={"X-Opsb-Token": token},
-        method="GET",
-    )
-    try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            if resp.status == 200:
-                body = json.loads(resp.read().decode("utf-8"))
-                if isinstance(body, dict) and body.get("ok"):
-                    return body
-    except Exception:
-        return None
-    return None
+    return client.probe_daemon_health(state or read_daemon_state(), timeout=timeout)
 
 
 def request_daemon_reload(state: dict[str, Any] | None = None, timeout: float = 30.0) -> dict[str, Any]:
     """Ask the running daemon to hot-reload its scheduling modules (`opsb daemon reload`)."""
-    st = state or read_daemon_state()
-    if not st or not _pid_alive(int(st.get("pid") or 0)):
-        return {"ok": False, "error": "daemon not running"}
-    req = urllib.request.Request(
-        f"http://127.0.0.1:{int(st['port'])}/v1/daemon/reload",
-        data=b"{}", headers={"X-Opsb-Token": str(st["token"]), "Content-Type": "application/json"},
-        method="POST",
-    )
-    try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            body = json.loads(resp.read().decode("utf-8"))
-    except Exception as exc:
-        return {"ok": False, "error": f"reload request failed: {exc}"}
-    return body if isinstance(body, dict) else {"ok": False, "error": "unexpected reply"}
+    return client.request_daemon_reload(state or read_daemon_state(), timeout=timeout)
 
 
 def _test_registry(ws: Path) -> list[dict[str, Any]]:
@@ -313,6 +262,8 @@ class OpsbDaemonRuntime:
 
     def consume_queue(self, stop: threading.Event) -> None:
         backoff: dict = {}
+        reconcile_workspace = None
+        next_reconcile = 0.0
         while not stop.wait(1):
             if os.environ.get("OPSB_DAEMON_HOT_RELOAD", "1") != "0":
                 try:
@@ -330,6 +281,10 @@ class OpsbDaemonRuntime:
                         print(f"device stream sync failed: {exc}", file=sys.stderr, flush=True)
                     if not (ws / "results").is_dir():
                         continue
+                    now = time.monotonic()
+                    if ws != reconcile_workspace or now >= next_reconcile:
+                        reconcile_workspace, next_reconcile = ws, now + 15
+                        reconcile_sync_errors_async(ws, on_reconciled=lambda ws=ws: self.state_cache.invalidate(ws))
                     self.agent_mesh.deliver_judgements(ws, float(cfg.get("scheduler", {}).get("breakthrough_threshold", 5.0)))
                     try:
                         self.agent_mesh.deliver_test_results(ws)

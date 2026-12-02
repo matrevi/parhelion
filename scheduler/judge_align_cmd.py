@@ -59,7 +59,7 @@ def _wa_repro(ws: pathlib.Path, args: argparse.Namespace) -> int:
             and (args.receipt is None or r.get("submission_id") == args.receipt)]
     repo = None
     if args.apply:
-        from .case_bench import has_reference, problem_repo
+        from .case_reference import has_reference, problem_repo
 
         try:
             repo = problem_repo(ws, args.title)

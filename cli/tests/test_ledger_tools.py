@@ -7,15 +7,10 @@ from __future__ import annotations
 
 import json
 import subprocess
-import sys
 from pathlib import Path
 from unittest import mock
 
 import pytest
-
-CLI_DIR = Path(__file__).resolve().parents[1]
-if str(CLI_DIR) not in sys.path:
-    sys.path.insert(0, str(CLI_DIR))
 
 from opsb_core.agents.bus_store import AgentBusStore  # noqa: E402
 from opsb_core.ledger import auto, budget, model, note, recall, retest, store, view  # noqa: E402
@@ -90,6 +85,22 @@ def test_note_writes_a_typed_entry_with_an_id(contest):
     row = store.Ledger(ws, "Op00", WORKER).rows()[0]
     assert row["type"] == "insight" and row["source"] == "worker" and row["scope"] == {"cases": ["05"]}
     assert row["claim"] == "case 05 is the tail tile" and row["actionable_next"] == "swap the tile order"
+
+
+def test_note_survives_a_failed_free_note_mirror(contest, monkeypatch, capsys):
+    from opsb_core.memory_v6 import notes
+
+    def append_note(*args, **kwargs):
+        raise PermissionError("mirror is read-only")
+
+    monkeypatch.setattr(notes, "append_note", append_note)
+    ws = contest["ws"]
+    out = _note({"type": "insight", "claim": "keep the ledger row"}, ws)
+
+    assert out["ok"] and out["id"] == "L-0001"
+    (row,) = store.Ledger(ws, "Op00", WORKER).rows()
+    assert row["id"] == out["id"] and row["claim"] == "keep the ledger row"
+    assert "ledger: append_note failed: PermissionError: mirror is read-only" in capsys.readouterr().err
 
 
 @pytest.mark.parametrize("field,value", [("outcome", "better"), ("per_case_us", {"01": 1.0}), ("source", "platform"),
@@ -400,6 +411,24 @@ def test_retest_of_a_formal_run_returns_it_without_queueing(contest):
     assert retest.intercept(ws, "Op00", contest["base"], "standard") is None  # a failing run is not reusable
     _formal(ws, contest["near"], rid="ef" * 16, version=4)
     assert retest.intercept(ws, "Op00", contest["near"], "standard") is None  # same suite version only
+
+
+def test_paired_mcp_request_ignores_unpaired_formal_cache(contest):
+    ws, sha, baseline = contest["ws"], contest["tile"], contest["base"]
+    _formal(ws, sha)
+    with mock.patch.object(test_runs, "submit", return_value={"status": "running", "request_id": "a" * 32}) as submit:
+        out = call_tool("test", {"problem": "Op00", "sha": sha, "level": "standard", "compare": baseline}, ws,
+                        role="worker", agent_id=WORKER)
+    assert out.get("intercepted") is not True
+    assert submit.call_args.kwargs["compare"] == baseline
+
+
+def test_unpaired_retest_ignores_a_paired_legacy_digest(contest):
+    ws, sha = contest["ws"], contest["tile"]
+    record = _formal(ws, sha)
+    record["digest"]["paired"] = {"base": contest["base"][:7]}
+    test_runs._write(ws, record)
+    assert retest.intercept(ws, "Op00", sha, "standard") is None
 
 
 def test_near_duplicate_diff_is_reported_with_its_ledger_id(contest):

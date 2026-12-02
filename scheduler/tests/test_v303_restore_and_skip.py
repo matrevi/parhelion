@@ -12,8 +12,8 @@ from unittest import mock
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2]))
 
-from cli.opsb_core.device_env import device_text  # noqa: E402
 from scheduler.cli_bridge import SchedulerEngine  # noqa: E402
+from opsb_core.device_env import device_text  # noqa: E402
 from scheduler.estimator import ProblemLedger, ScoreEstimate, resolve_sha  # noqa: E402
 from scheduler.gate import GateConfig, SubmissionGate  # noqa: E402
 

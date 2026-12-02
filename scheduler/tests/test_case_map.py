@@ -270,9 +270,7 @@ def test_estimator_uses_receipt_prediction_and_keys_residuals_by_method(tmp_path
     from scheduler.estimator import CASE_BENCH_METHOD, ScoreEstimator
 
     ws = _roster_ws(tmp_path)
-    est = ScoreEstimator.__new__(ScoreEstimator)
-    est.workspace = ws
-    est.outcomes = est._load_outcomes()
+    est = ScoreEstimator(ws)
     ledger = types.SimpleNamespace(active_board_sha=SHAS["a"], historical_best_sha=SHAS["a"], current_score=40.0,
                                    public_score=4.0, hidden_score=36.0, frontier_top1=90.0)
     est.get_problem_ledger = lambda title, as_of=None, **_: ledger

@@ -4,7 +4,6 @@ from __future__ import annotations
 import argparse
 import ast
 import json
-import sys
 from pathlib import Path
 from typing import Any
 
@@ -12,11 +11,8 @@ import pytest
 
 CLI_DIR = Path(__file__).resolve().parents[1]
 REPO_ROOT = CLI_DIR.parent
-if str(CLI_DIR) not in sys.path:
-    sys.path.insert(0, str(CLI_DIR))
-
 from opsb_core.commands.tools_cmd import register_fast_tools_subcommands  # noqa: E402
-from opsb_core.services.fast_feedback_service import (  # noqa: E402
+from opsb_core.fast_feedback import (  # noqa: E402
     VALID_OPERATOR_FAMILIES,
     build_pmu_torch_card,
     evaluate_cold3_probe,
@@ -546,7 +542,7 @@ def test_runtime_npu_test_cold3_flag_and_remote_syntax() -> None:
 def test_no_personal_home_hardcodes_in_track1_files() -> None:
     needle = "/" + "Users/" + "winbeau"
     for rel in (
-        "cli/opsb_core/services/fast_feedback_service.py",
+        "cli/opsb_core/fast_feedback/__init__.py",
         "cli/opsb_core/commands/tools_cmd.py",
         "runtime/npu-test.py",
         "cli/tests/test_fast_feedback.py",

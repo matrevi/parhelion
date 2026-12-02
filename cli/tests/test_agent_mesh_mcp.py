@@ -153,7 +153,10 @@ class AgentMeshAndMcpTests(unittest.TestCase):
                                                (69, 100, True, False), (70, 100, False, True)]:
             store = mock.Mock()
             store.db_path = Path(state.name) / "bus.db"
-            store.get_agent.return_value = {}
+            store.get_agent.return_value = {"status": "spawning"}
+            store.get_board_cursor.return_value = {"last_read_seq": 0, "pending_wake_seq": 0}
+            store.latest_board_seq.return_value = 0
+            store.list_board_messages.return_value = []
             adapter = mock.Mock()
             adapter.worktree = Path(__file__).parent
             completed = threading.Event()

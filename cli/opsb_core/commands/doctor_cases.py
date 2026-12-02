@@ -46,12 +46,14 @@ def cases_script(*, purge: bool = False, recent: int = DEFAULT_RECENT, configure
     return CASE_CACHE_PY.read_text(encoding="utf-8") + "\n" + head + _FOOTER
 
 
+def remote_command(host: str) -> list[str]:
+    return ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", host, "python3", "-"]
+
+
 def scan_cases(host: str | None, *, purge: bool = False, recent: int = DEFAULT_RECENT,
                configured_dir: str | None = None,
                env: dict[str, str] | None = None) -> tuple[dict[str, Any] | None, str | None]:
     """Run the cache report on `host` (None: this machine); return (report, error)."""
-    from .doctor_cmd import remote_command
-
     cmd = remote_command(host) if host else [sys.executable, "-"]
     where = f"ssh {host}" if host else "local"
     try:

@@ -14,10 +14,6 @@ from unittest import mock
 
 import pytest
 
-CLI_DIR = Path(__file__).resolve().parents[1]
-if str(CLI_DIR) not in sys.path:
-    sys.path.insert(0, str(CLI_DIR))
-
 from opsb_core.agents.adapters import BaseWorkerAdapter, emit_context  # noqa: E402
 from opsb_core.agents.manager import AgentMeshManager, _WorkerRunner, compact_threshold  # noqa: E402
 from opsb_core.drivers.base import resolve_workspace_state_dir  # noqa: E402
@@ -90,7 +86,8 @@ def _make_contest(ws: Path, count: int) -> list[str]:
     (template / "kernel.asc").write_text("// kernel\n")
     for args in (["init", "-q"], ["config", "user.email", "t@example.com"], ["config", "user.name", "T"],
                  ["add", "."], ["commit", "-q", "-m", "baseline"]):
-        subprocess.run(["git", "-C", str(template), *args], check=True)
+        # Keep the fixture quiescent while copytree reads its Git object store.
+        subprocess.run(["git", "-c", "maintenance.auto=false", "-C", str(template), *args], check=True)
     titles = [f"Op{i:02d}" for i in range(count)]
     for title in titles:
         shutil.copytree(template, ws / title)
@@ -391,7 +388,7 @@ def test_state_card_empty_ledger_and_byte_budget(env, monkeypatch):
     suite.load_suite = lambda _ws, _title: {"suite_version": 0, "timed": [], "timing_scope": "official"}
     assert state_card.build(ws, "Demo").splitlines()[5].startswith("suite: v0 · timed official+0 ·")
 
-    monkeypatch.setattr(state_card, "_receipts", mock.Mock(side_effect=RuntimeError("boom")))
+    monkeypatch.setattr(state_card, "receipts_rows", mock.Mock(side_effect=RuntimeError("boom")))
     assert state_card.build(ws, "Demo") == "STATE Demo: unavailable"
 
 

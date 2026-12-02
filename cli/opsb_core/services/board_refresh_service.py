@@ -25,7 +25,10 @@ from pathlib import Path
 from .judge_score_fetch import TERMINAL_JUDGE_STATUSES
 from typing import Any, Callable
 
-from ..config import SUPERVISOR_ROOT, invalidate_ttl_cache, parse_iso, read_json, read_jsonl, resolve_python_exe, utc_now
+from ..config import (
+    SUPERVISOR_ROOT, invalidate_ttl_cache, parse_iso, read_json, read_jsonl, resolve_python_exe, utc_now,
+    write_json_atomic,
+)
 from ..device_env import device_text
 
 DEFAULT_STALE_HOURS = 24.0
@@ -39,6 +42,11 @@ _bg_running: set[Path] = set()
 
 def live_board_path(workspace: Path) -> Path:
     return workspace / "results" / "scoring-evidence" / "live-board-tbest.json"
+
+
+def read_live_board(workspace: Path) -> dict:
+    payload = read_json(live_board_path(workspace), {})
+    return payload if isinstance(payload, dict) else {}
 
 
 def _lock_path(workspace: Path) -> Path:
@@ -137,7 +145,7 @@ def _latest_submit_epoch(workspace: Path) -> float:
 
 def _resolve_team_name(workspace: Path) -> str:
     from . import ranking_service
-    from .contest_service import resolve_workspace_meta
+    from .workspace_meta import resolve_workspace_meta
 
     ranking = ranking_service.team_ranking(workspace, allow_fetch=False) or {}
     target = ranking_service._target(workspace)
@@ -156,10 +164,10 @@ def board_scope(workspace: Path) -> dict:
     return {"target": list(target), "team_id": ranking.get("team_id"), "team_name": ranking.get("team_name")}
 
 
-def current_board(workspace: Path, problems: dict) -> tuple[dict, dict, dict]:
+def current_board(workspace: Path, problems: dict, *, live_payload: dict | None = None) -> tuple[dict, dict, dict]:
     """One captain-scoped snapshot for the scheduler and the contest inspector."""
     scope = board_scope(workspace)
-    payload = read_json(live_board_path(workspace), {}) or {}
+    payload = read_live_board(workspace) if live_payload is None else live_payload
     snapshot = {} if scope else read_json(workspace / "results/score-snapshot.json", {}) or {}
     payload_scope = payload.get("scope", {})
     scope_matches = payload_scope == scope
@@ -198,13 +206,12 @@ def inspect_board_freshness(
     drift_threshold: float = DEFAULT_SCORE_DRIFT_PTS,
 ) -> dict[str, Any]:
     now_ep = utc_now().timestamp()
-    bp = live_board_path(workspace)
-    data = read_json(bp, {}) if bp.is_file() else {}
+    data = read_live_board(workspace)
     scope = board_scope(workspace)
     if data.get("scope", {}) != scope:
         data = {}
-    fetched_dt = parse_iso(data.get("fetched_at")) if isinstance(data, dict) else None
-    attempt_dt = parse_iso(data.get("attempt_at")) if isinstance(data, dict) else None
+    fetched_dt = parse_iso(data.get("fetched_at"))
+    attempt_dt = parse_iso(data.get("attempt_at"))
     last_sub_ep = _latest_submit_epoch(workspace)
 
     refresh_age_hrs = round((now_ep - fetched_dt.timestamp()) / 3600.0, 2) if fetched_dt else None
@@ -245,21 +252,11 @@ def inspect_board_freshness(
         "should_refresh": stale and not throttled and (not scope or bool(scope["team_name"])),
         "throttled": throttled,
         "reason": reason,
-        "last_refreshed_at": data.get("fetched_at") if isinstance(data, dict) else None,
+        "last_refreshed_at": data.get("fetched_at"),
         "refresh_age_hours": refresh_age_hrs,
         "hours_since_last_submit": submit_age_hrs,
         "max_age_hours": max_age_hours,
     }
-
-
-def _atomic_write_json(path: Path, obj: Any) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(f".{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
-    try:
-        tmp.write_text(json.dumps(obj, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-        os.replace(tmp, path)
-    finally:
-        tmp.unlink(missing_ok=True)
 
 
 def refresh_board_and_recalibrate(
@@ -303,7 +300,7 @@ def refresh_board_and_recalibrate(
             if isinstance(prev_payload, dict):
                 prev_payload["attempt_at"] = now_iso
                 try:
-                    _atomic_write_json(bp, prev_payload)
+                    write_json_atomic(bp, prev_payload)
                 except Exception:
                     pass
 
@@ -319,7 +316,7 @@ def refresh_board_and_recalibrate(
             if user_id:
                 team_user_ids.add(user_id)
             team_name = _resolve_team_name(workspace)
-            from .contest_service import resolve_workspace_meta
+            from .workspace_meta import resolve_workspace_meta
             problems = resolve_workspace_meta(workspace)["problems"]
             if not isinstance(problems, list) or not problems:
                 return {"ok": False, "error": f"no contest problems under {workspace}"}
@@ -474,9 +471,9 @@ def refresh_board_and_recalibrate(
             }
             if board_scope(workspace) != scope:
                 return {"ok": True, "skipped": True, "reason": "team_changed"}
-            _atomic_write_json(bp, payload)
+            write_json_atomic(bp, payload)
             if not scope:
-                _atomic_write_json(snap_path, snap)
+                write_json_atomic(snap_path, snap)
 
             calibrated_ok = False
             if recalibrate:

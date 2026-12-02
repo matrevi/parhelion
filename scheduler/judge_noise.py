@@ -30,6 +30,8 @@ from . import receipts
 
 WINDOW_HOURS = 12.0
 MIN_DF = 3
+#: Historical same-source re-judge jitter when the journal cannot estimate it.
+DEFAULT_JITTER_SIGMA = 2.70
 #: Verdict classes of a judged receipt. Two receipts of one commit in different classes are a flip;
 #: a change from one class to another and back counts twice, because each change is a separate event.
 VERDICT_CLASS = {
@@ -47,12 +49,8 @@ _CACHE: dict[str, tuple[tuple[int, int], dict[str, Any]]] = {}
 
 
 def _epoch(row: dict[str, Any]) -> float | None:
-    raw = str(row.get("submitted_at") or row.get("finished_at") or "")
-    if not raw:
-        return None
-    try:
-        when = datetime.datetime.fromisoformat(raw.replace("Z", "+00:00"))
-    except ValueError:
+    when = receipts.parse_timestamp(str(row.get("submitted_at") or row.get("finished_at") or ""))
+    if when is None:
         return None
     if when.tzinfo is None:
         when = when.replace(tzinfo=datetime.timezone.utc)
@@ -125,6 +123,18 @@ def sigma_for(workspace: pathlib.Path | str, title: str) -> dict[str, Any] | Non
     if pooled.get("sigma") is not None and pooled.get("df", 0) >= MIN_DF:
         return {"sigma": pooled["sigma"], "df": pooled["df"], "scope": "contest"}
     return None
+
+
+def jitter_sigma(workspace: pathlib.Path | str, title: str) -> dict[str, Any]:
+    """``{sigma, df, source}`` for one problem: measured, contest-pooled, else the constant."""
+    try:
+        noise = sigma_for(workspace, title)
+    except Exception:  # noqa: BLE001 - a missing measurement only falls back to the constant
+        noise = None
+    if noise and noise.get("sigma"):
+        return {"sigma": float(noise["sigma"]), "df": noise.get("df"),
+                "source": f"judge_noise:{noise.get('scope')}"}
+    return {"sigma": DEFAULT_JITTER_SIGMA, "df": 0, "source": "constant"}
 
 
 def verdict_flips(rows: list[dict[str, Any]], title: str | None = None) -> list[dict[str, Any]]:

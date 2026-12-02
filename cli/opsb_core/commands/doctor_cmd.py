@@ -49,7 +49,7 @@ from typing import Any
 
 from ..config import ConfigRepository, workspace_id
 from ..device_env import parhelion_home
-from .doctor_cases import print_purge, purge_section, register_cases_flags, run_cases
+from .doctor_cases import print_purge, purge_section, register_cases_flags, remote_command, run_cases
 
 REMOTE_TICKET_DIR = "/tmp/opsb-npu-tickets"
 REMOTE_TIMEOUT_SEC = 30
@@ -355,10 +355,6 @@ def apply_trash(hits: list[dict[str, Any]]) -> None:
             hit["applied"] = True
         except OSError as exc:
             hit["error"] = str(exc)
-
-
-def remote_command(host: str) -> list[str]:
-    return ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", host, "python3", "-"]
 
 
 def scan_remote(host: str, apply: bool) -> tuple[list[dict[str, Any]], str | None]:

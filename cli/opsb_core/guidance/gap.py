@@ -17,8 +17,9 @@ together. Pure: the caller passes the case rows (``services.state_card_ext.case_
 """
 from __future__ import annotations
 
-import math
 from typing import Any
+
+from ..services.judge_score_fetch import receipts_module
 
 TIERS = ("algorithm", "datapath", "tuning")
 TIER_TEXT = {
@@ -28,13 +29,6 @@ TIER_TEXT = {
     "tuning": "micro-tuning (loop unrolling, merged synchronisation, less scalar overhead)",
 }
 FACTORS = (2.0, 10.0, 100.0)
-
-
-def points(time_us: float, tbest_us: float) -> float:
-    """The judge formula of ``scheduler.receipts.case_points`` (100 at or below tbest)."""
-    if not tbest_us or tbest_us <= 0 or not time_us or time_us <= 0:
-        return 0.0
-    return 100.0 / (1.0 + math.log(max(time_us, tbest_us) / tbest_us) / math.log(1.5))
 
 
 def tier_of(ratio: float, bounds: tuple[float, float]) -> str:
@@ -64,6 +58,7 @@ def _factors(settings: dict[str, Any]) -> dict[str, float]:
 def triage(rows: list[dict[str, Any]], weight: float, settings: dict[str, Any] | None = None) -> dict[str, Any]:
     """``{cases, tiers, n, weight, focus}``; cases without both times are left out (and counted)."""
     from . import settings as _settings
+    points = receipts_module().case_points
     s = settings or _settings()
     bounds, factors = _bounds(s), _factors(s)
     timed = [r for r in rows if (r.get("ours_us") or 0) > 0 and (r.get("tbest_us") or 0) > 0]

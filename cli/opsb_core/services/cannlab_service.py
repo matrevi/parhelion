@@ -11,6 +11,7 @@ from .cannlab_core import (
     classify_cannlab_error,
     environment_compute_spec,
     get_account,
+    list_polls,
     load_accounts,
     now_iso,
     run_cannlab,
@@ -225,8 +226,6 @@ def disconnect_environment(account_id: str, env_id: str) -> dict[str, Any]:
 
 
 def get_status(account_id: str | None = None, *, include_quota: bool = True) -> dict[str, Any]:
-    from .cannlab_poll import list_polls
-
     accounts = load_accounts()
     if account_id is not None:
         validate_account_id(account_id)

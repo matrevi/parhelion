@@ -12,15 +12,17 @@ The pool is now case-names-only; the aggregates live in `prof_kernel_stats` / `p
 """
 from __future__ import annotations
 
+import json
 import pathlib
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2]))
 
-from cli.opsb_core.device_env import device_text  # noqa: E402
 from scheduler.backfill import spec_placeholder_reason  # noqa: E402
+from opsb_core.device_env import device_text  # noqa: E402
 from scheduler.estimator import parse_validation_perf  # noqa: E402
 
 #: Deployment vocabulary is configured, never hard-coded.  A plain checkout (no
@@ -195,3 +197,37 @@ class HardwareEvidenceShadowsHostEnqueueTest(unittest.TestCase):
         self.assertEqual(modality, "exec")
         self.assertEqual(sorted(timings), ["case_a", "case_b"])
         self.assertAlmostEqual(timings["case_a"], 32.8, places=3)  # 40.0 - 7.2 host floor
+
+
+def test_calibration_keeps_live_sibling_evidence_out_of_replay(tmp_path):
+    from scheduler.calibration import BenchmarkCalibrator
+
+    title, sha, sibling = "FooOp", "a" * 40, "b" * 40
+    root = tmp_path / "results" / title
+    for commit, us, size, regime in (
+        (sha, 20.0, 1200, "legacy_multiproc_pmu"),
+        (sibling, 9.0, 2100, "fast_single_session_l0"),
+    ):
+        run = root / commit
+        run.mkdir(parents=True)
+        (run / "validation.log").write_text(f"RUNTIME_SOC={SOC}\nMS_PROF case=a median={us} min={us}\n")
+        (run / "result.json").write_text(json.dumps({
+            "exit_code": 0, "profiler_regime": regime, "kernel_o_max_bytes": size,
+        }))
+    buckets = [{"id": "a"}, {"id": "a_proxy"}, {"id": "b"}]
+    cal = BenchmarkCalibrator(tmp_path, state_dir=tmp_path / "state")
+    backfill = {"cases": {"a": 7.0, "b": 30.0}, "runtime_soc": SOC, "modality": "profiler",
+                "profiler_regime": "fast_single_session_l0"}
+    with (
+        patch("scheduler.calibration._code_fingerprint", return_value="same-kernel") as fingerprint,
+        patch.object(cal, "_backfill_pairings", return_value=backfill),
+        patch.object(cal, "load_perf_spec", return_value={"hidden_buckets": buckets}),
+    ):
+        for live, expected, size in ((False, 20.0, 1200), (True, 9.0, 2100)):
+            narrow = cal._extract_bucket_timings(title, sha, buckets, target_soc=SOC, allow_future_siblings=live)
+            rich = cal._extract_full_telemetry(title, sha, target_soc=SOC, allow_future_siblings=live)
+            assert narrow == ({"a": expected, "b": 30.0}, {}, SOC, "profiler")
+            assert rich["raw_cases"] == {"a": expected, "a_proxy": expected, "b": 30.0}
+            assert rich["kernel_binary_stats"]["max_bytes"] == size
+            if not live:
+                fingerprint.assert_not_called()

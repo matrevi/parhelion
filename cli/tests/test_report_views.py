@@ -6,14 +6,9 @@ import os
 import shutil
 import sqlite3
 import subprocess
-import sys
 from pathlib import Path
 
 import pytest
-
-CLI_DIR = Path(__file__).resolve().parents[1]
-if str(CLI_DIR) not in sys.path:
-    sys.path.insert(0, str(CLI_DIR))
 
 from opsb_core import config as _cfg  # noqa: E402
 from opsb_core.mcp import handlers_report  # noqa: E402
@@ -40,7 +35,11 @@ def build_fixture(tmp_path: Path) -> tuple[Path, dict[str, tuple[str, str]]]:
     ws = tmp_path / "ws"
     shutil.copytree(FIXTURE, ws)
     shas: dict[str, tuple[str, str]] = {}
-    for repo in (ws / "Op", ws / "Op2"):
+    for title in ("Op", "Op2"):
+        # Replay the original mixed-case problem paths in the temporary workspace.
+        for directory in (ws, ws / "results"):
+            (directory / title.lower()).rename(directory / title)
+        repo = ws / title
         subprocess.run(["git", "-C", str(repo), "init", "-q"], check=True)
         _git(repo, "config", "user.email", "fixture@example.invalid")
         _git(repo, "config", "user.name", "Fixture")

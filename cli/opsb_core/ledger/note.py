@@ -11,7 +11,8 @@ that ``confidence=measured`` or ``outcome=better`` are not its to claim.
 """
 from __future__ import annotations
 
-from typing import Any
+import sys
+from typing import Any, Callable
 
 from . import model, store, view
 
@@ -26,6 +27,15 @@ _ALL_WORKER_TYPED_FIELDS: frozenset[str] = frozenset(
 
 class NoteError(model.LedgerError):
     """A note the model may not write (platform field, bad reference, cap)."""
+
+
+def guard(fn: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
+    """Run a ledger hook; any failure is reported on stderr and swallowed."""
+    try:
+        return fn(*args, **kwargs)
+    except Exception as exc:  # noqa: BLE001
+        print(f"ledger: {fn.__name__} failed: {type(exc).__name__}: {exc}", file=sys.stderr, flush=True)
+        return None
 
 
 def check_platform_fields(fields: dict[str, Any]) -> None:
@@ -105,7 +115,6 @@ def write(ledger: Any, fields: dict[str, Any] | str, *, source: str = "worker",
     row = ledger.supersede(target, body, source=source) if target else ledger.append(entry_type, body, source=source)
     if isinstance(ledger, store.Ledger) and not row.get("duplicate"):
         from ..memory_v6.notes import append_note
-        from .auto import guard
 
         text = [str(row[key]) for key in ("claim", "why", "actionable_next", "resolution_note") if row.get(key)]
         if row.get("sha"):

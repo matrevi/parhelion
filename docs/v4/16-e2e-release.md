@@ -38,6 +38,8 @@
 
 ## 3. 发布清单
 
+以下为 4.0 的历史发布步骤。当前版本规则见[项目 README](../../README.md#build-install--release-dmg)。
+
 1. `cli/opsb_core/__init__.py` 中 `__version__ = "4.0.0"`。
 2. `scripts/bundle_app.sh`：`CFBundleShortVersionString` 改为 4.0.0，`CFBundleVersion` 加 1。
 3. 写 `docs/v4/RELEASE-NOTES.md`：变更、迁移方式（`opsb bench suite migrate`、`opsb doctor clean`）、已知限制、4.1 路线。

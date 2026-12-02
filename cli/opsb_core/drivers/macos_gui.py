@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import errno
 import fcntl
-import importlib
 import json
 import os
 import plistlib
@@ -229,10 +228,10 @@ def ensure_workspace_skills(workspace: Path) -> dict[str, Any]:
     skills_dir.mkdir(parents=True, exist_ok=True)
     projected: list[str] = []
     try:
-        kb_mod = importlib.import_module("opsb_core.services.triad_kb_service")
-        proj_fn = getattr(kb_mod, "project_readonly_skills", None)
-        if callable(proj_fn) and isinstance(proj_fn(ws), dict):
-            projected.append("triad-kb")
+        from ..knowledge.projection import project_readonly_skills
+
+        project_readonly_skills(ws)
+        projected.append("triad-kb")
     except Exception:
         pass
 

@@ -3,7 +3,7 @@
 Three ideas, one module:
 
 * **sigma from measurement.** The estimator's same-source jitter was a constant
-  (:data:`SIGMA_FALLBACK`, ``estimator.SIGMA_HIDDEN_JITTER`` = 2.70 pts).
+  (``judge_noise.DEFAULT_JITTER_SIGMA`` = 2.70 pts).
   ``judge_noise.sigma_for`` already pools the repeated judgments of one commit per problem, falls
   back to the contest-wide pooled value when a problem has fewer than ``MIN_DF`` degrees of
   freedom, and returns ``None`` when neither qualifies -- the constant is then the last resort.
@@ -19,7 +19,7 @@ Three ideas, one module:
   by a shrinkage coefficient fitted on this problem's own earlier receipts -- strictly the ones
   judged before ``as_of``.
 
-The tier decision runs ``git diff --numstat`` through :mod:`cli.opsb_core.ledger.gitref`, whose
+The tier decision runs ``git diff --numstat`` through :mod:`opsb_core.services.git_fast`, whose
 ``git_out`` is bounded by a five second timeout, and treats **any** failure as a cross-generation
 change: "I could not measure the change" is never "nothing changed".
 """
@@ -31,10 +31,8 @@ import pathlib
 from typing import Any
 
 from . import receipts
+from .judge_noise import DEFAULT_JITTER_SIGMA as SIGMA_FALLBACK, jitter_sigma as jitter_sigma
 
-#: 4.2.1's constant same-source re-judge jitter, the last resort when nothing is measured. Kept
-#: equal to ``estimator.SIGMA_HIDDEN_JITTER`` (a test pins the two together).
-SIGMA_FALLBACK = 2.70
 SAME_GEN = "same_gen"
 CROSS_GEN = "cross_gen"
 #: "Kernel source" is the set the estimator's code fingerprint hashes: the two operator directories
@@ -58,20 +56,6 @@ SHIFT_BOUNDS = (-4.0, 4.0)
 SHIFT_STEPS = 48
 
 
-def jitter_sigma(workspace: pathlib.Path | str, title: str) -> dict[str, Any]:
-    """``{sigma, df, source}`` for one problem: measured, contest-pooled, else the constant."""
-    try:
-        from . import judge_noise
-
-        noise = judge_noise.sigma_for(workspace, title)
-    except Exception:  # noqa: BLE001 - a missing measurement only falls back to the constant
-        noise = None
-    if noise and noise.get("sigma"):
-        return {"sigma": float(noise["sigma"]), "df": noise.get("df"),
-                "source": f"judge_noise:{noise.get('scope')}"}
-    return {"sigma": SIGMA_FALLBACK, "df": 0, "source": "constant"}
-
-
 def kernel_source(rel: str) -> bool:
     """Whether one changed path is kernel source (the only change that makes a new generation)."""
     parts = pathlib.PurePosixPath(str(rel)).parts
@@ -82,7 +66,7 @@ def kernel_source(rel: str) -> bool:
 
 def _numstat(repo: pathlib.Path, baseline: str, sha: str) -> list[tuple[int, int, str]] | None:
     """``git diff --numstat`` rows, or ``None`` when the diff cannot be measured."""
-    from cli.opsb_core.ledger.gitref import git_out
+    from opsb_core.services.git_fast import git_out
 
     out = git_out(repo, "diff", "--numstat", "--no-color", "--no-renames", baseline, sha)
     if out is None:
@@ -144,8 +128,6 @@ def case_doc(row: dict[str, Any]) -> dict[str, dict[str, float]] | None:
 def judged_doc(workspace: pathlib.Path | str, title: str, sha: str | None = None,
                as_of: datetime.datetime | None = None) -> dict[str, Any] | None:
     """Newest receipt before ``as_of`` (of one SHA, or of any SHA when ``sha`` is None) with times."""
-    from .estimator import _parse_iso
-
     best: tuple[datetime.datetime, dict[str, Any]] | None = None
     wanted = str(sha or "").lower()
     for row in receipts.load(pathlib.Path(workspace), title):
@@ -154,7 +136,7 @@ def judged_doc(workspace: pathlib.Path | str, title: str, sha: str | None = None
         csha = str(row.get("canonical_sha") or row.get("sha") or "").lower()
         if wanted and not csha.startswith(wanted[:40]) and not wanted.startswith(csha[:40]):
             continue
-        when = _parse_iso(row.get("submitted_at") or row.get("finished_at") or row.get("queued_at"))
+        when = receipts.receipt_timestamp(row)
         if when is None or (as_of is not None and when >= as_of):
             continue
         doc = case_doc(row)
@@ -216,14 +198,12 @@ def fit_pairs(workspace: pathlib.Path | str, title: str | None = None,
     predicted X, the judge paid Y". Receipts without per-case times cannot form a pair; failed shots
     are skipped, because a hard failure is a different prediction problem (S1), not a ranking error.
     """
-    from .estimator import _parse_iso
-
     by_title: dict[str, list[tuple[datetime.datetime, dict[str, Any]]]] = {}
     for row in receipts.load(pathlib.Path(workspace), title):
         if str(row.get("status") or "") != "Pass":
             continue
         score = receipts.official_score(row)
-        when = _parse_iso(row.get("submitted_at") or row.get("finished_at") or row.get("queued_at"))
+        when = receipts.receipt_timestamp(row)
         if not score or score <= 0 or when is None or (as_of is not None and when >= as_of):
             continue
         if case_doc(row) is None:

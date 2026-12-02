@@ -30,6 +30,9 @@ def submit_intents_enabled(workspace: Path) -> bool:
 
 
 def enqueue_once(workspace: Path, record: dict[str, Any]) -> bool:
+    ensure_scheduler_path()
+    from scheduler.submit_intent import is_restore_claim
+
     results = workspace / "results"
     results.mkdir(parents=True, exist_ok=True)
     queue = results / "submit-queue.jsonl"
@@ -42,8 +45,7 @@ def enqueue_once(workspace: Path, record: dict[str, Any]) -> bool:
         # 4.3 P25: a restore re-submits a SHA that already passed online — that is what the intent
         # means — so the one-row-per-judged-SHA rule cannot apply to it, or no restore could ever be
         # queued. The gate's restore pricing still decides, and one row per SHA stays in flight.
-        restore_requeue = str(record.get("intent") or "").strip().lower() == "restore" and \
-            submit_intents_enabled(workspace)
+        restore_requeue = is_restore_claim(record, enabled=True) and submit_intents_enabled(workspace)
         if not record.get("force") and not restore_requeue and any(
                 r.get("submission_id") or r.get("status") in ("blocked_compliance", "skipped")
                 for r in outcomes):
@@ -112,6 +114,9 @@ def _probe_queue_lock(lock_file: Path) -> bool:
 
 
 def compute_workspace_snapshot(workspace: Path, cfg: dict[str, Any]) -> dict[str, Any]:
+    ensure_scheduler_path()
+    from scheduler.submit_intent import exact_claim_outcomes, is_restore_claim, pending_claim_rank
+
     sched_cfg = cfg.get("scheduler", DEFAULT_CONFIG["scheduler"])
     noise_floor = float(sched_cfg.get("noise_floor_delta", 2.7))
     bt_threshold = float(sched_cfg.get("breakthrough_threshold", 5.0))
@@ -133,6 +138,7 @@ def compute_workspace_snapshot(workspace: Path, cfg: dict[str, Any]) -> dict[str
     queue_rows = read_jsonl(results_dir / "submit-queue.jsonl")
     outcome_rows = hist_idx["outcome_rows"]
     sha_pass_scores = hist_idx["sha_pass_scores"]
+    intents_enabled = submit_intents_enabled(workspace)
 
     outcomes_exact: dict[tuple[str, str, str], dict[str, Any]] = {}
     outcomes_pair: dict[tuple[str, str], dict[str, Any]] = {}
@@ -168,15 +174,23 @@ def compute_workspace_snapshot(workspace: Path, cfg: dict[str, Any]) -> dict[str
             return skipped_short.get((t_name, s_low[:7]))
         return None
 
-    def _resolve_queue_outcome(t_name: str, sha_str: str, q_at_str: str, is_forced: bool) -> dict[str, Any] | None:
-        s_low = str(sha_str or "").lower()
+    def _resolve_queue_outcome(row: dict[str, Any]) -> dict[str, Any] | None:
+        t_name, sha_str, q_at_str = (str(row.get(key) or "") for key in ("title", "sha", "queued_at"))
+        s_low = sha_str.lower()
         exact = outcomes_exact.get((t_name, s_low, q_at_str))
         if exact is not None:
             return exact
         skip_o = _find_skip_outcome(t_name, s_low)
         skip_ts = str((skip_o or {}).get("finished_at") or (skip_o or {}).get("queued_at") or "")
+        if is_restore_claim(row, enabled=intents_enabled):
+            # A previous receipt can price a restore, but only this claim's receipt settles it.
+            claim = max((dict(o) for o in exact_claim_outcomes(workspace, t_name, s_low, q_at_str)),
+                        key=_outcome_precedence, default=None)
+            if claim is not None:
+                return claim
+            return skip_o if skip_o is not None and skip_ts >= q_at_str else None
         pair_o = outcomes_pair.get((t_name, s_low)) or (outcomes_short.get((t_name, s_low[:7])) if len(s_low) >= 7 else None)
-        if is_forced:
+        if row.get("force"):
             if pair_o is not None and str(pair_o.get("submission_id") or "").strip():
                 out_ts = str(pair_o.get("submitted_at") or pair_o.get("finished_at") or "")
                 if skip_o is None or out_ts >= str(q_at_str or "") or pair_o.get("reconciled_from") == "orphan_receipt":
@@ -186,15 +200,20 @@ def compute_workspace_snapshot(workspace: Path, cfg: dict[str, Any]) -> dict[str
             return None
         return pair_o or skip_o
 
-    first_pend: tuple[str, str] | None = None
-    for q in queue_rows:
-        qt, qs, qq = str(q.get("title", "")), str(q.get("sha", "")), str(q.get("queued_at", ""))
-        qs_low = qs.lower()
-        if len(qs_low) >= 7 and (qt, qs_low[:7]) in unreconciled_pairs:
+    queue_outcomes = [_resolve_queue_outcome(q) for q in queue_rows]
+    pending_indices: dict[tuple[str, str], int] = {}
+    for idx, (q, out) in enumerate(zip(queue_rows, queue_outcomes, strict=True)):
+        key = (str(q.get("title", "")), str(q.get("sha", "")).lower()[:7])
+        if out is not None or key in unreconciled_pairs:
             continue
-        if _resolve_queue_outcome(qt, qs_low, qq, bool(q.get("force"))) is None:
-            first_pend = (qt, qs)
-            break
+        previous = pending_indices.get(key)
+        if previous is None or pending_claim_rank(q) >= pending_claim_rank(queue_rows[previous]):
+            pending_indices[key] = idx
+    first_idx = next(iter(pending_indices.values()), None)
+    first_pend = None
+    if first_idx is not None:
+        first = queue_rows[first_idx]
+        first_pend = (str(first.get("title", "")), str(first.get("sha", "")))
 
     pipeline = compute_synchronized_pipeline(workspace, outcome_rows, queue_lock_held, gap_sec=gap_sec, first_pending=first_pend)
     cooldown_sec = int(pipeline["cooldown_remaining_sec"])
@@ -215,7 +234,6 @@ def compute_workspace_snapshot(workspace: Path, cfg: dict[str, Any]) -> dict[str
 
     slot_usage: dict[str, Any] = {}
     try:
-        ensure_scheduler_path()
         from scheduler import close_sweep as _slots
 
         per_slot = _slots.slot_rows(active_slots or (pipeline.get("account_slots") or []), daily_limit)
@@ -385,14 +403,16 @@ def compute_workspace_snapshot(workspace: Path, cfg: dict[str, Any]) -> dict[str
             }
         )
 
-    for idx, q in enumerate(queue_rows):
+    for idx, (q, out) in enumerate(zip(queue_rows, queue_outcomes, strict=True)):
         t, sha, q_at = q.get("title", ""), q.get("sha", ""), q.get("queued_at", "")
         note = q.get("note", "")
-        forced = bool(q.get("force", False))
+        restore = is_restore_claim(q, enabled=intents_enabled)
+        forced = bool(q.get("force")) and not restore
         p_obj = prob_map.get(t, {"difficulty": DEFAULT_DIFFICULTIES.get(t, 2), "current_score": 0.0, "best_score": 0.0})
 
         sha_low = str(sha or "").lower()
-        out = _resolve_queue_outcome(t, sha_low, str(q_at or ""), forced)
+        if out is None and pending_indices.get((str(t), sha_low[:7])) != idx:
+            continue
         prior_sc = prior_board.get(t, 0.0)
         cur_sc = float(p_obj.get("current_score", 0.0))
 
@@ -423,8 +443,10 @@ def compute_workspace_snapshot(workspace: Path, cfg: dict[str, Any]) -> dict[str
             ):
                 continue
             is_known_pass = bool(sha_pass_scores.get((t, sha))) or (t, sha[:7]) in seen_pass_shas
-            is_rest = is_known_pass and (prob_map.get(t, {}).get("critical_restore") or
-                                         (cur_sc > 0 and "restore" in note.lower()))
+            is_rest = restore or (
+                is_known_pass
+                and (prob_map.get(t, {}).get("critical_restore") or (cur_sc > 0 and "restore" in note.lower()))
+            )
             # The bridge merges the gate's verdict over these (ipc_bridge.merge_bridge_enrichment);
             # until then the card is NOT EVALUATED rather than a local guess (4.1 #9).
             gates = gate_view.not_evaluated(delta_expected=round((est or cur_sc) - cur_sc, 2))
@@ -564,7 +586,8 @@ def check_commit_safety_gate(workspace: Path, title: str, sha: str) -> bool:
         return False
     if str(SUPERVISOR_ROOT) not in sys.path:
         sys.path.insert(0,str(SUPERVISOR_ROOT))
-    from scheduler.case_bench import formal_evidence, has_reference
+    from scheduler.case_reference import has_reference
+    from scheduler.suite import formal_evidence
     problems = resolve_workspace_meta(workspace)["problems"]
     repo = workspace / next((p["path"] for p in problems if p["title"]==title),f"{device_text('work_prefix')}/{title}")
     if r_data.get("scheme")=="reference" or has_reference(repo,sha):

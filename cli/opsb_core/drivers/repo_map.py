@@ -13,7 +13,7 @@ import re
 from pathlib import Path
 from typing import Any
 
-from .brief import _truncate_utf8
+from .prompt_text import truncate_utf8
 
 MAP_F_MAX = 140  # bytes of one compressed F field
 MAP_FILES_MAX = 60
@@ -113,7 +113,7 @@ def repo_map(worktree: Path | str, max_bytes: int = MAP_MAX_BYTES) -> dict[str, 
         if source == "aoci" and len(body.encode("utf-8")) > MAP_F_MAX:
             body = body.encode("utf-8")[:MAP_F_MAX].decode("utf-8", "ignore").rstrip() + "…"
         lines.append(f"- {path}: {body}")
-    return {"text": _truncate_utf8("\n".join(lines), max_bytes), "source": source,
+    return {"text": truncate_utf8("\n".join(lines), max_bytes), "source": source,
             "entries": len(entries)}
 
 

@@ -51,11 +51,14 @@ MCP_HOT_OPSB_MODULES: tuple[str, ...] = (
 
 MCP_HOT_SCHEDULER_MODULES: tuple[str, ...] = (
     "scheduler.receipts",
+    "scheduler.judge_noise",
     "scheduler.timing",
     "scheduler.verdicts",
     "scheduler.plausibility",
     "scheduler.case_map",
     "scheduler.receipt_predict",
+    "scheduler.candidate_revision",
+    "scheduler.score_state",
     "scheduler.estimator",
     "scheduler.submit_intent",
     "scheduler.intent_pricing",

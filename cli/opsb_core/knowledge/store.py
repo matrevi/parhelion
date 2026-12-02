@@ -93,11 +93,19 @@ def _atomic_write_json(path: Path, payload: Any) -> None:
     _atomic_write_text(path, json.dumps(payload, indent=2, ensure_ascii=False) + "\n")
 
 
-def _with_index_lock(index_path: Path, mutator: Callable[[dict[str, Any]], tuple[dict[str, Any], Any]]) -> Any:
+def _with_index_lock(
+    index_path: Path,
+    mutator: Callable[[dict[str, Any]], tuple[dict[str, Any], Any]],
+    *,
+    only_if_missing: bool = False,
+) -> Any:
+    """Apply an index mutation under lock. Return None if creation finds an existing index."""
     index_path.parent.mkdir(parents=True, exist_ok=True)
     with (index_path.parent / ".index.lock").open("a", encoding="utf-8") as lf:
         fcntl.flock(lf, fcntl.LOCK_EX)
         try:
+            if only_if_missing and index_path.is_file():
+                return None
             current = read_json(index_path, {"schema_version": 1, "entries": []})
             if not isinstance(current, dict):
                 current = {"schema_version": 1, "entries": []}
@@ -113,12 +121,18 @@ def _with_index_lock(index_path: Path, mutator: Callable[[dict[str, Any]], tuple
 
 
 def _copy_if_missing(src: Path, dst: Path) -> bool:
-    if not src.is_file() or dst.exists():
+    """Publish a complete template copy only into an unoccupied path."""
+    if not src.is_file() or dst.exists() or dst.is_symlink():
         return False
     dst.parent.mkdir(parents=True, exist_ok=True)
     tmp = dst.with_name(f".{dst.name}.{os.getpid()}.{uuid.uuid4().hex[:8]}.tmp")
-    shutil.copy2(src, tmp)
-    os.replace(tmp, dst)
+    try:
+        shutil.copy2(src, tmp)
+        os.link(tmp, dst)
+    except FileExistsError:
+        return False
+    finally:
+        tmp.unlink(missing_ok=True)
     return True
 
 

@@ -7,22 +7,18 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from ..services.triad_kb_service import (
+from ..knowledge.audit import get_kb_evolution_history, revert_event, rollback_last
+from ..knowledge.evolution import record_kb_entry, record_kb_feedback
+from ..knowledge.migration import migrate_evidence_classes, migrate_hardware_entries_from_community
+from ..knowledge.projection import project_readonly_skills
+from ..knowledge.query import (
     VALID_CATEGORIES,
-    ensure_triad_kb_seeded,
     format_prompt_cache_digest,
     get_kb_entry,
-    get_kb_evolution_history,
-    migrate_evidence_classes,
     list_kb_entries,
-    migrate_hardware_entries_from_community,
-    project_readonly_skills,
     query_kb,
-    record_kb_entry,
-    record_kb_feedback,
-    revert_event,
-    rollback_last,
 )
+from ..knowledge.seeding import ensure_triad_kb_seeded
 
 
 def _flatten_csv_args(values: list[str] | None) -> list[str]:

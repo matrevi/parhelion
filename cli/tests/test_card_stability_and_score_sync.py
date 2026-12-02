@@ -8,6 +8,7 @@ import subprocess
 import sys
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from unittest import mock
 
@@ -199,8 +200,23 @@ def test_receipt_in_existing_sha_dir_immediately_detected_in_hot_and_cold(iso_en
     fp_after = ent.compute_cold_fingerprint()
     assert fp_after != fp_before
 
-    with mock.patch.object(ent, "_get_remote_info_nonblocking", return_value=None):
-        pipe, _ = ent.build_hot_pipeline_and_scheduler()
+    query_entered, query_release = threading.Event(), threading.Event()
+
+    def lookup(*_args, **_kwargs):
+        query_entered.set()
+        query_release.wait(timeout=5.0)
+        return None
+
+    with ThreadPoolExecutor(max_workers=1) as executor, mock.patch(
+        "opsb_core.daemon.state_cache._query_remote_submission_cached", side_effect=lookup,
+    ):
+        future = executor.submit(ent.build_hot_pipeline_and_scheduler)
+        try:
+            assert query_entered.wait(timeout=3.0)
+            pipe, _ = future.result(timeout=3.0)
+        finally:
+            query_release.set()
+    assert pipe["phase"] == "remote_queued"
     assert f"ConcatD|{sha[:7]}" in pipe["inflight_keys"]
     assert any(a["id"] == f"act-primary-ConcatD-{sha[:7]}" and a["remote_submission_id"] == "sid-fresh" for a in pipe["active_submissions"])
 
@@ -379,7 +395,7 @@ def test_quota_exhausted_badge_bridge_sync_and_deterministic_sort(iso_env: Path,
     fake_slots = [
         {"id": "primary", "label": "主账号", "logged_in": True, "enabled": True, "cooldown_remaining_sec": 0, "cooldown_ends_epoch": 0.0, "used_today": 50, "daily_limit": 50, "remaining_today": 0, "quota_exhausted": True, "phase": "idle", "active_title": None},
     ]
-    with mock.patch("opsb_core.services.submit_runner.compute_account_slots", return_value=fake_slots):
+    with mock.patch("opsb_core.services.judge_sync.compute_account_slots", return_value=fake_slots):
         pipe = compute_synchronized_pipeline(ws, outcome_rows=[], queue_lock_held=False)
     assert pipe["phase"] == "idle"
     assert pipe["can_submit"] is False

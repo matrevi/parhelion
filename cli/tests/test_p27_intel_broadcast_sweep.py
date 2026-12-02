@@ -14,16 +14,11 @@ Covered here in the plan's order:
 from __future__ import annotations
 
 import json
-import sys
 import threading
 import time
 from pathlib import Path
 
 import pytest
-
-CLI_DIR = Path(__file__).resolve().parents[1]
-if str(CLI_DIR) not in sys.path:
-    sys.path.insert(0, str(CLI_DIR))
 
 from opsb_core import evidence  # noqa: E402
 from opsb_core.agents import peer  # noqa: E402
@@ -331,10 +326,13 @@ def test_an_old_envelope_without_evidence_reads_as_local(mesh):
            "ts": "2026-11-26T00:00:00+00:00"}
     peer.queue(ws, mate, [old])
     mgr._flush_peer(ws, mate)
-    body = _peer_rows(ws, mgr, mate)[-1]["body"]
+    # The runner may already have claimed the message before this flush.
+    assert _wait(lambda: _peer_rows(ws, mgr, mate))
+    row = _peer_rows(ws, mgr, mate)[-1]
+    body = row["body"]
     assert body.startswith("待验证 (local)")
     assert "evidence=local" in body and "pre-P27 message" in body
-    assert _peer_rows(ws, mgr, mate)[-1]["evidence_class"] == "local"
+    assert row["evidence_class"] == "local"
 
 
 def test_the_squad_schema_carries_the_evidence_object_and_both_roles():

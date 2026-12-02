@@ -19,12 +19,12 @@ import sys
 from contextlib import contextmanager
 from pathlib import Path
 
-from .parhelion_paths import atomic_write_json, canonical_workspace, workspace_bench_specs_dir
+from .case_reference import VARIANT_FIELDS, VARIANT_TIERS, catalog, committed, has_reference
+from .parhelion_paths import atomic_write_json, canonical_workspace, read_json_object, workspace_bench_specs_dir
 
 LEVELS = ("smoke", "standard", "final")
 LEGACY_SUITES = {"adaptive": "smoke", "all": "standard"}
 TIERS = {"smoke": 2, "standard": 1, "final": 1}
-VARIANT_TIERS = ("standard", "final")
 WORKER_FORBIDDEN = ("profile", "experiment", "timing", "repeats", "runner", "bucket")
 WORKER_MESSAGE = "Workers select a level (smoke|standard|final); the platform owns the suite"
 SUITE_FIELDS = {
@@ -32,10 +32,6 @@ SUITE_FIELDS = {
     "case_timeout", "reuse_session", "variants", "buckets", "timed", "weights", "timing_scope", "judge_roster_aligned",
 }
 TIMING_SCOPES = ("official", "perf")
-# Provenance of platform-generated variants (scheduler.wa_repro, scheduler.hidden_final); never part
-# of the input digest. ``transform`` is input: a platform-side value scaling applied by the runner.
-VARIANT_ORIGIN_FIELDS = {"origin", "receipt", "judge_testcase_id", "mapped", "hidden_class"}
-VARIANT_FIELDS = {"id", "base", "params", "seed", "name", "perf", "tier", "transform"} | VARIANT_ORIGIN_FIELDS
 PROFILE_FIELDS = ("version", "variants", "buckets", "timing", "repeats", "case_timeout", "strict_fp32", "reuse_session")
 DEFAULTS = {"warmup": 1, "repeats": 3, "case_timeout": 15, "reuse_session": True}
 FAST_CASE_US = 100.0
@@ -237,7 +233,7 @@ def load_suite(ws, title, path=None) -> dict:
 
 
 def to_profile(suite) -> dict:
-    """Project the suite onto the profile shape accepted by `case_bench.catalog`."""
+    """Project the suite onto the profile shape accepted by `case_reference.catalog`."""
     return {
         "version": 1,
         "variants": [dict(v) for v in suite["variants"]],
@@ -294,10 +290,54 @@ def timed_ids(cases, suite) -> set:
     return timed or official
 
 
+def load_profile(ws, title, path=None):
+    """Catalog profile of the platform suite, of an explicit file, or of the legacy profile."""
+    if not path and suite_path(ws, title).exists():
+        return to_profile(load_suite(ws, title))
+    if path and read_json_object(Path(path)).get("version") == 2:
+        return to_profile(load_suite(ws, title, path))
+    file = Path(path) if path else legacy_path(ws, title)
+    profile = json.loads(file.read_text()) if path or file.exists() else {}
+    strict = profile.get("strict_fp32", read_json_object(ws / "opsb.workspace.json").get("bench_strict_fp32", False))
+    if not isinstance(strict, bool):
+        raise ValueError("strict_fp32 must be true or false")
+    if strict:
+        profile["strict_fp32"] = True
+    return profile
+
+
 def in_level(case, level) -> bool:
     if level == "final":
         return True
     return case["source"] == "official" or case.get("tier", "final") == "standard"
+
+
+def _adaptive_cases(folder, cases, timed=None):
+    """Retest a known failure first; otherwise probe one correctness anchor and one timed case."""
+    by_id = {case["id"]: case for case in cases}
+    timed = {c["id"] for c in cases if c["perf"]} if timed is None else set(timed)
+    # Profiles can change the input behind a local ID. Only reuse failure identity
+    # when the catalog also matches, and let a later pass supersede that failure.
+    seen = set()
+    reports = sorted((folder / "bench-runs").glob("*/report.json"),
+                     key=lambda p: p.stat().st_mtime_ns, reverse=True) if folder else []
+    for path in reports:
+        report = read_json_object(path)
+        keys = {c["id"]: c.get("key") for c in report.get("catalog", [])}
+        for result in report.get("cases", []):
+            cid = result.get("id")
+            if cid not in by_id or cid in seen or keys.get(cid) != by_id[cid]["key"]:
+                continue
+            if result.get("status") in ("TLE", "WA", "RE"):
+                return [by_id[cid]], "retest_failure"
+            if result.get("status") == "PASS":
+                seen.add(cid)
+    anchor = next((c for c in cases if c["source"] == "official" and c["id"] not in timed),
+                  next((c for c in cases if c["source"] == "official"), cases[0]))
+    # Prefer a performance-marked case for the timed probe; any other timed case otherwise.
+    perf = next((c for c in cases if c.get("perf") and c["id"] in timed and c["id"] != anchor["id"]),
+                next((c for c in cases if c["id"] in timed and c["id"] != anchor["id"]), None))
+    return [anchor] + ([perf] if perf else []), "anchor_and_performance"
 
 
 def select(cases, suite, level, ids=None, folder=None):
@@ -308,13 +348,50 @@ def select(cases, suite, level, ids=None, folder=None):
             raise ValueError("Unknown case ID for this commit")
         return [c for c in cases if c["id"] in ids], "explicit", False
     if level == "smoke":
-        from .case_bench import adaptive_cases
-
-        selected, label = adaptive_cases(folder, cases, timed_ids(cases, suite))
+        selected, label = _adaptive_cases(folder, cases, timed_ids(cases, suite))
         return selected, label, False
     if level not in ("standard", "final"):
         raise ValueError(f"Unknown level: {level}")
     return [c for c in cases if in_level(c, level)], level, True
+
+
+def formal_evidence(folder, repo, record):
+    """Bind the published pointer to a complete execution and the current required case set."""
+    rid = record.get("run_id")
+    if (
+        record.get("scheme") != "reference"
+        or not isinstance(rid, str)
+        or not re.fullmatch("[0-9a-f]{32}", rid)
+    ):
+        return {}
+    report = read_json_object(folder / "bench-runs" / rid / "report.json")
+    if not (
+        report.get("formal") is True
+        and report.get("verified") is True
+        and report.get("exit_code") == 0
+        and report.get("run_id") == rid
+        and report.get("sha") == folder.name == record.get("sha")
+        and report.get("title") == folder.parent.name
+        and report.get("scheme") == "reference"
+    ):
+        return {}
+    try:
+        # The required set is what `standard` selects under the current suite; final-tier
+        # variants are optional, and unselected catalog rows appear as NOT_RUN.
+        spec = load_suite(folder.parents[2], folder.parent.name)
+        oracle, cases = catalog(repo, folder.name, to_profile(spec))
+        standard, _, _ = select(cases, spec, "standard")
+        required = {c["id"]: c["key"] for c in standard}
+        rows = report["cases"]
+        if (
+            report["oracle"] == oracle
+            and bool(report.get("settings", {}).get("strict_fp32")) == bool(spec["strict_fp32"])
+            and {r["id"]: r["key"] for r in rows if r["id"] in required and r["status"] == "PASS"} == required
+        ):
+            return report
+    except (KeyError, OSError, TypeError, ValueError, subprocess.CalledProcessError):
+        pass
+    return {}
 
 
 def protocol(suite, level) -> dict:
@@ -433,8 +510,6 @@ def update_suite(ws, title, ops, reason, repo=None) -> dict:
                 raise ValueError(f"Suite references unknown local variant {case_id}")
         updated = normalize(doc)
         if repo is not None and (Path(repo) / "reference.py").is_file():
-            from .case_bench import catalog, committed
-
             catalog(repo, committed(repo, "HEAD"), to_profile(updated))
         return _write_version(path, updated, doc["suite_version"])
 
@@ -452,7 +527,6 @@ def describe(ws, title, repo=None, rev="HEAD") -> dict:
     }
     if repo is None:
         return doc
-    from .case_bench import catalog, committed
 
     _, cases = catalog(repo, committed(repo, rev), to_profile(suite))
     timed = timed_ids(cases, suite)
@@ -504,8 +578,6 @@ def add_variants(ws, title, variants, repo=None, rev="HEAD") -> dict:
     with _suite_lock(ws, title) as path:
         trial = extend(load_suite(ws, title), variants)
         if repo is not None:
-            from .case_bench import catalog, committed
-
             catalog(repo, committed(repo, rev), to_profile(trial))
         return _write_version(path, normalize(trial), trial["suite_version"])
 
@@ -742,7 +814,6 @@ def propose_variants(
     if repo is not None and Path(repo).is_dir():
         repo_path = Path(repo)
         if (repo_path / ".git").exists() and (repo_path / "sample.py").is_file() and (repo_path / "main.asc").is_file():
-            from .case_bench import catalog, committed, has_reference
             if has_reference(repo_path, rev):
                 catalog(repo_path, committed(repo_path, rev), to_profile(trial))
         oracle_info = _oracle_sanity_check(repo_path, prepared, timeout_sec=oracle_timeout_sec)

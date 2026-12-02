@@ -245,6 +245,8 @@ def run_queue(args: argparse.Namespace) -> int:
     ws = ConfigRepository.resolve_workspace(getattr(args, "workspace", None), cfg)
 
     if args.q_cmd == "config":
+        from scheduler.gate_config import SUBMIT_MODES, parse_problem_budgets
+
         sched = cfg.setdefault("scheduler", {})
         bridge_extra: list[str] = []
         if args.auto_consumer is not None:
@@ -258,14 +260,11 @@ def run_queue(args: argparse.Namespace) -> int:
         mode = getattr(args, "submit_mode", None)
         budgets = getattr(args, "problem_budget", None)
         if mode is not None:
-            from scheduler.gate import SUBMIT_MODES
             if mode not in SUBMIT_MODES:
                 print(f"invalid submit mode: {mode}", file=sys.stderr)
                 return 2
-            sched["submit_mode"] = mode
             bridge_extra.extend(["--submit-mode", mode])
         if budgets:
-            from scheduler.gate import parse_problem_budgets
             try:
                 parse_problem_budgets(budgets)
             except ValueError as exc:
@@ -287,6 +286,8 @@ def run_queue(args: argparse.Namespace) -> int:
                 # printing an unchanged snapshot.
                 print("gate switch rejected: use NAME=VALUE with a name listed in --help", file=sys.stderr)
                 return 2
+            if mode is not None:
+                sched["submit_mode"] = mode  # The bridge has persisted the validated mode.
         invalidate_ttl_cache("scheduler_bridge")
         snap = compute_workspace_snapshot(ws, cfg)
         bridge = invoke_bridge(ws, "status", ["--offline"], use_cache=False)
@@ -397,12 +398,17 @@ def run_queue(args: argparse.Namespace) -> int:
             enforce_operator_mutex=not getattr(args, "force", False),
             force=bool(getattr(args, "force", False)),
             confirm_start=True,
+            queued_at=getattr(args, "queued_at", None),
         )
         print(json.dumps(res, ensure_ascii=False))
         return 0 if res.get("ok") else 2
 
     if args.q_cmd == "_worker-submit-one":
-        return run_worker_submit_one(ws, args.problem, args.sha, args.note or "", account_id=getattr(args, "account_id", "primary") or "primary", force=bool(getattr(args, "force", False)))
+        return run_worker_submit_one(
+            ws, args.problem, args.sha, args.note or "",
+            account_id=args.account_id or "primary", force=args.force,
+            restore_queued_at=args.restore_queued_at,
+        )
 
     if args.q_cmd == "drain":
         bridge_res = invoke_bridge(ws, "drain")

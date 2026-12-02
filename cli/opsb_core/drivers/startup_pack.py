@@ -32,8 +32,9 @@ from ..ledger import digest as _digest
 from ..ledger import store as _ledger_store
 from ..ledger.gitref import git_out
 from ..memory_v6 import redlines, war_room
-from .brief import _template_layout, _truncate_utf8, resolve_problem_repo
+from ..services.workspace_meta import resolve_problem_repo
 from .change_targets import change_targets, section_files as _section_files, template_baseline
+from .prompt_text import pinned_prefix, truncate_utf8
 from .repo_map import MAP_MIN_BYTES, repo_map
 
 BYTES_PER_TOKEN = 3.6  # a documented estimate, not a tokenizer: ~4 bytes/token for English, ~3 for code
@@ -90,7 +91,7 @@ def budget_bytes(tokens: int) -> int:
 
 def section_contract(contract: str) -> str:
     """The existing brief text, capped at the 1.5 KB contract budget only."""
-    return _truncate_utf8(str(contract or "").strip(), CONTRACT_MAX)
+    return truncate_utf8(str(contract or "").strip(), CONTRACT_MAX)
 
 
 # --- section 2: the worktree and the workdir rule ------------------------------------------------
@@ -162,7 +163,7 @@ def section_ledger(workspace: Path | str, problem: str, agent_id: str | None = N
         # compact platform card below already carries the head, the suite and the gate line.
         if rows or card_data.get("cases") or card_data.get("receipts"):
             card = state_card_ext.render(card_data)
-            parts.append("Per-case evidence (extended state card):\n" + _truncate_utf8(card, CARD_MAX))
+            parts.append("Per-case evidence (extended state card):\n" + truncate_utf8(card, CARD_MAX))
     except Exception:
         pass
     try:
@@ -202,7 +203,7 @@ def fit(sections: dict[int, str], budget: int) -> tuple[dict[int, str], list[dic
             if target <= len(marker.encode("utf-8")):
                 body = ""
             else:
-                body = _truncate_utf8(out[sid], target - len(marker.encode("utf-8")))
+                body = truncate_utf8(out[sid], target - len(marker.encode("utf-8")))
             out[sid] = (body + marker) if body else ""
             new_size = len(out[sid].encode("utf-8"))
             total -= current - new_size
@@ -213,8 +214,7 @@ def fit(sections: dict[int, str], budget: int) -> tuple[dict[int, str], list[dic
 
 
 def render(sections: dict[int, str], tokens: int) -> str:
-    prefix = "".join(card + ("\n" if card.endswith("\n") else "\n\n")
-                     for sid in (-1, 0) if (card := sections.get(sid)))
+    prefix = pinned_prefix(sections.get(sid, "") for sid in (-1, 0))
     parts = [f"# STARTUP PACK (code-built; budget ~{tokens} tokens, {budget_bytes(tokens)} bytes)"]
     for sid in SECTION_ORDER[2:]:
         if text := sections.get(sid):

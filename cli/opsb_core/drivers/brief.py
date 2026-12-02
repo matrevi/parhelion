@@ -10,26 +10,13 @@ from typing import Any
 
 from .. import config as _cfg
 from ..device_env import device_text
-from ..services.contest_service import index_submission_history, load_slim_boards, resolve_workspace_meta
+from ..services.contest_service import index_submission_history, load_slim_boards
+from ..services.workspace_meta import is_official_template, resolve_problem_repo, resolve_workspace_meta
+from .prompt_text import pinned_prefix, truncate_utf8
 
 MAX_BRIEF_BYTES = 1500  # worker briefs; the appended state card is not counted
 MAX_ORCHESTRATOR_BRIEF_BYTES = 2950
 GOAL_MAX_BYTES = 1500
-
-
-def resolve_problem_repo(workspace: Path, problem: str) -> tuple[str, Path, dict[str, Any] | None]:
-    ws = workspace.expanduser().resolve()
-    meta = resolve_workspace_meta(ws)
-    probs = meta.get("problems") or []
-    matched = next((p for p in probs if str(p.get("title", "")).lower() == problem.lower()), None)
-    if matched:
-        title = str(matched["title"])
-        rel = str(matched.get("path") or title)
-        return title, (ws / rel).resolve(), matched
-    for cand in (ws / problem, ws / device_text("work_prefix") / problem):
-        if cand.is_dir():
-            return cand.name, cand.resolve(), None
-    return problem, (ws / problem).resolve(), None
 
 
 def validate_base_commit(repo: Path, base_sha: str) -> None:
@@ -262,69 +249,6 @@ def prepare_session_worktree(
     return wt_dir.resolve()
 
 
-def _truncate_utf8(text: str, max_bytes: int) -> str:
-    raw = text.encode("utf-8")
-    if len(raw) <= max_bytes:
-        return text
-    suffix = "\n...(truncated)"
-    budget = max(64, max_bytes - len(suffix.encode("utf-8")))
-    return raw[:budget].decode("utf-8", errors="ignore").rstrip() + suffix
-
-
-
-
-def _template_layout(repo: Path) -> bool:
-    """Official judge template: CMake project + run.sh, no legacy build.sh."""
-    try:
-        return (
-            (repo / "CMakeLists.txt").is_file()
-            and (repo / "run.sh").is_file()
-            and not (repo / "build.sh").is_file()
-        )
-    except OSError:
-        return False
-
-
-def _board_line(ws: Path, title: str, weight: int | None = None) -> str:
-    snapshot = _cfg.read_json(ws / "results" / "score-snapshot.json", {})
-    row = snapshot.get(title) if isinstance(snapshot, dict) else None
-    score: float | None = None
-    leader: float | None = None
-    rank = ""
-    status = "-"
-    if isinstance(row, dict):
-        if isinstance(row.get("score"), (int, float)) and not isinstance(row.get("score"), bool):
-            score = float(row["score"])
-        for key in ("leader_score", "leader", "frontier_top1"):
-            val = row.get(key)
-            if isinstance(val, (int, float)) and not isinstance(val, bool):
-                leader = float(val)
-                break
-        if row.get("rank"):
-            rank = f", rank #{row['rank']}"
-        status = str(row.get("status") or "-")
-    w = int(weight if weight is not None else _cfg.DEFAULT_DIFFICULTIES.get(title, 2))
-    if leader is None or score is None:
-        try:
-            from ..services import state_card_ext
-            stand = state_card_ext.standing(ws, title, w)
-            if leader is None and isinstance(stand.get("leader"), (int, float)):
-                leader = float(stand["leader"])
-            if score is None and isinstance(stand.get("board"), (int, float)):
-                score = float(stand["board"])
-        except Exception:
-            pass
-    if score is None and leader is None:
-        return ""
-    if score is not None and leader is not None:
-        gap_w = max(0.0, leader - score) * w
-        return (f"Board: score {score:.2f} vs leader {leader:.2f} "
-                f"(weighted headroom {gap_w:.1f} pts; status {status}{rank}).")
-    if score is not None:
-        return f"Board: score {score:.2f} (status {status}{rank})."
-    return f"Board: leader {leader:.2f} (weighted headroom {leader * w:.1f} pts)."
-
-
 def _escape_line(ws: Path, title: str) -> str:
     cal = _cfg.read_json(ws / "results" / title / "calibration.json", {})
     if not (isinstance(cal, dict) and cal.get("escape_lock")):
@@ -346,7 +270,7 @@ def _memory_prefix(workspace: Path, problem: str = "") -> str:
     cards = [redlines.read_redlines(workspace)]
     if problem:
         cards.append(war_room.read_war_room(workspace, problem))
-    return "".join(card + ("\n" if card.endswith("\n") else "\n\n") for card in cards if card)
+    return pinned_prefix(cards)
 
 
 def compose_session_brief(
@@ -371,6 +295,8 @@ def compose_session_brief(
     section 1 is this same contract under the 1.5 KB cap, and its section 5 already carries the
     per-case evidence, so the small state card is not repeated.
     """
+    from ..services.state_card_ext import board_line
+
     ws = workspace.expanduser().resolve()
     title, repo_dir, p_meta = resolve_problem_repo(ws, problem)
     diff = int((p_meta or {}).get("difficulty") or _cfg.DEFAULT_DIFFICULTIES.get(title, 2))
@@ -382,7 +308,7 @@ def compose_session_brief(
     )
     edit_part = (
         "Edit `kernel.asc` (new *.asc/*.h ok, no new main()); template files read-only."
-        if _template_layout(repo_dir)
+        if is_official_template(repo_dir)
         else "Keep `bench/reference.py` frozen, `bench/cases_perf.json` append-only."
     )
     wt_line = f"Worktree `{wt}`" + (f" ({branch})" if branch else "") + f": {commit_part}. {edit_part}"
@@ -392,7 +318,7 @@ def compose_session_brief(
         f"# {title} · {role or 'worker'} (weight x{diff})",
         f"Goal: {goal_text}",
     ]
-    top.extend(x for x in (_board_line(ws, title, diff), _escape_line(ws, title)) if x)
+    top.extend(x for x in (board_line(ws, title, diff), _escape_line(ws, title)) if x)
     top.extend([
         "You own the architecture: bold algorithmic/dataflow redesigns and multi-part rewrites are encouraged; "
         "validate fast with probe runs.",
@@ -416,7 +342,7 @@ def compose_session_brief(
         trimmed = max(40, len(top[1].encode("utf-8")) - overflow - 4)
         top[1] = top[1].encode("utf-8")[:trimmed].decode("utf-8", errors="ignore").rstrip() + "…"
         lines = [*top, *lab_lines[:-1]]
-    body = _truncate_utf8("\n".join(lines), MAX_BRIEF_BYTES)
+    body = truncate_utf8("\n".join(lines), MAX_BRIEF_BYTES)
     if include_startup_pack:
         from . import startup_pack
         pack = startup_pack.build(
@@ -520,7 +446,7 @@ def compose_seat_contract(workspace: Path, role: str, *, problem: str = "", work
     lines = [f"# {title} · {role}", f"Goal: {' '.join(goal.split()) or 'Raise the measured official score.'}", where]
     lines.extend(["Commands: " + commands, "Deliverable: " + deliverable, "Recipient: " + recipient,
                   "Stop when: " + stop, DATA_CHANNEL])
-    return _truncate_utf8("\n".join(lines), MAX_BRIEF_BYTES)
+    return truncate_utf8("\n".join(lines), MAX_BRIEF_BYTES)
 
 
 def _clean_sprint_brief(ws: Path, probs: list[dict[str, Any]], goal: str) -> str:
@@ -553,15 +479,15 @@ Before changing a kernel, query opsb kb query --pillar bugs --text <problem> and
             # 4.4.3: a long goal used to be cut after ~100 bytes (it came last). It now follows the title,
             # capped at GOAL_MAX_BYTES, and the cap trims the generic guidance instead.
             head, _, rest = brief.partition("\n")
-            goal_block = _truncate_utf8(f"User goal: {goal.strip()}", GOAL_MAX_BYTES)
-            return _truncate_utf8(f"{head}\n{goal_block}\n\n{rest}", MAX_ORCHESTRATOR_BRIEF_BYTES)
+            goal_block = truncate_utf8(f"User goal: {goal.strip()}", GOAL_MAX_BYTES)
+            return truncate_utf8(f"{head}\n{goal_block}\n\n{rest}", MAX_ORCHESTRATOR_BRIEF_BYTES)
         brief += tail
     if ranked:
         roster = ", ".join(f"{p['title']} (x{p.get('difficulty') or 2})" for p in ranked)
         with_roster = f"{brief}\n\nManifest problems: {roster}"
         if len(with_roster.encode("utf-8")) <= MAX_ORCHESTRATOR_BRIEF_BYTES:
             return with_roster
-    return _truncate_utf8(brief, MAX_ORCHESTRATOR_BRIEF_BYTES)
+    return truncate_utf8(brief, MAX_ORCHESTRATOR_BRIEF_BYTES)
 
 
 def compose_bench_author_brief(workspace: Path, problem: str) -> str:
@@ -570,7 +496,7 @@ def compose_bench_author_brief(workspace: Path, problem: str) -> str:
     title, repo_dir, p_meta = resolve_problem_repo(ws, problem)
     diff = int((p_meta or {}).get("difficulty") or 2)
     if (repo_dir/"reference.py").is_file() and (repo_dir/"main.asc").is_file():
-        return _truncate_utf8("\n".join([
+        return truncate_utf8("\n".join([
             f"# {title} · bench-author (weight x{diff})",
             f"Own case coverage for {title}. Inspect `opsb bench cases {title}` and compare it with official "
             "receipts and their matching local reports.",
@@ -591,7 +517,7 @@ def compose_bench_author_brief(workspace: Path, problem: str) -> str:
         "4. 校准用 test level=final 和 test_wait；不 submit、不直连设备",
         "- 最后用 5 行说明覆盖范围与隐藏集风险",
     ]
-    return _truncate_utf8("\n".join(lines), MAX_BRIEF_BYTES)
+    return truncate_utf8("\n".join(lines), MAX_BRIEF_BYTES)
 
 def compose_contest_subagent_brief(workspace: Path, goal: str = "") -> str:
     """Compose a workspace-wide orchestration brief for the active contest layout."""
@@ -599,7 +525,7 @@ def compose_contest_subagent_brief(workspace: Path, goal: str = "") -> str:
     meta = resolve_workspace_meta(ws)
     probs = meta.get("problems") or []
     if meta["layout"] == "clean-agents-first" or any(
-        _template_layout(ws / str(p.get("path") or p.get("title"))) for p in probs
+        is_official_template(ws / str(p.get("path") or p.get("title"))) for p in probs
     ):
         return _clean_sprint_brief(ws, probs, goal)
     snapshot = _cfg.read_json(ws / "results" / "score-snapshot.json", {})
@@ -655,7 +581,7 @@ def compose_contest_subagent_brief(workspace: Path, goal: str = "") -> str:
         "5. **Prefer native subagents** of the active orchestrator; dispatch external Harness workers via `agent_spawn` only when an admin explicitly requests multi-Harness collaboration.",
         "6. **Never dispatch `claude` workers** unless an admin prompt explicitly allows it (`PARHELION_ALLOW_CLAUDE_WORKERS=1`); the pool hides them by default.",
     ])
-    return _truncate_utf8("\n".join(lines), MAX_ORCHESTRATOR_BRIEF_BYTES)
+    return truncate_utf8("\n".join(lines), MAX_ORCHESTRATOR_BRIEF_BYTES)
 
 
 HANDOFF_MAX_BYTES = 1200

@@ -3,13 +3,12 @@ from __future__ import annotations
 
 import datetime
 import fcntl
-import hashlib
 import json
 import os
-import re
 import secrets
 import shutil
 import sys
+import tempfile
 import threading
 import time
 from pathlib import Path
@@ -44,25 +43,16 @@ DAEMON_LOG_PATH = LOGS_DIR / "daemon.log"
 
 
 def canonical_workspace(workspace: Path | str) -> Path:
-    """Map a worker worktree (``<contest>/<problem>/.worktrees/<track>``) to its contest root.
+    """Resolve a worker worktree to its registered contest root."""
+    from scheduler.parhelion_paths import canonical_workspace as resolve_workspace
 
-    Workers run tools from their worktree; keying platform state by that path would split
-    a contest's state across one data directory per worktree.
-    """
-    resolved = Path(workspace).expanduser().resolve()
-    parts = resolved.parts
-    if ".worktrees" in parts:
-        for parent in Path(*parts[:parts.index(".worktrees")]).parents:
-            if (parent / "opsb.workspace.json").is_file():
-                return parent
-    return resolved
+    return resolve_workspace(workspace)
 
 
 def workspace_id(workspace: Path | str) -> str:
-    resolved = canonical_workspace(workspace)
-    slug = re.sub(r"[^A-Za-z0-9._-]+", "-", resolved.name).strip("-") or "workspace"
-    digest = hashlib.sha1(str(resolved).encode("utf-8")).hexdigest()[:8]
-    return f"{slug}-{digest}"
+    from scheduler.parhelion_paths import workspace_id as identify_workspace
+
+    return identify_workspace(workspace)
 
 
 def workspace_data_dir(workspace: Path | str) -> Path:
@@ -314,6 +304,13 @@ def read_json(path: Path, default: Any = None) -> Any:
         return default
 
 
+def write_json_atomic(path: Path, data: Any) -> None:
+    """Publish a control-plane snapshot with the historical JSON encoding."""
+    from scheduler.parhelion_paths import atomic_write_text
+
+    atomic_write_text(path, json.dumps(data, ensure_ascii=False, indent=2) + "\n")
+
+
 def read_jsonl(path: Path) -> list[dict[str, Any]]:
     if not path.is_file():
         return []
@@ -409,13 +406,16 @@ def _merge_config(raw: Any) -> dict[str, Any]:
 
 class ConfigRepository:
     @staticmethod
-    def load() -> dict[str, Any]:
-        ensure_parhelion_migrated()
-        cfg = _merge_config(read_json(_resolve_parhelion_home() / "config.json"))
+    def load(*, isolated_home: Path | None = None) -> dict[str, Any]:
+        """Read defaults and overrides. An isolated home skips migration and workspace discovery."""
+        if isolated_home is None:
+            ensure_parhelion_migrated()
+        home = isolated_home if isolated_home is not None else _resolve_parhelion_home()
+        cfg = _merge_config(read_json(home / "config.json"))
 
         ws_list = [str(w) for w in (cfg.get("workspaces") or []) if str(w).strip()]
         active = str(cfg.get("active_workspace") or "").strip()
-        if not active:
+        if not active and isolated_home is None:
             detected = discover_default_workspace()
             if detected is not None:
                 active = str(detected)
@@ -426,19 +426,22 @@ class ConfigRepository:
         return cfg
 
     @staticmethod
-    def save(cfg: dict[str, Any]) -> None:
-        ph = _resolve_parhelion_home()
+    def save(cfg: dict[str, Any], *, home: Path | None = None) -> None:
+        ph = home if home is not None else _resolve_parhelion_home()
         ph.mkdir(mode=0o700, parents=True, exist_ok=True)
         cfg_path = ph / "config.json"
-        tmp = cfg_path.with_name(f".{cfg_path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+        # config.json carries SSH hosts and workspace paths. The temporary file
+        # is private from creation, and concurrent writers get distinct paths.
+        tmp = tempfile.NamedTemporaryFile(
+            mode="w", encoding="utf-8", dir=ph, prefix=".config.json.", suffix=".tmp", delete=False,
+        )
         try:
-            tmp.write_text(json.dumps(cfg, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-            # config.json carries SSH hosts and workspace paths; the migration table sets it
-            # to 0600, so every later save must keep that instead of falling back to umask.
-            os.chmod(tmp, 0o600)
-            os.replace(tmp, cfg_path)
+            with tmp:
+                os.fchmod(tmp.fileno(), 0o600)
+                tmp.write(json.dumps(cfg, indent=2, ensure_ascii=False) + "\n")
+            os.replace(tmp.name, cfg_path)
         finally:
-            tmp.unlink(missing_ok=True)
+            Path(tmp.name).unlink(missing_ok=True)
 
     @staticmethod
     def resolve_workspace(explicit: str | None, cfg: dict[str, Any]) -> Path:
@@ -458,6 +461,18 @@ class ConfigRepository:
         if detected is not None:
             return detected
         return cwd
+
+
+def judge_reconstruct_latest_enabled(cfg: dict[str, Any] | None = None) -> bool:
+    """Whether the legacy best-only restriction is disabled for score reconstruction."""
+    try:
+        doc = cfg if cfg is not None else ConfigRepository.load()
+    except Exception:  # A broken local configuration keeps the default scoring behavior.
+        return True
+    block = doc.get("judge") if isinstance(doc, dict) else None
+    if not isinstance(block, dict) or "reconstruct_latest" not in block:
+        return True
+    return bool(block["reconstruct_latest"])
 
 
 def ensure_scheduler_path() -> str:

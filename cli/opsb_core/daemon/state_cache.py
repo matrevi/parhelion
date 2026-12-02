@@ -21,20 +21,18 @@ from ..services.auth_service import get_auth_status, list_judge_accounts
 from ..services.backfill_status_service import probe_backfill_compact
 from ..services.board_refresh_service import refresh_if_stale_async
 from ..services.contest_service import resolve_workspace_meta
-from ..services.inflight_io import inflight_pid, read_inflight, reap_inflight_if_stale
+from ..services.judge_score_fetch import TERMINAL_JUDGE_STATUSES, TERMINAL_OUTCOME_STATUSES
 from ..services.judge_sync import (
-    TERMINAL_JUDGE_STATUSES,
-    TERMINAL_OUTCOME_STATUSES,
     _classify_remote_phase,
     _inspect_local_worker,
-    _pid_alive,
     _query_remote_submission_cached,
+    project_submission_pipeline,
 )
 from ..services.queue_service import _probe_queue_lock, compute_workspace_snapshot
-from ..services.quota_helpers import compute_effective_closing_reserve
+from ..services.quota_helpers import (
+    MIN_RATE_GAP_SEC, compute_effective_closing_reserve, project_account_slots, read_submission_receipt, receipt_account,
+)
 from ..services.skills_service import get_skills_status
-from ..services.submit_runner import MIN_RATE_GAP_SEC, account_cooldown, inflight_file_for, judge_cooldown_remaining
-from ..services.judge_quota import read_quota
 from ..services.sync_reconciler import collapse_reconciled_outcomes, reconcile_sync_errors_async
 
 
@@ -459,21 +457,9 @@ class _WorkspaceStateEntry:
                     if cached is not None and cached[0] == sig:
                         parsed = cached[1]
                     else:
-                        data = read_json(rec_path)
-                        if not isinstance(data, dict) or not data.get("submission_id"):
+                        parsed = read_submission_receipt(rec_path)
+                        if parsed is None:
                             continue
-                        dt = parse_iso(data.get("submitted_at"))
-                        if not dt:
-                            continue
-                        parsed = {
-                            "title": title,
-                            "sha": data.get("validated_commit") or sha,
-                            "submission_id": str(data["submission_id"]),
-                            "account_id": str(data.get("account_id") or "primary"),
-                            "user_id": str(data.get("user_id") or ""),
-                            "submitted_dt": dt,
-                            "submitted_epoch": dt.timestamp(),
-                        }
                     new_cache[path_key] = (sig, parsed)
                     receipts.append(parsed)
             except (FileNotFoundError, NotADirectoryError):
@@ -520,8 +506,6 @@ class _WorkspaceStateEntry:
         self, *, receipt_trigger: _ReceiptTrigger | None = None
     ) -> tuple[dict[str, Any], dict[str, Any]]:
         """Build `pipeline` + `scheduler_hot` in < 1.5 ms without blocking on network/subprocesses."""
-        import datetime as _dt
-
         cfg = ConfigRepository.load()
         sched_cfg = cfg.get("scheduler", DEFAULT_CONFIG["scheduler"])
         gap_sec = int(sched_cfg.get("rate_limit_gap_sec", MIN_RATE_GAP_SEC))
@@ -537,93 +521,10 @@ class _WorkspaceStateEntry:
         if receipt_trigger is None:
             receipt_trigger = self._receipt_trigger_sig()
         receipts = self._get_receipts_cached(receipt_trigger)
-        accounts = list_judge_accounts()
-        uid_to_aid = {str(a.get("user_id")): str(a["id"]) for a in accounts if a.get("user_id")}
-
-        bj_tz = _dt.timezone(_dt.timedelta(hours=8))
-        bj_day_start_ep = now.astimezone(bj_tz).replace(hour=0, minute=0, second=0, microsecond=0).timestamp()
-        cutoff_24h = now_epoch - 86400
-
-        last_epoch_by_aid: dict[str, float] = {str(a["id"]): 0.0 for a in accounts}
-        today_sids_by_aid: dict[str, set[str]] = {str(a["id"]): set() for a in accounts}
-        latest_sub_epoch = 0.0
-
-        for r in receipts:
-            ts = float(r["submitted_epoch"])
-            latest_sub_epoch = max(latest_sub_epoch, ts)
-            aid = str(r.get("account_id") or "")
-            if not aid or aid not in last_epoch_by_aid:
-                aid = uid_to_aid.get(str(r.get("user_id") or ""), "primary")
-            if aid in last_epoch_by_aid:
-                last_epoch_by_aid[aid] = max(last_epoch_by_aid[aid], ts)
-                sid = str(r.get("submission_id") or "")
-                if sid and ts >= bj_day_start_ep:
-                    today_sids_by_aid[aid].add(sid)
-
-        used_24h_fallback = 0
-        receipt_ids = {r["submission_id"] for r in receipts}
-        for o in outcome_rows:
-            if o.get("status") not in ("rejected", "skipped", "duplicate") and o.get("submission_id"):
-                dt = parse_iso(o.get("submitted_at") or o.get("finished_at"))
-                if not dt:
-                    continue
-                ts = dt.timestamp()
-                if ts >= cutoff_24h:
-                    used_24h_fallback += 1
-                if str(o["submission_id"]) in receipt_ids:
-                    continue
-                latest_sub_epoch = max(latest_sub_epoch, ts)
-                aid = str(o.get("account_id") or "primary")
-                if aid not in last_epoch_by_aid:
-                    aid = "primary"
-                last_epoch_by_aid[aid] = max(last_epoch_by_aid[aid], ts)
-                sid = str(o.get("submission_id") or "")
-                if sid and ts >= bj_day_start_ep:
-                    today_sids_by_aid[aid].add(sid)
-
-        observed_wait = judge_cooldown_remaining(self.workspace)
-        judge_quota = read_quota(self.workspace) or {}
-        account_slots: list[dict[str, Any]] = []
-        for a in accounts:
-            aid = str(a["id"])
-            last_ep = last_epoch_by_aid.get(aid, 0.0)
-            ends_ep, rem = account_cooldown(now_epoch, last_ep, gap_sec, observed_wait)
-            inf_path = inflight_file_for(aid)
-            phase = "idle"
-            active_title = None
-            active_sha = None
-            if inf_path.is_file():
-                inf = read_inflight(inf_path)
-                pid = inflight_pid(inf)
-                if inf is not None and pid > 0 and _pid_alive(pid):
-                    phase = str(inf.get("phase") or "packaging")
-                    active_title = inf.get("title")
-                    active_sha = inf.get("sha")
-                else:
-                    reap_inflight_if_stale(inf_path, inf)
-            used_today = len(today_sids_by_aid.get(aid, set()))
-            if aid == "primary":
-                used_today = max(used_today, int(judge_quota.get("used") or 0))
-            rem_today = max(0, daily_limit - used_today)
-            account_slots.append(
-                {
-                    "id": aid,
-                    "label": str(a.get("label") or aid),
-                    "user_id": a.get("user_id"),
-                    "session_file": str(a.get("session_file") or ""),
-                    "logged_in": bool(a.get("logged_in")),
-                    "enabled": bool(a.get("enabled", True)),
-                    "cooldown_ends_epoch": round(ends_ep, 2),
-                    "cooldown_remaining_sec": rem,
-                    "used_today": used_today,
-                    "daily_limit": daily_limit,
-                    "remaining_today": rem_today,
-                    "quota_exhausted": rem_today <= 0,
-                    "phase": phase,
-                    "active_title": active_title,
-                    "active_sha": active_sha,
-                }
-            )
+        account_slots, latest_sub_epoch, used_24h_fallback = project_account_slots(
+            self.workspace, list_judge_accounts(), receipts, outcome_rows,
+            now=now, gap_sec=gap_sec, daily_limit=daily_limit,
+        )
 
         slot_by_id = {str(s["id"]): s for s in account_slots}
         slot_by_uid = {str(s.get("user_id")): s for s in account_slots if s.get("user_id")}
@@ -636,7 +537,7 @@ class _WorkspaceStateEntry:
             if age_sec > 2100:
                 break
             if r["submission_id"] not in outcome_sids:
-                r_slot = slot_by_id.get(r.get("account_id") or "") or slot_by_uid.get(r.get("user_id") or "") or slot_by_id.get("primary") or {}
+                r_slot = receipt_account(r, slot_by_id, slot_by_uid)
                 r_sf = str(r_slot.get("session_file") or "")
                 r_aid = str(r_slot.get("id") or r.get("account_id") or "primary")
                 r_lbl = str(r_slot.get("label") or ("主账号" if r_aid == "primary" else r_aid))
@@ -702,164 +603,15 @@ class _WorkspaceStateEntry:
 
         if finishing_syncs:
             reconcile_sync_errors_async(self.workspace, on_reconciled=self.invalidate)
-        finishing_score_sync = finishing_syncs[0] if finishing_syncs else None
 
         queue_lock_held = _probe_queue_lock(self.workspace / "results" / ".submit-queue.lock")
-        cooldown_ends_epoch = (latest_sub_epoch + gap_sec) if latest_sub_epoch > 0 else 0.0
-        cooldown_rem = max(0, int(round(cooldown_ends_epoch - now_epoch)))
-
-        eligible_slots = [s for s in account_slots if s.get("enabled") and s.get("logged_in")]
-        active_quota_slots = [s for s in eligible_slots if not s.get("quota_exhausted")]
-        if active_quota_slots:
-            avail_slots = [s for s in active_quota_slots if s.get("phase") not in ("packaging", "uploading")] or active_quota_slots
-            best_slot = min(avail_slots, key=lambda x: int(x.get("cooldown_remaining_sec") or 0))
-            cooldown_rem = int(best_slot.get("cooldown_remaining_sec") or 0)
-            cooldown_ends_epoch = float(best_slot.get("cooldown_ends_epoch") or 0.0)
-        elif eligible_slots:
-            cooldown_rem = 0
-            cooldown_ends_epoch = 0.0
-
-        local_worker = _inspect_local_worker(queue_lock_held)
-        active_submissions: list[dict[str, Any]] = []
-        seen_active_pairs: set[tuple[str, str, str]] = set()
-        for s in account_slots:
-            if s.get("phase") in ("waiting_cooldown", "packaging", "uploading") and s.get("active_title"):
-                a_sha = str(s.get("active_sha") or "")
-                k = (str(s["active_title"]), a_sha[:7].lower(), str(s["id"]))
-                if k not in seen_active_pairs:
-                    seen_active_pairs.add(k)
-                    st_ep = float(local_worker["started_epoch"]) if (local_worker and s["id"] == "primary") else now_epoch
-                    active_submissions.append(
-                        {
-                            "id": f"act-{s['id']}-{s['active_title']}-{a_sha[:7].lower()}",
-                            "title": str(s["active_title"]),
-                            "sha": a_sha,
-                            "short_sha": a_sha[:7],
-                            "phase": str(s["phase"]),
-                            "account_id": str(s["id"]),
-                            "account_label": str(s["label"]),
-                            "remote_submission_id": None,
-                            "remote_judge_id": None,
-                            "remote_status": None,
-                            "started_epoch": round(st_ep, 2),
-                            "elapsed_sec": max(0, int(now_epoch - st_ep)),
-                        }
-                    )
-        if local_worker is not None and local_worker.get("title"):
-            lw_title = str(local_worker.get("title") or "")
-            lw_sha = str(local_worker.get("sha") or "")
-            lw_s7 = lw_sha[:7]
-            lw_k = (lw_title, lw_s7.lower(), "primary")
-            if lw_k not in seen_active_pairs and not any(x["title"] == lw_title and x["short_sha"].lower() == lw_s7.lower() for x in active_submissions):
-                seen_active_pairs.add(lw_k)
-                st_ep = float(local_worker.get("started_epoch") or now_epoch)
-                raw_p = str(local_worker.get("phase") or "packaging")
-                mapped_p = "packaging" if raw_p in ("preparing", "consumer_locked") else raw_p
-                active_submissions.append(
-                    {
-                        "id": f"act-primary-{lw_title}-{lw_s7.lower()}",
-                        "title": lw_title,
-                        "sha": lw_sha,
-                        "short_sha": lw_s7,
-                        "phase": mapped_p,
-                        "account_id": "primary",
-                        "account_label": str((slot_by_id.get("primary") or {}).get("label") or "主账号"),
-                        "remote_submission_id": None,
-                        "remote_judge_id": None,
-                        "remote_status": None,
-                        "started_epoch": round(st_ep, 2),
-                        "elapsed_sec": max(0, int(now_epoch - st_ep)),
-                    }
-                )
-        for ar in active_remotes:
-            k = (ar["title"], ar["short_sha"].lower(), ar["account_id"])
-            if k not in seen_active_pairs:
-                seen_active_pairs.add(k)
-                active_submissions.append(
-                    {
-                        "id": f"act-{ar['account_id']}-{ar['title']}-{ar['short_sha'].lower()}",
-                        "title": ar["title"],
-                        "sha": ar["sha"],
-                        "short_sha": ar["short_sha"],
-                        "phase": ar["phase"],
-                        "account_id": ar["account_id"],
-                        "account_label": ar["account_label"],
-                        "remote_submission_id": ar["submission_id"],
-                        "remote_judge_id": ar["judge_id"],
-                        "remote_status": ar["remote_status"],
-                        "started_epoch": ar["started_epoch"],
-                        "elapsed_sec": ar["elapsed_sec"],
-                    }
-                )
-        for fs in finishing_syncs:
-            k = (fs["title"], fs["short_sha"].lower(), fs["account_id"])
-            if k not in seen_active_pairs:
-                seen_active_pairs.add(k)
-                active_submissions.append(
-                    {
-                        "id": f"act-{fs['account_id']}-{fs['title']}-{fs['short_sha'].lower()}",
-                        "title": fs["title"],
-                        "sha": fs["sha"],
-                        "short_sha": fs["short_sha"],
-                        "phase": "fetching_score",
-                        "account_id": fs["account_id"],
-                        "account_label": fs["account_label"],
-                        "remote_submission_id": fs["submission_id"],
-                        "remote_judge_id": fs["judge_id"],
-                        "remote_status": fs["remote_status"],
-                        "started_epoch": fs["started_epoch"],
-                        "elapsed_sec": fs["elapsed_sec"],
-                    }
-                )
-
-        inflight_keys = sorted({f"{x['title']}|{x['short_sha']}" for x in active_submissions if x.get("title") and x.get("short_sha")})
-        if local_worker is None:
-            for s in eligible_slots:
-                if s.get("phase") in ("waiting_cooldown", "packaging", "uploading"):
-                    local_worker = {
-                        "title": s.get("active_title") or "",
-                        "sha": s.get("active_sha") or "",
-                        "phase": s.get("phase") or "packaging",
-                        "started_epoch": now_epoch,
-                    }
-                    break
-
-        active_remote = active_remotes[0] if active_remotes else None
-        has_other_idle_ready = any(
-            s.get("phase") == "idle" and int(s.get("cooldown_remaining_sec") or 0) == 0
-            for s in active_quota_slots
+        pipeline = project_submission_pipeline(
+            account_slots, _inspect_local_worker(queue_lock_held), active_remotes, finishing_syncs,
+            queue_lock_held=queue_lock_held, now_epoch=now_epoch, latest_sub_epoch=latest_sub_epoch,
+            gap_sec=gap_sec, server_offset_sec=server_offset_sec,
         )
-        local_busy = (
-            False
-            if (len(active_quota_slots) >= 1 and len(eligible_slots) >= 2 and has_other_idle_ready)
-            else (
-                bool(local_worker is not None and local_worker.get("phase") in (
-                    "waiting_cooldown", "packaging", "preparing", "uploading", "consumer_locked"
-                ))
-                or bool(queue_lock_held and active_remote is None and finishing_score_sync is None)
-            )
-        )
-        all_exhausted = bool(eligible_slots) and not active_quota_slots
-        can_submit = (not all_exhausted) and (not local_busy) and (cooldown_rem == 0)
-
-        public_slots = [
-            {
-                "id": s["id"],
-                "label": s["label"],
-                "logged_in": s["logged_in"],
-                "enabled": s["enabled"],
-                "cooldown_remaining_sec": s["cooldown_remaining_sec"],
-                "cooldown_ends_epoch": s["cooldown_ends_epoch"],
-                "used_today": int(s.get("used_today") or 0),
-                "daily_limit": int(s.get("daily_limit") or 50),
-                "remaining_today": int(s.get("remaining_today") or 0),
-                "quota_exhausted": bool(s.get("quota_exhausted")),
-                "phase": s["phase"],
-                "active_title": s["active_title"],
-            }
-            for s in account_slots
-        ]
-
+        cooldown_rem = pipeline["cooldown_remaining_sec"]
+        eligible_slots = [slot for slot in account_slots if slot.get("enabled") and slot.get("logged_in")]
         eff_closing_reserve = (
             compute_effective_closing_reserve(list(self.problems_by_title.values()), closing_reserve, noise_floor)
             if self.problems_by_title
@@ -877,108 +629,11 @@ class _WorkspaceStateEntry:
             team_used_today = used_24h_fallback
             avail_shots = max(0, daily_limit - used_24h_fallback)
 
-        base_common = {
-            "local_busy": local_busy,
-            "can_submit": can_submit,
-            "cooldown_ends_epoch": round(cooldown_ends_epoch, 2),
-            "cooldown_remaining_sec": cooldown_rem,
-            "rate_limit_gap_sec": gap_sec,
-            "server_clock_offset_sec": server_offset_sec,
-            "account_slots": public_slots,
-            "active_submissions": active_submissions,
-            "inflight_keys": inflight_keys,
-        }
-
-        if local_worker is not None and local_worker.get("phase") in (
-            "waiting_cooldown", "packaging", "preparing", "uploading"
-        ):
-            w_title = local_worker.get("title")
-            w_sha = local_worker.get("sha") or ""
-            raw_p = local_worker["phase"]
-            mapped_phase = "packaging" if raw_p == "preparing" else raw_p
-            st_ep = float(local_worker["started_epoch"])
-            pipeline = {
-                **base_common,
-                "is_busy": True,
-                "phase": mapped_phase,
-                "active_title": w_title,
-                "active_sha": w_sha,
-                "active_short_sha": w_sha[:7] if w_sha else "",
-                "remote_submission_id": None,
-                "remote_judge_id": None,
-                "remote_status": None,
-                "judge_started_epoch": round(st_ep, 2),
-                "judge_elapsed_sec": max(0, int(now_epoch - st_ep)),
-            }
-        elif active_remote is not None:
-            pipeline = {
-                **base_common,
-                "is_busy": True,
-                "phase": active_remote["phase"],
-                "active_title": active_remote["title"],
-                "active_sha": active_remote["sha"],
-                "active_short_sha": active_remote["sha"][:7],
-                "remote_submission_id": active_remote["submission_id"],
-                "remote_judge_id": active_remote["judge_id"],
-                "remote_status": active_remote["remote_status"],
-                "judge_started_epoch": round(active_remote["started_epoch"], 2),
-                "judge_elapsed_sec": max(0, int(now_epoch - active_remote["started_epoch"])),
-            }
-        elif finishing_score_sync is not None:
-            pipeline = {
-                **base_common,
-                "is_busy": True,
-                "phase": "fetching_score",
-                "active_title": finishing_score_sync["title"],
-                "active_sha": finishing_score_sync["sha"],
-                "active_short_sha": finishing_score_sync["sha"][:7],
-                "remote_submission_id": finishing_score_sync["submission_id"],
-                "remote_judge_id": finishing_score_sync["judge_id"],
-                "remote_status": finishing_score_sync["remote_status"],
-                "judge_started_epoch": round(finishing_score_sync["started_epoch"], 2),
-                "judge_elapsed_sec": max(0, int(now_epoch - finishing_score_sync["started_epoch"])),
-            }
-        elif local_worker is not None:
-            w_title = local_worker.get("title")
-            w_sha = local_worker.get("sha") or ""
-            raw_p = local_worker["phase"]
-            mapped_phase = ("waiting_cooldown" if cooldown_rem > 0 else "packaging") if raw_p == "consumer_locked" else "packaging"
-            st_ep = float(local_worker["started_epoch"])
-            pipeline = {
-                **base_common,
-                "is_busy": True,
-                "phase": mapped_phase,
-                "active_title": w_title,
-                "active_sha": w_sha,
-                "active_short_sha": w_sha[:7] if w_sha else "",
-                "remote_submission_id": None,
-                "remote_judge_id": None,
-                "remote_status": None,
-                "judge_started_epoch": round(st_ep, 2),
-                "judge_elapsed_sec": max(0, int(now_epoch - st_ep)),
-            }
-        else:
-            pipeline = {
-                **base_common,
-                "is_busy": False,
-                "local_busy": False,
-                "can_submit": (cooldown_rem == 0) and (not all_exhausted),
-                "phase": "idle",
-                "active_title": None,
-                "active_sha": None,
-                "active_short_sha": None,
-                "remote_submission_id": None,
-                "remote_judge_id": None,
-                "remote_status": None,
-                "judge_started_epoch": None,
-                "judge_elapsed_sec": 0,
-            }
-
         scheduler_hot = {
             "auto_consumer_enabled": auto_consumer,
             "rate_limit_gap_sec": gap_sec,
             "cooldown_remaining_sec": cooldown_rem,
-            "cooldown_ends_epoch": round(cooldown_ends_epoch, 2),
+            "cooldown_ends_epoch": pipeline["cooldown_ends_epoch"],
             "rate_ready": cooldown_rem == 0,
             "daily_quota_limit": team_daily_limit,
             "used_today_24h": team_used_today,

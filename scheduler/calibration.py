@@ -31,6 +31,7 @@ import re
 import statistics
 from typing import Any
 
+from .backfill_timings import BackfillTimings
 from .bench_evolution import (
     MODEL_VERSION,
     append_buckets_to_spec,
@@ -41,32 +42,20 @@ from .bench_evolution import (
     compute_robust_timings,
     fit_pairwise_simplex_map,
     infer_bucket_metadata,
+    project_capped_simplex as _project_capped_simplex,
 )
-from . import receipts
+from .candidate_revision import _code_fingerprint, resolve_sha
+from . import receipts, score_state
+from .judge_noise import DEFAULT_JITTER_SIGMA
 from .pairwise_anchor import evaluate_pairwise_anchor, select_dual_anchor_prediction
-from .estimator import (
-    SIGMA_HIDDEN_JITTER,
-    ProblemLedger,
-    ScoreEstimator,
-    _code_fingerprint,
-    _parse_iso,
-    parse_validation_perf,
-    resolve_sha,
+from .case_reference import has_reference
+from .parhelion_paths import (
+    atomic_write_json, device_setting, legacy_bench_spec_paths, read_json_object as read_doc, read_json_safe,
+    workspace_bench_specs_dir, workspace_state_dir,
 )
-from .parhelion_paths import atomic_write_json, read_json_safe, workspace_bench_specs_dir
-
-
-def _dev(key: str, default: str = "") -> str:
-    """Deployment setting from `~/.parhelion/config.json` ("device").
-
-    `scheduler` may be imported without the CLI package on `sys.path`, so the
-    accessor is imported lazily and a missing CLI falls back to the neutral default.
-    """
-    try:
-        from cli.opsb_core.device_env import device_text
-        return device_text(key) or default
-    except Exception:
-        return default
+from .score_state import ProblemLedger
+from .suite import formal_evidence
+from .timing import normalize_validation_cases, parse_validation_perf
 
 
 STRATA_ORDER: tuple[tuple[str, str, float], ...] = (
@@ -105,71 +94,13 @@ def _utc_now() -> str:
     return datetime.datetime.now(datetime.timezone.utc).isoformat()
 
 
-def _huber_grad(residual: float, delta: float = SIGMA_HIDDEN_JITTER) -> float:
-    if abs(residual) <= delta:
-        return residual
-    return delta if residual > 0.0 else -delta
-
-
 def project_capped_simplex(
     weights: list[float],
     upper_bounds: list[float],
     min_floor: float = 0.005,
 ) -> list[float]:
-    """Exact multiplicative / water-filling projection onto `{w >= min_floor : sum(w) = 1, w_k <= u_k}`."""
-    k_len = len(weights)
-    if k_len == 0:
-        return []
-    lb = min(min_floor, 0.5 / k_len)
-    w = [max(lb, float(x)) for x in weights]
-    caps = [max(lb + 1e-6, float(u)) for u in upper_bounds]
-    if sum(caps) <= 1.0 + 1e-9:
-        tot_c = sum(caps)
-        return [c / tot_c for c in caps]
-
-    # Shift by `lb` so `z_i = w_i - lb >= 0`, `sum(z) = 1 - k_len * lb`, `z_i <= caps_i - lb`
-    rem_total = max(0.0, 1.0 - k_len * lb)
-    z_in = [max(1e-9, w[i] - lb) for i in range(k_len)]
-    z_caps = [max(1e-9, caps[i] - lb) for i in range(k_len)]
-
-    fixed = [False] * k_len
-    z_out = [0.0] * k_len
-    rem_mass = rem_total
-
-    for _ in range(k_len + 1):
-        free_sum = sum(z_in[i] for i in range(k_len) if not fixed[i])
-        if free_sum <= 0.0:
-            n_free = sum(1 for i in range(k_len) if not fixed[i])
-            for i in range(k_len):
-                if not fixed[i]:
-                    z_out[i] = min(z_caps[i], rem_mass / max(1, n_free))
-            break
-
-        clipped_any = False
-        scale = rem_mass / free_sum
-        for i in range(k_len):
-            if fixed[i]:
-                continue
-            cand = z_in[i] * scale
-            if cand > z_caps[i] + 1e-12:
-                z_out[i] = z_caps[i]
-                fixed[i] = True
-                rem_mass = max(0.0, rem_mass - z_caps[i])
-                clipped_any = True
-            else:
-                z_out[i] = cand
-        if not clipped_any:
-            break
-
-    out = [lb + z_out[i] for i in range(k_len)]
-    s_final = sum(out)
-    if s_final > 0 and abs(s_final - 1.0) > 1e-7:
-        diff = 1.0 - s_final
-        for i in range(k_len):
-            if lb <= out[i] + diff <= caps[i]:
-                out[i] += diff
-                break
-    return out
+    """Project onto the capped simplex with the calibration API's historical floor."""
+    return _project_capped_simplex(weights, upper_bounds, min_floor)
 
 
 class BenchmarkCalibrator:
@@ -178,13 +109,13 @@ class BenchmarkCalibrator:
     def __init__(
         self,
         workspace: pathlib.Path,
-        estimator: ScoreEstimator | None = None,
+        estimator: score_state.ScoreState | None = None,
         specs_root: pathlib.Path | None = None,
         verified_escapes: dict[str, dict[str, Any]] | None = None,
         state_dir: pathlib.Path | None = None,
     ) -> None:
         self.workspace = workspace.resolve()
-        self.estimator = estimator or ScoreEstimator(self.workspace)
+        self.estimator = estimator or score_state.ScoreState(self.workspace)
         self.specs_root = (
             pathlib.Path(specs_root)
             if specs_root is not None
@@ -197,24 +128,16 @@ class BenchmarkCalibrator:
         self._perf_spec_cache: dict[str, dict[str, Any]] = {}
         self._timings_cache: dict[tuple[str, str, str | None], tuple[dict[str, float], dict[str, float], str | None, str]] = {}
         self._full_tel_cache: dict[tuple[str, str, str | None, bool], dict[str, Any]] = {}
-        self._regime_cache: dict[tuple[str, str, str | None], str] = {}
         self._cal_cache: dict[tuple[str, str], dict[str, Any]] = {}
         self._esc_cache: dict[tuple[str, str, bool], dict[str, Any]] = {}
         # 4.2.1: a TLE is a timing verdict no local correctness reproducer can clear, so it no longer
         # arms the escape lock (GateConfig.tle_arms_escape_lock restores the old behaviour).
         self.tle_arms_escape_lock = False
 
-    def _spec_paths(self, title: str) -> tuple[pathlib.Path, pathlib.Path]:
-        repo_bench = self.workspace / _dev("work_prefix") / title / "bench"
-        sup_bench = self.specs_root / title
-        corr = (repo_bench / "cases_correctness.json") if (repo_bench / "cases_correctness.json").is_file() else (sup_bench / "cases_correctness.json")
-        perf = (repo_bench / "cases_perf.json") if (repo_bench / "cases_perf.json").is_file() else (sup_bench / "cases_perf.json")
-        return corr, perf
-
     def load_perf_spec(self, title: str) -> dict[str, Any]:
         if title in self._perf_spec_cache:
             return self._perf_spec_cache[title]
-        _, perf_path = self._spec_paths(title)
+        _, perf_path = legacy_bench_spec_paths(self.workspace, title, self.specs_root)
         doc: dict[str, Any] = {"problem": title, "public_anchors": [], "hidden_buckets": []}
         if perf_path.is_file():
             try:
@@ -225,7 +148,7 @@ class BenchmarkCalibrator:
         return doc
 
     def build_coverage_grid(self, title: str) -> dict[str, Any]:
-        corr_path, _ = self._spec_paths(title)
+        corr_path, _ = legacy_bench_spec_paths(self.workspace, title, self.specs_root)
         cells = [[0 for _ in DATA_COLS] for _ in GEOM_ROWS]
         case_counts = [[0 for _ in DATA_COLS] for _ in GEOM_ROWS]
         d5_escapes: list[dict[str, Any]] = []
@@ -266,27 +189,14 @@ class BenchmarkCalibrator:
         }
 
     # -- B0 backfill lane: paired-timing store (`<state>/backfill_timings.json`) -----
-    def _backfill_store(self) -> Any:
-        """Lazily build the `BackfillScheduler` used as the backfilled-pairing store."""
-        if self.backfill is None:
-            try:
-                from .backfill import BackfillScheduler
-
-                self.backfill = BackfillScheduler(
-                    self.workspace,
-                    state_dir=self.state_dir,
-                    estimator=self.estimator,
-                )
-            except Exception:
-                self.backfill = False
-        return self.backfill or None
-
     def _backfill_pairings(self, title: str, sha: str) -> dict[str, Any] | None:
-        store = self._backfill_store()
-        if store is None or not sha:
+        if not sha or self.backfill is False:
             return None
         try:
-            return store.timings_for(title, sha)
+            if self.backfill is None:
+                state_dir = self.state_dir or workspace_state_dir(self.workspace)
+                self.backfill = BackfillTimings(state_dir.resolve())
+            return self.backfill.timings_for(title, sha)
         except Exception:
             return None
 
@@ -333,19 +243,14 @@ class BenchmarkCalibrator:
         }
 
     @staticmethod
-    def _detect_profiler_regime(res_json_path: pathlib.Path, log_text: str) -> str:
+    def _detect_profiler_regime(result: dict[str, Any], log_text: str) -> str:
         """Identify measurement regime so fast single-session l0 timings never mix blindly with legacy PMU runs."""
-        if res_json_path.is_file():
-            try:
-                rd = json.loads(res_json_path.read_text())
-                reg = rd.get("profiler_regime")
-                if isinstance(reg, str) and reg:
-                    return reg
-                if rd.get("phase_c_cpu_sec") is not None:
-                    return "fast_single_session_l0"
-            except Exception:
-                pass
-        if "[PHASE-C] Lock-free verify + profiler parse" in log_text or "fast_profiler" in log_text:
+        regime = result.get("profiler_regime")
+        if isinstance(regime, str) and regime:
+            return regime
+        if (result.get("phase_c_cpu_sec") is not None
+                or "[PHASE-C] Lock-free verify + profiler parse" in log_text
+                or "fast_profiler" in log_text):
             return "fast_single_session_l0"
         return "legacy_multiproc_pmu"
 
@@ -365,67 +270,14 @@ class BenchmarkCalibrator:
         title: str,
         sha: str,
         buckets: list[dict[str, Any]],
-        target_soc: str | None = _dev("soc"),
+        target_soc: str | None = device_setting("soc"),
         allow_future_siblings: bool = True,
     ) -> tuple[dict[str, float], dict[str, float], str | None, str]:
         """Extract normalized per-bucket timings (us), torch_npu refs, SoC, and timing modality."""
         t_key = (title, sha, target_soc if allow_future_siblings else None)
         if t_key in self._timings_cache:
             return self._timings_cache[t_key]
-        repo = self.workspace / _dev("work_prefix") / title
-        res_dir = self.workspace / "results" / title
-        vlog = res_dir / sha / "validation.log"
-        rj_path = res_dir / sha / "result.json"
-        backfill = self._backfill_pairings(title, sha)
-
-        vlog_text = vlog.read_text(errors="replace") if vlog.is_file() else ""
-        best_perf = parse_validation_perf(vlog_text) if vlog_text else None
-        best_regime = self._detect_profiler_regime(rj_path, vlog_text) if best_perf is not None else "none"
-        # Scan C++-identical sibling commits in live mode whenever the direct log is missing,
-        # incomplete, on a different SoC, OR measured under the legacy multi-proc PMU regime!
-        needs_sibling_search = allow_future_siblings and (
-            best_perf is None
-            or best_regime != "fast_single_session_l0"
-            or (best_perf.get("runtime_soc") != target_soc and not best_perf["profiler_cases"])
-            or (title == "ConcatD" and len(best_perf["profiler_cases"]) < 12)
-        )
-        if needs_sibling_search and res_dir.is_dir():
-            fp = _code_fingerprint(repo, sha)
-            if fp:
-                best_score_key = (
-                    1 if (best_perf and best_perf["profiler_cases"] and best_regime == "fast_single_session_l0") else 0,
-                    1 if (best_perf and best_perf["profiler_cases"]) else 0,
-                    1 if (best_perf and best_perf.get("runtime_soc") == target_soc) else 0,
-                    len(best_perf["profiler_cases"]) if best_perf else 0,
-                )
-                # Only inspect passing logs measured on the configured SoC (check tiny result.json first!)
-                for cand_rj in sorted(res_dir.glob("*/result.json"), reverse=True):
-                    c_sha = cand_rj.parent.name.lower()
-                    cvlog = cand_rj.parent / "validation.log"
-                    if c_sha == sha or len(c_sha) != 40 or not cvlog.is_file():
-                        continue
-                    try:
-                        if json.loads(cand_rj.read_text()).get("exit_code") != 0:
-                            continue
-                    except Exception:
-                        continue
-                    if _code_fingerprint(repo, c_sha) != fp:
-                        continue
-                    ctxt = cvlog.read_text(errors="replace")
-                    if target_soc and f"RUNTIME_SOC={target_soc}" not in ctxt:
-                        continue
-                    cp = parse_validation_perf(ctxt)
-                    c_reg = self._detect_profiler_regime(cand_rj, ctxt)
-                    cand_key = (
-                        1 if (cp["profiler_cases"] and c_reg == "fast_single_session_l0") else 0,
-                        1 if cp["profiler_cases"] else 0,
-                        1 if cp.get("runtime_soc") == target_soc else 0,
-                        len(cp["profiler_cases"]),
-                    )
-                    if best_perf is None or cand_key > best_score_key:
-                        best_perf = cp
-                        best_regime = c_reg
-                        best_score_key = cand_key
+        best_perf, best_regime, _, backfill = self._timing_evidence(title, sha, target_soc, allow_future_siblings)
 
         # If a newer fast_single_session_l0 B0 backfill exists for this baseline SHA and our
         # validation log is still legacy, prefer the fresh backfill timings so comparisons match regime!
@@ -451,7 +303,6 @@ class BenchmarkCalibrator:
                     "profiler",
                 )
                 self._timings_cache[t_key] = bf_res
-                self._regime_cache[t_key] = bf_regime
                 return bf_res
 
         if best_perf is None:
@@ -464,37 +315,13 @@ class BenchmarkCalibrator:
                     "profiler",
                 )
                 self._timings_cache[t_key] = solo_res
-                self._regime_cache[t_key] = bf_regime
                 return solo_res
             empty_res: tuple[dict[str, float], dict[str, float], str | None, str] = ({}, {}, None, "none")
             self._timings_cache[t_key] = empty_res
-            self._regime_cache[t_key] = "none"
             return empty_res
 
-        self._regime_cache[t_key] = best_regime
-
         soc = best_perf.get("runtime_soc")
-        raw_pool: dict[str, float] = {}
-        modality = "none"
-        if best_perf["profiler_cases"]:
-            raw_pool.update(best_perf["profiler_cases"])
-            modality = "profiler"
-        elif best_perf.get("has_hw_evidence"):
-            # Hardware `profiler` ran but only reported kernel-level aggregates (`PROF_SUMMARY`),
-            # which name no case: keep the modality (and therefore the homogeneity rule below)
-            # on `profiler` and leave the pool empty.  Falling through to `exec=`/`dev_us` would
-            # silently swap the measurement floor instead of reporting "no case-level evidence".
-            modality = "profiler"
-        elif best_perf["same_soc_exec_cases"]:
-            host_ovh = 7.2 if soc == _dev("soc") else 3.2
-            for k, v in best_perf["same_soc_exec_cases"].items():
-                raw_pool[k] = max(3.6, v - host_ovh)
-            modality = "exec"
-        elif best_perf["dev_event_cases"]:
-            dev_ovh = 5.2 if soc == _dev("soc") else 1.8
-            for k, v in best_perf["dev_event_cases"].items():
-                raw_pool[k] = max(3.6, v - dev_ovh)
-            modality = "dev_us"
+        raw_pool, modality = normalize_validation_cases(best_perf, soc, lambda: device_setting("soc"))
 
         # B0 backfill pairings only *fill holes* — a primary `validation.log` timing always
         # wins.  Hardware `profiler` Task Duration is pure device kernel time, so it is
@@ -523,38 +350,27 @@ class BenchmarkCalibrator:
         self._timings_cache[t_key] = res_tup
         return res_tup
 
-    def _extract_full_telemetry(
+    def _timing_evidence(
         self,
         title: str,
         sha: str,
-        target_soc: str | None = _dev("soc"),
-        allow_future_siblings: bool = True,
-    ) -> dict[str, Any]:
-        """Extract ALL logged `profiler` buckets (spec + extra), spike-immune `robust_cases`,
-        `min_cases`/`max_cases`, `block_dims`, compiled `.o` `kernel_binary_stats`,
-        `cold_start_stats`, `regime`, `soc`, and `modality`.
-        """
-        cache_key = (title, sha, target_soc if allow_future_siblings else None, allow_future_siblings)
-        if cache_key in self._full_tel_cache:
-            return self._full_tel_cache[cache_key]
-
-        repo = self.workspace / _dev("work_prefix") / title
+        target_soc: str | None,
+        allow_future_siblings: bool,
+        *,
+        read_result: bool = False,
+    ) -> tuple[dict[str, Any] | None, str, dict[str, Any], dict[str, Any] | None]:
+        """Select the validation log and its regime, alongside the pinned SHA's backfill."""
+        repo = self.workspace / device_setting("work_prefix") / title
         res_dir = self.workspace / "results" / title
         vlog = res_dir / sha / "validation.log"
         rj_path = res_dir / sha / "result.json"
         backfill = self._backfill_pairings(title, sha)
 
-        rj_data: dict[str, Any] = {}
-        if rj_path.is_file():
-            try:
-                rj_data = json.loads(rj_path.read_text())
-            except Exception:
-                rj_data = {}
-
         vlog_text = vlog.read_text(errors="replace") if vlog.is_file() else ""
         best_perf = parse_validation_perf(vlog_text) if vlog_text else None
-        best_regime = self._detect_profiler_regime(rj_path, vlog_text) if best_perf is not None else "none"
-        best_rj = rj_data
+        rj_data = read_doc(rj_path) if read_result or best_perf is not None else {}
+        best_regime = self._detect_profiler_regime(rj_data, vlog_text) if best_perf is not None else "none"
+        best_rj = rj_data if read_result else {}
 
         needs_sibling = allow_future_siblings and (
             best_perf is None
@@ -576,11 +392,8 @@ class BenchmarkCalibrator:
                     cvlog = cand_rj.parent / "validation.log"
                     if c_sha == sha or len(c_sha) != 40 or not cvlog.is_file():
                         continue
-                    try:
-                        c_rj_d = json.loads(cand_rj.read_text())
-                        if c_rj_d.get("exit_code") != 0:
-                            continue
-                    except Exception:
+                    c_rj_d = read_doc(cand_rj)
+                    if c_rj_d.get("exit_code") != 0:
                         continue
                     if _code_fingerprint(repo, c_sha) != fp:
                         continue
@@ -588,7 +401,7 @@ class BenchmarkCalibrator:
                     if target_soc and f"RUNTIME_SOC={target_soc}" not in ctxt:
                         continue
                     cp = parse_validation_perf(ctxt)
-                    c_reg = self._detect_profiler_regime(cand_rj, ctxt)
+                    c_reg = self._detect_profiler_regime(c_rj_d, ctxt)
                     cand_key = (
                         1 if (cp["profiler_cases"] and c_reg == "fast_single_session_l0") else 0,
                         1 if cp["profiler_cases"] else 0,
@@ -600,6 +413,26 @@ class BenchmarkCalibrator:
                         best_regime = c_reg
                         best_rj = c_rj_d
                         best_key = cand_key
+
+        return best_perf, best_regime, best_rj, backfill
+
+    def _extract_full_telemetry(
+        self,
+        title: str,
+        sha: str,
+        target_soc: str | None = device_setting("soc"),
+        allow_future_siblings: bool = True,
+    ) -> dict[str, Any]:
+        """Extract ALL logged `profiler` buckets (spec + extra), spike-immune `robust_cases`,
+        `min_cases`/`max_cases`, `block_dims`, compiled `.o` `kernel_binary_stats`,
+        `cold_start_stats`, `regime`, `soc`, and `modality`.
+        """
+        cache_key = (title, sha, target_soc if allow_future_siblings else None, allow_future_siblings)
+        if cache_key in self._full_tel_cache:
+            return self._full_tel_cache[cache_key]
+        best_perf, best_regime, best_rj, backfill = self._timing_evidence(
+            title, sha, target_soc, allow_future_siblings, read_result=True,
+        )
 
         bf_regime = self._backfill_regime(backfill)
         spec_ids = [b["id"] for b in (self.load_perf_spec(title).get("hidden_buckets") or []) if isinstance(b, dict) and b.get("id")]
@@ -651,23 +484,10 @@ class BenchmarkCalibrator:
             bin_stats = dict(best_perf.get("kernel_binary_stats") or {})
             cold_stats = dict(best_perf.get("cold_start_stats") or {})
             blk_pool = dict(best_perf.get("profiler_block_dims") or {})
+            raw_pool, modality = normalize_validation_cases(best_perf, soc, lambda: device_setting("soc"))
             if best_perf["profiler_cases"]:
-                raw_pool.update(best_perf["profiler_cases"])
                 min_pool.update(best_perf.get("profiler_min_cases") or {})
                 max_pool.update(best_perf.get("profiler_max_cases") or {})
-                modality = "profiler"
-            elif best_perf.get("has_hw_evidence"):
-                modality = "profiler"
-            elif best_perf["same_soc_exec_cases"]:
-                host_ovh = 7.2 if soc == _dev("soc") else 3.2
-                for k, v in best_perf["same_soc_exec_cases"].items():
-                    raw_pool[k] = max(3.6, v - host_ovh)
-                modality = "exec"
-            elif best_perf["dev_event_cases"]:
-                dev_ovh = 5.2 if soc == _dev("soc") else 1.8
-                for k, v in best_perf["dev_event_cases"].items():
-                    raw_pool[k] = max(3.6, v - dev_ovh)
-                modality = "dev_us"
 
         # Backfill fills holes only
         if backfill and backfill.get("cases"):
@@ -799,61 +619,6 @@ class BenchmarkCalibrator:
                 hi = mid
         return round(0.5 * (lo + hi), 5)
 
-    def _fit_simplex_map(
-        self,
-        w0: list[float],
-        caps: list[float],
-        phi_rows: list[list[float]],
-        y_targets: list[float],
-        sample_weights: list[float],
-        lambda_kl: float = 14.0,
-        lambda_l2: float = 20.0,
-        steps: int = 160,
-    ) -> tuple[list[float], list[float]]:
-        """Entropic Mirror Descent (Exponentiated Gradient) on upper-bounded simplex."""
-        k_len = len(w0)
-        if not phi_rows or k_len == 0:
-            return list(w0), [0.002] * k_len
-
-        w = project_capped_simplex(w0, caps)
-        for step in range(steps):
-            eta = 0.018 / math.sqrt(1.0 + 0.08 * step)
-            grad = [0.0] * k_len
-            for m_idx, (phi_m, y_m, sw_m) in enumerate(zip(phi_rows, y_targets, sample_weights)):
-                pred_m = sum(wk * pk for wk, pk in zip(w, phi_m))
-                g_m = sw_m * _huber_grad(pred_m - y_m)
-                for k in range(k_len):
-                    grad[k] += g_m * phi_m[k]
-
-            for k in range(k_len):
-                wk_safe = max(1e-6, w[k])
-                w0_safe = max(1e-6, w0[k])
-                grad[k] += lambda_kl * (math.log(wk_safe / w0_safe) + 1.0) + lambda_l2 * (w[k] - w0[k])
-
-            # Center gradient for numerical stability before exponentiation
-            g_mean = sum(grad) / k_len
-            unnorm = [
-                w[k] * math.exp(max(-6.0, min(6.0, -eta * (grad[k] - g_mean))))
-                for k in range(k_len)
-            ]
-            w_next = project_capped_simplex(unnorm, caps)
-            max_diff = max(abs(a - b) for a, b in zip(w_next, w))
-            w = w_next
-            if max_diff < 1e-6:
-                break
-
-        # Diagonal Laplace Hessian inverse `Sigma_{kk} = 1 / H_{kk}`
-        diag_var: list[float] = []
-        for k in range(k_len):
-            h_kk = lambda_kl / max(1e-4, w[k]) + lambda_l2
-            for phi_m, y_m, sw_m in zip(phi_rows, y_targets, sample_weights):
-                pred_m = sum(wk * pk for wk, pk in zip(w, phi_m))
-                if abs(pred_m - y_m) <= SIGMA_HIDDEN_JITTER * 1.5:
-                    h_kk += sw_m * (phi_m[k] ** 2)
-            diag_var.append(1.0 / max(1e-3, h_kk))
-
-        return [round(x, 6) for x in w], diag_var
-
     def inspect_escape_state(
         self,
         title: str,
@@ -866,7 +631,7 @@ class BenchmarkCalibrator:
         rows = self.estimator._filtered_outcomes(title, as_of=as_of)
         live_rows = [r for r in rows if str(r.get("status", "")) not in ("rejected", "skipped", "duplicate")]
         def submitted_epoch(row):
-            date = _parse_iso(row.get("submitted_at") or row.get("finished_at") or row.get("queued_at"))
+            date = receipts.receipt_timestamp(row)
             return date.timestamp() if date else 0.0
         live_rows.sort(key=submitted_epoch)
 
@@ -880,7 +645,6 @@ class BenchmarkCalibrator:
                 vlog = self.workspace / "results" / title / csha / "validation.log"
                 local_passed = vlog.is_file() and "EXTENDED_PASSED" in vlog.read_text(errors="replace")
                 if not local_passed:
-                    from .case_bench import read_doc
                     record = read_doc(vlog.parent/"result.json")
                     local_passed = record.get("layout")=="template" and record.get("verified") is True
                 if local_passed and csha not in seen_esc:
@@ -978,7 +742,7 @@ class BenchmarkCalibrator:
         esc_info = self.inspect_escape_state(title, as_of=as_of)
 
         ref_now = as_of or datetime.datetime.now(datetime.timezone.utc)
-        anchor_ts = _parse_iso(ledger.active_judged_at) if ledger.current_score > 0 else ref_now
+        anchor_ts = receipts.parse_timestamp(ledger.active_judged_at) if ledger.current_score > 0 else ref_now
         if anchor_ts is None:
             anchor_ts = ref_now
 
@@ -993,7 +757,7 @@ class BenchmarkCalibrator:
             csha = str(r.get("canonical_sha") or r.get("sha") or "")
             if not csha:
                 continue
-            ts = _parse_iso(r.get("submitted_at") or r.get("finished_at") or r.get("queued_at"))
+            ts = receipts.receipt_timestamp(r)
             if as_of is None and csha == ledger.active_board_sha and ledger.current_score > 0:
                 cnt_s = ledger.current_score
             else:
@@ -1532,7 +1296,7 @@ class BenchmarkCalibrator:
         as_of: datetime.datetime | None = None,
         fast_cached_cal: bool = False,
         noise_floor_pts: float = 2.5,
-        jitter_sigma: float = SIGMA_HIDDEN_JITTER,
+        jitter_sigma: float = DEFAULT_JITTER_SIGMA,
     ) -> dict[str, Any] | None:
         """Predict candidate score, uncertainty sigma, and `EXPLORE` upside using dual-anchor Pairwise v2.0.
 
@@ -1698,7 +1462,7 @@ class BenchmarkCalibrator:
         events = list(cal.get("high_residual_events") or [])
         all_causes = sorted({c for ev in events for c in (ev.get("causes") or [])})
         if "SOC_CORE_MISMATCH" in all_causes or title == "QuantUpdateScatter":
-            unexplained_dims.append(f"Local {_dev('soc')} (40 AIV) vs online judge core-count / block_dim sensitivity")
+            unexplained_dims.append(f"Local {device_setting('soc')} (40 AIV) vs online judge core-count / block_dim sensitivity")
         if "COLD_START_BINARY_BLOAT" in all_causes or title in ("PadV3Grad", "StridedSliceGrad"):
             unexplained_dims.append("3-run cold-start sensitivity to compiled kernel `.o` ELF size / .text bloat")
         if "MISSING_LARGE_N_DIM" in all_causes or title == "SyncBatchNormGatherStats":
@@ -1812,7 +1576,7 @@ class BenchmarkCalibrator:
         atomic_write_json(fb_path, fb_payload, indent=2, ensure_ascii=False)
 
         # Static scan of C++ kernel/tiling for uncovered slow/fallback branches (read-only)
-        repo = self.workspace / _dev("work_prefix") / title
+        repo = self.workspace / device_setting("work_prefix") / title
         fallback_branches: list[str] = []
         for sub in ("op_host", "op_kernel"):
             sdir = repo / sub
@@ -1907,9 +1671,8 @@ class BenchmarkCalibrator:
         self._cal_cache.clear()
         self._perf_spec_cache.pop(title, None)
 
-        from .case_bench import has_reference
         from .case_feedback import evolve
-        repo = self.workspace / self.estimator.problems_meta.get(title,{}).get("path",f"{_dev('work_prefix')}/{title}")
+        repo = self.workspace / self.estimator.problems_meta.get(title,{}).get("path",f"{device_setting('work_prefix')}/{title}")
         if has_reference(repo,"HEAD"):
             return evolve(self.workspace,title,repo,self.estimator._filtered_outcomes(title),apply)
 
@@ -2002,9 +1765,8 @@ class BenchmarkCalibrator:
         good_record = json.loads(good_res.read_text())
         g_rc = good_record.get("exit_code")
         g_txt = good_log.read_text(errors="replace")
-        from .case_bench import has_reference,formal_evidence
         from .case_feedback import regression_evidence
-        repo = self.workspace / self.estimator.problems_meta.get(title,{}).get("path",f"{_dev('work_prefix')}/{title}")
+        repo = self.workspace / self.estimator.problems_meta.get(title,{}).get("path",f"{device_setting('work_prefix')}/{title}")
         reference_suite = has_reference(repo,c_good)
         evidence = {}
         if reference_suite:
@@ -2012,7 +1774,6 @@ class BenchmarkCalibrator:
             if good:
                 evidence = regression_evidence(good_res.parent.parent/c_bad,good)
             if not evidence and review.strip() and good and good["settings"].get("strict_fp32"):
-                from .case_bench import formal_evidence, read_doc
                 from .case_feedback import authorize_review_trial
                 bad_folder = good_res.parent.parent / c_bad
                 bad = formal_evidence(bad_folder, repo, read_doc(bad_folder / "result.json"))
@@ -2045,7 +1806,7 @@ class BenchmarkCalibrator:
         has_validation_update = any(
             f.startswith(("validation/", "bench/")) for f in diff_files
         )
-        corr_path, _ = self._spec_paths(title)
+        corr_path, _ = legacy_bench_spec_paths(self.workspace, title, self.specs_root)
         spec_mentions_bad = False
         if corr_path.is_file():
             spec_mentions_bad = c_bad[:7] in corr_path.read_text(errors="replace")

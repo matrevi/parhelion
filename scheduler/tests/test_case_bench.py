@@ -6,8 +6,9 @@ from unittest.mock import Mock
 
 import pytest
 
-from scheduler import case_bench as bench
+from scheduler import case_bench as bench, case_reference, suite as suites
 from scheduler.case_feedback import evolve, regression_evidence
+from scheduler.parhelion_paths import device_setting, workspace_bench_specs_dir
 
 
 @pytest.fixture
@@ -38,29 +39,50 @@ def suite(tmp_path, monkeypatch):
         ],
         check=True,
     )
-    return tmp_path, repo, bench.committed(repo, "HEAD")
+    return tmp_path, repo, case_reference.committed(repo, "HEAD")
 
 
 def test_catalog_caches_immutable_shas_by_profile_and_copies_rows(suite, monkeypatch):
     _, repo, sha = suite
-    committed = Mock(wraps=bench.committed)
-    monkeypatch.setattr(bench, "committed", committed)
+    committed = Mock(wraps=case_reference.committed)
+    monkeypatch.setattr(case_reference, "committed", committed)
     profile = {"version": 1, "buckets": {"small": ["01"]}}
 
-    oracle, rows = bench.catalog(repo, sha, profile)
+    oracle, rows = case_reference.catalog(repo, sha, profile)
     rows[0]["params"]["n"] = 99
-    cached_oracle, cached_rows = bench.catalog(repo, sha, dict(reversed(list(profile.items()))))
+    cached_oracle, cached_rows = case_reference.catalog(repo, sha, dict(reversed(list(profile.items()))))
     assert committed.call_count == 3
     assert cached_oracle == oracle and cached_rows[0]["params"]["n"] == 2
     cached_rows[0]["params"].clear()
-    assert bench.catalog(repo, sha, profile)[1][0]["params"] == {"n": 2}
+    assert case_reference.catalog(repo, sha, profile)[1][0]["params"] == {"n": 2}
     assert committed.call_count == 3
 
-    assert "small" not in bench.catalog(repo, sha, {})[1][0]["buckets"]
+    assert "small" not in case_reference.catalog(repo, sha, {})[1][0]["buckets"]
     assert committed.call_count == 6
-    bench.catalog(repo, "HEAD", profile)
-    bench.catalog(repo, "HEAD", profile)
+    case_reference.catalog(repo, "HEAD", profile)
+    case_reference.catalog(repo, "HEAD", profile)
     assert committed.call_count == 12
+
+
+def test_legacy_case_listing_resolves_each_spec_independently(suite):
+    ws, repo, _ = suite
+    subprocess.run(["git", "-C", repo, "rm", "-q", "reference.py"], check=True)
+    subprocess.run(["git", "-C", repo, "-c", "user.name=test", "-c", "user.email=test@example.invalid",
+                    "commit", "-qm", "legacy"], check=True)
+    legacy = ws / device_setting("work_prefix") / "Op" / "bench"
+    legacy.mkdir(parents=True)
+    platform = workspace_bench_specs_dir(ws) / "Op"
+    platform.mkdir(parents=True)
+    (legacy / "cases_correctness.json").write_text('{"cases": [{"id": "old"}]}')
+    (platform / "cases_correctness.json").write_text('{"cases": [{"id": "platform"}]}')
+    (platform / "cases_perf.json").write_text('{"public_anchors": [{"id": "timed"}]}')
+
+    assert bench.list_cases(ws, "Op", repo, "HEAD") == {
+        "scheme": "extended",
+        "sha": case_reference.committed(repo, "HEAD"),
+        "correctness": {"cases": [{"id": "old"}]},
+        "performance": {"public_anchors": [{"id": "timed"}]},
+    }
 
 
 def test_join_only_overlapping_runs(tmp_path, monkeypatch):
@@ -187,7 +209,7 @@ def test_ablation_selection(suite):
     ]
     assert bench.run(ws, "Op", repo, sha, "npu", dry_run=True)["formal"]
     with pytest.raises(ValueError, match="same input"):
-        bench.catalog(
+        case_reference.catalog(
             repo, sha, {"variants": [{"id": "local/v", "base": "01", "seed": 1}]}
         )
 
@@ -195,13 +217,13 @@ def test_ablation_selection(suite):
 def test_device_case_dirs_travel_to_the_device_run_settings(suite, monkeypatch):
     ws, repo, sha = suite
     cache, scratch = str(ws / "case-cache"), str(ws / "case-scratch")
-    monkeypatch.setattr(bench, "_dev", lambda key, default="": {
+    monkeypatch.setattr(bench, "device_setting", lambda key, default="": {
         "case_cache_dir": cache, "case_tmp_dir": scratch}.get(key, default))
     plan = bench.run(ws, "Op", repo, sha, "npu", dry_run=True)
     assert plan["settings"]["case_cache_dir"] == cache
     assert plan["settings"]["case_tmp_dir"] == scratch
 
-    monkeypatch.setattr(bench, "_dev", lambda key, default="": default)
+    monkeypatch.setattr(bench, "device_setting", lambda key, default="": default)
     empty = bench.run(ws, "Op", repo, sha, "npu", dry_run=True)
     assert empty["settings"]["case_cache_dir"] is None
     assert empty["settings"]["case_tmp_dir"] is None
@@ -248,15 +270,15 @@ def test_formal_evidence_requires_all_cases(suite):
     report = folder / "bench-runs" / doc["run_id"] / "report.json"
     report.parent.mkdir(parents=True)
     report.write_text(json.dumps(doc))
-    assert bench.formal_evidence(folder, repo, doc)
-    assert not bench.formal_evidence(folder, repo, {"verified": True, "sha": sha})
+    assert suites.formal_evidence(folder, repo, doc)
+    assert not suites.formal_evidence(folder, repo, {"verified": True, "sha": sha})
     for override in (
         {"formal": False},
         {"cases": doc["cases"][:1]},
         {"sha": "different"},
     ):
         report.write_text(json.dumps({**doc, **override}))
-        assert not bench.formal_evidence(folder, repo, doc)
+        assert not suites.formal_evidence(folder, repo, doc)
 
 
 def test_comparison_respects_inputs_and_environment(suite):
@@ -295,7 +317,7 @@ def test_evolution_and_escape_use_observations(suite):
     trial = evolve(ws, "Op", repo, [row, row], True)
     assert trial["receipts"] == 1 and trial["matching_cases"] == ["01"]
     assert evolve(ws, "Op", repo, [row], True)["version"] == trial["version"]
-    assert bench.load_profile(ws, "Op") == {}
+    assert suites.load_profile(ws, "Op") == {}
     assert regression_evidence(folder, good)["case_ids"] == ["01"]
     assert not regression_evidence(folder, {**good, "engine": "other"})
 
@@ -565,9 +587,9 @@ def test_standard_evidence_ignores_final_tier_variants(device):
     assert next(c for c in res["cases"] if c["id"] == "local/v")["status"] == "NOT_RUN"
     folder = ws / "results" / "Op" / sha
     record = json.loads((folder / "result.json").read_text())
-    assert bench.formal_evidence(folder, repo, record)
+    assert suites.formal_evidence(folder, repo, record)
     write_suite(ws, variants=[{"id": "local/v", "base": "01", "seed": 9, "tier": "standard"}])
-    assert not bench.formal_evidence(folder, repo, record)
+    assert not suites.formal_evidence(folder, repo, record)
 
 
 def test_level_is_part_of_the_dedup_key(device):

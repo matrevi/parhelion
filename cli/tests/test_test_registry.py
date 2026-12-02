@@ -21,6 +21,7 @@ if str(CLI_DIR) not in sys.path:
 from opsb_core.agents.manager import SUSPENDED_ERROR, AgentMeshManager  # noqa: E402
 from opsb_core.daemon import server  # noqa: E402
 from opsb_core.daemon.server import _ThreadingHTTPServer, _make_handler  # noqa: E402
+from opsb_core.drivers.session_store import resolve_workspace_state_dir  # noqa: E402
 from opsb_core.services import test_runs  # noqa: E402
 
 
@@ -117,7 +118,11 @@ class SuspensionRowsTest(unittest.TestCase):
         mgr = AgentMeshManager()
         with tempfile.TemporaryDirectory() as tmp:
             ws = Path(tmp)
-            mgr._write_suspensions(ws, {"deepseek": {"since": "2026-11-26T04:00:00Z", "reason": "balance exhausted"}})
+            path = resolve_workspace_state_dir(ws) / "driver_suspensions.json"
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(json.dumps({"deepseek": {
+                "since": "2026-11-26T04:00:00Z", "reason": "balance exhausted",
+            }}), encoding="utf-8")
             workers = [{"agent_id": "w1", "driver": "deepseek", "error": SUSPENDED_ERROR},
                        {"agent_id": "w2", "driver": "deepseek", "error": ""},
                        {"agent_id": "w3", "driver": "codex", "error": SUSPENDED_ERROR}]

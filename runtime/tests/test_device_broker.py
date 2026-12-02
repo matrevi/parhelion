@@ -251,8 +251,13 @@ def run_on_virtual_clock(env, monkeypatch, spec):
     job = device_broker.Job(spec, conn)
     broker.queue.append(job)
     broker._refresh()
-    broker.serve_one()
-    return job, conn.events
+    for _ in spec["cases"]:
+        broker.serve_one()
+        with env.lock.open("a") as handle:
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        if job.finished:
+            return job, conn.events
+    raise AssertionError(f"virtual broker did not finish {job.run_id}: {conn.events}")
 
 
 def test_single_job_reports_warm_and_hot_samples(env):
@@ -283,24 +288,25 @@ def test_queue_order_follows_tier_then_priority(env):
         ticket = json.loads((env.tickets / f"{os.getpid()}.json").read_text())
         assert {"pid", "title", "sha", "run_id", "fast", "tier", "prio", "created", "case_progress"} <= set(ticket)
         wait_until(lambda: clients["fast"].of("queued")[-1]["position"] == 1)
-        assert clients["low"].of("queued")[-1] == {"event": "queued", "position": 3, "ahead": ["fast", "heavy"]}
+        # hello confirms the queue size before the asynchronous client has received every update.
+        expected = {"event": "queued", "position": 3, "ahead": ["fast", "heavy"]}
+        wait_until(lambda: clients["low"].of("queued")[-1] == expected)
         fcntl.flock(holder, fcntl.LOCK_UN)
     for client in clients.values():
         client.wait_for("done")
     assert [row["run_id"] for row in ledger(env)] == ["fast", "heavy", "low"]
 
 
-def test_case_timeout_releases_lock_and_requeues_the_rest(env):
-    cases = [make_case(env, 1, "us-1"), make_case(env, 2, "hang"), make_case(env, 3, "us-2")]
-    client = Client(start(env), make_job(env, "tle", cases, case_timeout=1))
-    done = client.wait_for("done")[0]
-    assert done["segments"] == 2
-    assert [(c["id"], c["status"]) for c in client.of("case")] == [("01", "PASS"), ("02", "TLE"), ("03", "PASS")]
-    assert [(r["segment"], r["requeued"]) for r in client.of("released")] == [(1, 1), (2, 0)]
-    assert [s["segment"] for s in client.of("started")] == [1, 2]
-    assert "1s per-run budget" in client.of("case")[1]["detail"]
+def test_case_timeout_releases_lock_and_requeues_the_rest(env, monkeypatch):
+    cases = [make_case(env, 1, "cost-0.1"), make_case(env, 2, "cost-1.1"), make_case(env, 3, "cost-0.1")]
+    job, events = run_on_virtual_clock(env, monkeypatch, make_job(env, "tle", cases, case_timeout=1))
+    assert job.segments == 2
+    results = [e for e in events if e["event"] == "case"]
+    assert [(c["id"], c["status"]) for c in results] == [("01", "PASS"), ("02", "TLE"), ("03", "PASS")]
+    assert "1s per-run budget" in results[1]["detail"]
+    assert [(e["segment"], e["requeued"]) for e in events if e["event"] == "released"] == [(1, 1), (2, 0)]
+    assert [e["segment"] for e in events if e["event"] == "started"] == [1, 2]
     assert [row["segment"] for row in ledger(env)] == [1, 2]
-
 
 def test_case_budget_limits_each_execution_not_the_repeats(env, monkeypatch):
     # Five executions of 0.4 s each: 2 s per case, but every single run is inside the 1 s budget.

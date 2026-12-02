@@ -127,7 +127,9 @@ def scaffold_workspace(
     workspace_bench_specs_dir(target_dir).mkdir(mode=0o700, parents=True, exist_ok=True)
     workspace_state_dir(target_dir).mkdir(mode=0o700, parents=True, exist_ok=True)
     try:
-        from .triad_kb_service import ensure_triad_kb_seeded, project_readonly_skills
+        from ..knowledge.projection import project_readonly_skills
+        from ..knowledge.seeding import ensure_triad_kb_seeded
+
         ensure_triad_kb_seeded()
         project_readonly_skills(target_dir)
     except Exception:

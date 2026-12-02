@@ -7,19 +7,11 @@ from pathlib import Path
 from typing import Any
 
 from .. import config as _cfg
+from . import state_card_ext
 from .judge_score_fetch import receipts_module
+from .state_card_ext import RULES_LINE, _clip, _sha7, receipts_rows
 
 MAX_CARD_BYTES = 2000
-RULES_LINE = "lab: inspect (elf/sdk/diff/stage) · test (build_only/probe/smoke/standard/final; sim: TPipe-only CPU debug) · submit_gate."
-
-
-def _clip(text: Any, limit: int) -> str:
-    s = " ".join(str(text if text is not None else "").split())
-    return s if len(s) <= limit else s[: max(0, limit - 1)] + "…"
-
-
-def _sha7(sha: Any) -> str:
-    return str(sha or "")[:7] or "-"
 
 
 def _fmt_score(score: Any) -> str:
@@ -29,12 +21,6 @@ def _fmt_score(score: Any) -> str:
         return f"{float(score):.2f}"
     except (TypeError, ValueError):
         return _clip(score, 12)
-
-
-def _receipts(ws: Path, title: str) -> list[dict[str, Any]]:
-    """One row per submission (scheduler.receipts), so a backfilled receipt is not listed twice."""
-    rows = receipts_module().canonical(_cfg.read_jsonl(ws / "results" / "submit-queue-outcome.jsonl"))
-    return [r for r in rows if isinstance(r, dict) and str(r.get("title") or "") == title]
 
 
 def _score(row: dict[str, Any]) -> float | None:
@@ -53,7 +39,7 @@ def _best_line(rows: list[dict[str, Any]], head: str) -> str:
 
 def _head_text(ws: Path, title: str) -> str:
     try:
-        from ..drivers.brief import resolve_problem_repo
+        from .workspace_meta import resolve_problem_repo
         from .git_fast import read_head_fast
 
         _, repo, _ = resolve_problem_repo(ws, title)
@@ -195,11 +181,10 @@ def build(ws: Path, title: str, agent_id: str | None = None, extended: bool = Fa
     seed and by ``status(detail=true)``; this simple card keeps its 2000-byte ceiling.
     """
     if extended:
-        from . import state_card_ext
         return state_card_ext.build(ws, title, agent_id)
     try:
         ws = Path(ws).expanduser().resolve()
-        rows = _receipts(ws, title)
+        rows = receipts_rows(ws, title)
         lines = [
             f"STATE {title} @ {_cfg.utc_now().strftime('%H:%M')}",
             _best_line(rows, _head_text(ws, title)),

@@ -6,15 +6,18 @@ relaunch with --resume fell back to a fresh session that knew nothing of the spr
 """
 from __future__ import annotations
 
+import fcntl
 import io
+import json
+import os
+import select
+import subprocess
 import sys
+from contextlib import ExitStack
 from pathlib import Path
 
-CLI_DIR = Path(__file__).resolve().parents[1]
-if str(CLI_DIR) not in sys.path:
-    sys.path.insert(0, str(CLI_DIR))
-
 from opsb_core.agents.bus_store import AgentBusStore  # noqa: E402
+from opsb_core.agents import outbox, provider_health  # noqa: E402
 from opsb_core.agents.manager import SUSPENDED_ERROR, AgentMeshManager  # noqa: E402
 from opsb_core.drivers import antigravity_acp, registry, session_store  # noqa: E402
 from opsb_core.drivers.base import ORCHESTRATOR_PROBLEM, SessionRecord  # noqa: E402
@@ -78,6 +81,8 @@ def test_no_relaunch_while_an_orchestrator_runs_or_after_a_plain_failure(tmp_pat
     launches: list = []
     monkeypatch.setattr(registry, "launch_problem_session", lambda *a, **k: launches.append(k) or {"session": {}})
     mgr = AgentMeshManager()
+    assert mgr.clear_driver_suspension(ws, "deepseek") is False
+    assert not (session_store.resolve_workspace_state_dir(ws) / "driver_suspensions.lock").exists()
     mgr.suspend_driver(ws, "deepseek", "x")
     mgr.clear_driver_suspension(ws, "deepseek")
     _orchestrator(ws, "deepseek-old", "failed", fault="provider", updated="2026-11-27T03:50:00")
@@ -90,11 +95,84 @@ def test_no_relaunch_while_an_orchestrator_runs_or_after_a_plain_failure(tmp_pat
 def test_a_provider_fault_of_the_background_orchestrator_suspends_its_driver(tmp_path, monkeypatch):
     ws = _ws(tmp_path, monkeypatch)
     _orchestrator(ws, "deepseek-old", "running")
-    registry._record_failure(ws, "deepseek-old", "deepseek",
-                             "ACP session/prompt failed: {'message': 'Insufficient Balance (request_id: 1)'}")
+    session_store.update_session(ws, "deepseek-old", pid=4242)
+    job = tmp_path / "job.json"
+    job.write_text(json.dumps({
+        "driver": "deepseek", "workspace": str(ws), "worktree": str(ws), "problem": ORCHESTRATOR_PROBLEM,
+        "session_id": "deepseek-old", "native_session_id": "native-deepseek-old", "cmd": [], "env": {},
+        "brief": "Test", "log_path": str(tmp_path / "worker.jsonl"),
+    }), encoding="utf-8")
+    program = """
+import sys
+from pathlib import Path
+from opsb_core.drivers import registry
+
+class FailedDriver:
+    def _execute_headless_turn(self, **_kwargs):
+        raise RuntimeError('ACP session/prompt failed: Insufficient Balance (request_id: 1)')
+
+registry.get_driver = lambda _: FailedDriver()
+assert registry._run_worker_job(Path(sys.argv[1])) == 1
+assert 'opsb_core.agents.manager' not in sys.modules
+"""
+    subprocess.run([sys.executable, "-c", program, str(job)], cwd=ws, check=True, capture_output=True,
+                   env={**os.environ, "PYTHONPATH": str(Path(__file__).resolve().parents[1])}, timeout=15)
     rec = session_store.get_session(ws, "deepseek-old")
-    assert rec.status == "failed" and rec.fault == "provider" and "Insufficient Balance" in rec.error
-    assert AgentMeshManager().driver_suspended(ws, "deepseek")
+    assert rec.status == "failed" and rec.pid is None and rec.fault == "provider"
+    assert "Insufficient Balance" in rec.error
+    mgr = AgentMeshManager()
+    assert mgr.driver_suspended(ws, "deepseek")
+    assert not mgr.suspend_driver(ws, "deepseek", "Insufficient Balance")["new"]
+    store = AgentBusStore(ws)
+    events = outbox.list_outbox(store)
+    assert len(events) == 1 and events[0]["category"] == "PROVIDER_DEGRADED"
+    assert len(store.list_messages(agent_id="platform", strategic_only=True)) == 1
+
+
+def test_provider_add_and_clear_share_the_workspace_lock_between_processes(tmp_path, monkeypatch):
+    ws = _ws(tmp_path, monkeypatch)
+    provider_health.suspend(ws, "claude", reason="billing")
+    provider_health.suspend(ws, "codex", reason="billing")
+    lock_path = session_store.resolve_workspace_state_dir(ws) / "driver_suspensions.lock"
+    program = """
+import sys
+from pathlib import Path
+from opsb_core.agents import provider_health
+
+flock = provider_health.fcntl.flock
+def report_contention(fd, op):
+    try:
+        flock(fd, op | provider_health.fcntl.LOCK_NB)
+    except BlockingIOError:
+        print('blocked', flush=True)
+        flock(fd, op)
+    else:
+        print('unlocked', flush=True)
+
+provider_health.fcntl.flock = report_contention
+workspace = Path.cwd()
+if sys.argv[1] == 'suspend':
+    provider_health.suspend(workspace, 'deepseek', model='Flash', reason='429 quota exceeded')
+else:
+    assert provider_health.clear(workspace, 'claude') == ('claude', '')
+"""
+    with ExitStack() as stack:
+        with lock_path.open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            processes = [stack.enter_context(subprocess.Popen(
+                [sys.executable, "-c", program, operation], cwd=ws, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                env={**os.environ, "PYTHONPATH": str(Path(__file__).resolve().parents[1])},
+            )) for operation in ("suspend", "clear")]
+            for proc in processes:
+                assert select.select([proc.stdout], [], [], 10)[0]
+                assert proc.stdout.readline() == b"blocked\n"
+            assert set(provider_health.read(ws)) == {"claude", "codex"}
+        for proc in processes:
+            _, stderr = proc.communicate(timeout=10)
+            assert proc.returncode == 0, stderr.decode(errors="replace")
+    rows = provider_health.read(ws)
+    assert set(rows) == {"codex", "deepseek:Flash"}
+    assert rows["deepseek:Flash"]["model"] == "Flash"
 
 
 class _FakeClient:

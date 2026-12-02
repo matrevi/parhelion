@@ -6,17 +6,11 @@ from __future__ import annotations
 
 import datetime
 import json
-import sys
-from pathlib import Path
 
 import pytest
 
-CLI_DIR = Path(__file__).resolve().parents[1]
-if str(CLI_DIR) not in sys.path:
-    sys.path.insert(0, str(CLI_DIR))
-
 from opsb_core.drivers import availability  # noqa: E402
-from opsb_core.guidance import cards, gap, scout, settings  # noqa: E402
+from opsb_core.guidance import cards, gap, monitor, scout, settings  # noqa: E402
 from opsb_core.ledger import store as lstore  # noqa: E402
 
 S = settings({})
@@ -137,22 +131,81 @@ def test_request_once_per_question_and_interval_with_the_exact_call(ws):
     assert scout.due(ws, "Op", plateau, {**card, "status": "adopted"}, other, later, S) == ""
 
 
+@pytest.mark.parametrize("outcome", ["started", "held", "error"])
+def test_optional_scout_autospawn_uses_the_sprint_dispatcher(ws, monkeypatch, outcome):
+    from opsb_core.agents.manager import AgentMeshManager
+
+    availability.set_available(["deepseek"])
+    (ws / "Op" / ".git").mkdir(parents=True)
+    manager = AgentMeshManager()
+    calls = []
+    error = "dispatcher unavailable: " + "x" * 220
+
+    def doctor():
+        if outcome == "error":
+            raise RuntimeError(error)
+        return {"diagnostics": [{"kind": "deepseek", "installed": True,
+                                 "binary_path": "/fake/deepseek", "auth_ok": True}]}
+
+    def spawn(workspace, **kwargs):
+        assert workspace == ws
+        assert scout.pending_question(ws, "Op") == "Check the documented matrix-unit limit"
+        assert any(row["kind"] == "scout_request" for row in manager._store(ws).list_messages(limit=10))
+        calls.append(kwargs)
+        if outcome == "held":
+            return {"blocked": True, "reason": "provider hold"}
+        return {"agent": {"agent_id": "dee-scout1", "status": "working"}}
+
+    monkeypatch.setattr(manager, "_cached_doctor", doctor)
+    monkeypatch.setattr(manager, "spawn_agent", spawn)
+    result = scout.request(
+        manager, ws, "Op", AGENT, "scale_mismatch", "Check the documented matrix-unit limit",
+        "auto-scout", {"scout": {"auto_spawn": True, "driver": "deepseek"}}, now=NOW,
+    )
+    assert result["requested"] == "auto-scout" and result["driver"] == "deepseek"
+    assert scout.pending_question(ws, "Op") == "Check the documented matrix-unit limit"
+    messages = [row for row in manager._store(ws).list_messages(limit=10) if row["kind"] == "scout_request"]
+    assert len(messages) == 1 and 'role="scout"' in messages[0]["body"]
+    if outcome == "error":
+        assert result["spawn_error"] == error[:200] and "spawned" not in result
+        assert not calls
+    else:
+        assert result["spawned"] == ([] if outcome == "held" else ["dee-scout1"])
+        (call,) = calls
+        assert call["driver"] == "deepseek" and call["problem"] == "Op"
+        assert call["role_label"] == "scout" and call["worktree_mode"] == "readonly"
+        assert call["task"].endswith("Check the documented matrix-unit limit")
+
+
 def test_scout_answer_becomes_a_card_with_ledger_reference(ws):
     availability.set_available(["deepseek"])
     mgr = _Mgr(ws)
     mgr.store.create_agent({"agent_id": AGENT, "driver": "deepseek", "problem": "Op", "worktree": str(ws)})
     rec = mgr.store.get_agent(AGENT)
+    ctx = monitor.Context(ws, S, NOW)
+    ctx.live = {AGENT}
     exps = [{"type": "experiment", "sha": "abc1234", "ts": NOW.isoformat()}]
-    assert scout.step(mgr, ws, S, NOW, rec, STUCK, _triage(), exps, [], set()) is None  # requested, no answer yet
-    led = lstore.Ledger(ws, "Op", "dee-scout1")
-    led.append("insight", {"claim": "docs: use the matrix unit above 256", "why": "guide 4.2",
+    triage = _triage()
+    own = lstore.Ledger(ws, "Op", AGENT, clock=NOW.isoformat)
+    own.append("insight", {"claim": "unpublished implementation detail"}, source="worker")
+    rows = lstore.read_problem(ws, "Op")
+    assert monitor.scouting(mgr, ctx, rec, STUCK, triage, exps, rows, None) is None
+    question = scout.pending_question(ws, "Op")
+    assert f"{AGENT}/L-0001" in question and "unpublished implementation detail" not in question
+
+    led = lstore.Ledger(ws, "Op", "dee-scout1", clock=NOW.isoformat)
+    claim = ("docs: use the matrix unit above 256 for tall rows with irregular groups instead of scalar "
+             "staging. Keep the longer notes in the ledger.")
+    led.append("insight", {"claim": claim, "why": "guide 4.2",
                            "actionable_next": "move the N>=256 path"}, source="worker")
     rows = lstore.read_problem(ws, "Op")
-    made = scout.step(mgr, ws, S, NOW, rec, STUCK, _triage(), exps, rows, {"dee-scout1"})
+    ctx.scouts = {"dee-scout1"}
+    made = monitor.scouting(mgr, ctx, rec, STUCK, triage, exps, rows, None)
     assert made and made["class"] == "scout" and "dee-scout1/L-0001" in made["text"]
-    assert "matrix unit above 256" not in made["text"]  # cited by ref, not quoted
+    highlight = next(line for line in made["text"].splitlines() if line.startswith("Highlights: "))
+    assert highlight == f"Highlights: {claim[:90].rstrip()}"
     assert len(made["text"].encode("utf-8")) <= 800
-    assert scout.step(mgr, ws, S, NOW, rec, STUCK, _triage(), exps, rows, {"dee-scout1"}) is None  # answered once
+    assert monitor.scouting(mgr, ctx, rec, STUCK, triage, exps, rows, None) is None  # answered once
     assert made["sources"] == [".parhelion/WAR_ROOM.md", "dee-scout1/L-0001"]
 
 
@@ -175,7 +228,6 @@ def test_scout_subrole_and_contract(ws, monkeypatch):
 
 
 def test_a_live_scout_card_is_not_superseded_by_the_stuck_class(ws, monkeypatch):
-    from opsb_core.guidance import monitor
     mgr = _Mgr(ws)
     mgr.store.create_agent({"agent_id": AGENT, "driver": "deepseek", "problem": "Op", "worktree": str(ws)})
     mgr.store.update_agent(AGENT, status="working")
@@ -225,19 +277,26 @@ def test_platform_rows_are_not_an_answer_and_a_replaced_seat_gets_its_answer(ws)
     rec = mgr.store.get_agent("dee-new000")
     key = scout.key_of("Op", "scale_mismatch", _triage(), "abc1234")
     scout.request(mgr, ws, "Op", "dee-old000", "scale_mismatch", "Q", key, S, now=NOW)  # asked by a gone seat
-    led = lstore.Ledger(ws, "Op", "dee-scout1")
+    ctx = monitor.Context(ws, S, NOW)
+    ctx.live = {"dee-new000"}
+    ctx.scouts = {"dee-scout1"}
+    led = lstore.Ledger(ws, "Op", "dee-scout1", clock=NOW.isoformat)
     led.append("constraint", {"claim": "worker boundary: platform_state"})  # platform-written
     led.append("insight", {"claim": "Use MCP report views only", "why": "peer message from orchestrator"},
                source="peer")  # a squad broadcast recorded in the scout's ledger
     rows = lstore.read_problem(ws, "Op")
     exps = [{"type": "experiment", "sha": "abc1234", "ts": NOW.isoformat()}]
-    assert scout.step(mgr, ws, S, NOW, rec, None, _triage(), exps, rows, {"dee-scout1"}, live={"dee-new000"}) is None
-    assert scout.answers(rows, {"dee-scout1"}, NOW.isoformat()) == []
+    triage = _triage()
+    assert monitor.scouting(mgr, ctx, rec, None, triage, exps, rows, None) is None
+    assert scout.answers(rows, ctx.scouts, NOW.isoformat()) == []
+    # Without the live set, a request of another seat stays with that seat.
+    assert scout.open_request(ws, "Op", "dee-zzz999") is None
+
     led.append("insight", {"claim": "docs: sort path for tall-skinny rows", "why": "guide 5.7.1"}, source="worker")
     rows = lstore.read_problem(ws, "Op")
-    made = scout.step(mgr, ws, S, NOW, rec, None, _triage(), exps, rows, {"dee-scout1"}, live={"dee-new000"})
+    made = monitor.scouting(mgr, ctx, rec, None, triage, exps, rows, None)
     assert made and "dee-scout1/L-0003" in made["text"] and "L-0001" not in made["text"]
     assert "L-0002" not in made["text"]  # the peer broadcast is not the scout's answer
+    assert "Highlights: docs: sort path for tall-skinny rows" in made["text"]
+    assert "worker boundary" not in made["text"] and "Use MCP report views only" not in made["text"]
     assert cards.read_seats(ws)["dee-new000"]["card"]["card_id"] == made["card_id"]
-    # without the live set, a request of another seat stays with that seat
-    assert scout.open_request(ws, "Op", "dee-zzz999") is None

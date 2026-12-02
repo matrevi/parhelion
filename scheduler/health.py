@@ -44,6 +44,7 @@ from pathlib import Path
 from typing import Any
 
 from . import case_map, harness_check, pairing, timing
+from .parhelion_paths import problem_path
 
 DEFAULT_PREFLIGHT_GLOBS: tuple[str, ...] = ("*.asc", "*.cpp", "*.cc", "*.cxx", "*.h", "*.hpp", "*.cu")
 PREFLIGHT_EXCLUDED_FILES: frozenset[str] = frozenset(
@@ -67,13 +68,11 @@ BUILD_FIELDS = (("compile_sec", "compile_sec"), ("phase_a_cpu_sec", "compile_sec
 # ---- optional CLI modules (deployment settings, the two fast-feedback probes) ----------------------
 
 def _cli(module: str, name: str) -> Any:
-    """A CLI helper; the scheduler may run without the CLI package on ``sys.path``."""
-    for prefix in ("cli.opsb_core", "opsb_core"):
-        try:
-            return getattr(__import__(f"{prefix}.{module}", fromlist=[name]), name)
-        except (ImportError, AttributeError):
-            continue
-    return None
+    """A CLI helper, when the sibling CLI package is available."""
+    try:
+        return getattr(__import__(f"opsb_core.{module}", fromlist=[name]), name)
+    except (ImportError, AttributeError):
+        return None
 
 
 def _home() -> Path:
@@ -389,17 +388,16 @@ def _preflight_rules(ws: Path) -> list[dict[str, Any]]:
 
 
 def _resolve_problem_repo(ws: Path, title: str) -> Path | None:
-    try:
-        from .parhelion_paths import load_problem_manifest
-        entry = next((row for row in load_problem_manifest(ws) if row["title"].casefold() == title.casefold()), None)
-        if isinstance(entry, dict) and entry.get("path"):
-            cand = (ws / str(entry["path"])).resolve()
-            if cand.is_relative_to(ws) and (cand / ".git").exists():
-                return cand
-    except Exception:
-        pass
-    cand = (ws / title).resolve()
-    return cand if cand.is_relative_to(ws) and (cand / ".git").exists() else None
+    for candidate in (problem_path(ws, title, case_sensitive=False), ws / title):
+        if candidate is None:
+            continue
+        try:
+            repo = candidate.resolve()
+        except (OSError, RuntimeError, ValueError):
+            continue
+        if repo.is_relative_to(ws) and (repo / ".git").exists():
+            return repo
+    return None
 
 
 def _preflight_matches(rel: str, globs: tuple[str, ...]) -> bool:

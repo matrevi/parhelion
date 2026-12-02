@@ -16,8 +16,8 @@ from unittest import mock
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2]))
 
-from cli.opsb_core.device_env import device_text  # noqa: E402
 from scheduler import cli_bridge  # noqa: E402
+from opsb_core.device_env import device_text  # noqa: E402
 from scheduler.backfill import BackfillScheduler  # noqa: E402
 from scheduler.calibration import BenchmarkCalibrator  # noqa: E402
 from scheduler.cli_bridge import SchedulerEngine  # noqa: E402
@@ -332,6 +332,34 @@ class AtomicIOAndCorruptGuardTest(unittest.TestCase):
 
 
 class StateMachineAndOrderingTest(unittest.TestCase):
+    def test_bridge_options_work_on_either_side_of_the_subcommand(self) -> None:
+        options = ["--workspace", "/contest", "--state-dir", "/state", "--npu-host", "other-npu"]
+        command = ["status", "--offline"]
+        for argv in (options + command, command + options, options + command + ["--state-dir", "/second"]):
+            with self.subTest(argv=argv), mock.patch.object(cli_bridge, "SchedulerEngine") as engine:
+                engine.return_value.status.return_value = {}
+                with mock.patch("builtins.print"):
+                    self.assertEqual(cli_bridge.main(argv), 0)
+                directory = "/second" if argv[-1] == "/second" else "/state"
+                engine.assert_called_once_with(
+                    workspace=pathlib.Path("/contest"), state_dir=pathlib.Path(directory), npu_host="other-npu",
+                )
+
+    def test_pending_queue_view_skips_non_object_journal_lines(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            ws = pathlib.Path(td)
+            results = ws / "results"
+            results.mkdir()
+            sha = "a" * 40
+            settled = {"title": "Op", "sha": sha, "queued_at": "first"}
+            pending = {**settled, "queued_at": "second", "intent": "restore", "note": "retry"}
+            (results / "submit-queue-outcome.jsonl").write_text("null\n[]\n" + json.dumps(settled) + "\n")
+            (results / "submit-queue.jsonl").write_text("broken\n42\n" + json.dumps(settled) + "\n"
+                                                      + json.dumps(pending) + "\n")
+            self.assertEqual(cli_bridge._pending_queue_row(ws, "Op", sha), {
+                "queued_at": "second", "forced": False, "note": "retry", "status": "waiting in the submit queue",
+            })
+
     def test_submit_queue_reuses_disk_caches_and_refreshes_on_evidence_or_config_changes(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             root = pathlib.Path(td)
@@ -502,11 +530,13 @@ class StateMachineAndOrderingTest(unittest.TestCase):
                 }),
                 encoding="utf-8",
             )
-            # Duplicate pending rows for ConcatD + equal-priority row for LayerNormV3 in submit-queue.jsonl
+            # The status view prefers the forced claim, while drain counts all pending claims.
+            forced_at = "2026-11-23T01:55:00Z"
             (ws / "results" / "submit-queue.jsonl").write_text(
                 "\n".join([
                     json.dumps({"title": "ConcatD", "sha": c_sha, "queued_at": "2026-11-23T02:00:00Z"}),
                     json.dumps({"title": "ConcatD", "sha": c_sha, "queued_at": "2026-11-23T02:05:00Z"}),
+                    json.dumps({"title": "ConcatD", "sha": c_sha[:7], "queued_at": forced_at, "force": True}),
                 ]) + "\n",
                 encoding="utf-8",
             )
@@ -524,13 +554,18 @@ class StateMachineAndOrderingTest(unittest.TestCase):
                         "get_problem_ledger",
                         side_effect=lambda title, **kw: _stub_ledger(title, current=60.0),
                     ),
+                    mock.patch.object(eng, "refresh_models"),
                 ):
                     q = eng.build_submit_queue_view()
+                    plan = eng.drain(dry_run=True)
 
             # ConcatD must appear ONLY ONCE (as PENDING, never duplicated as HELD)
             concat_rows = [x for x in q if x["title"] == "ConcatD" and x["sha"] == c_sha]
             self.assertEqual(len(concat_rows), 1)
             self.assertEqual(concat_rows[0]["queue_state"], "PENDING")
+            self.assertEqual(concat_rows[0]["queued_at"], forced_at)
+            self.assertEqual(plan["pending_count"], 3)
+            self.assertEqual([row["sha"] for row in plan["approved_order"]], [c_sha])
             # LayerNormV3 remains HELD
             ln_rows = [x for x in q if x["title"] == "LayerNormV3" and x["sha"] == l_sha]
             self.assertEqual(len(ln_rows), 1)
@@ -574,6 +609,56 @@ class StateMachineAndOrderingTest(unittest.TestCase):
 
             titles = [row["title"] for row in plan["approved_order"]]
             self.assertEqual(titles, ["LayerNormV3", "ConcatD"])
+
+    def test_drain_watch_reloads_policy_after_state_file_recovers(self) -> None:
+        class WatchFinished(Exception):
+            pass
+
+        with tempfile.TemporaryDirectory() as td:
+            root = pathlib.Path(td)
+            ws = root / "ws"
+            (ws / "results").mkdir(parents=True)
+            sha = "a" * 40
+            (ws / "results" / "submit-queue.jsonl").write_text(
+                json.dumps({"title": "ConcatD", "sha": sha, "queued_at": "2026-11-23T02:00:00Z"}) + "\n",
+                encoding="utf-8",
+            )
+            state_dir = root / "watch-state"
+            state_dir.mkdir()
+            state_file = state_dir / "scheduler_state.json"
+            atomic_write_json(state_file, {"config": {"low_gain_min_prob": 0.55}})
+            seen = []
+            delays = []
+
+            def observe_policy(gate, title, sha, **_):
+                seen.append((gate.config.low_gain_min_prob, gate.overrides.get(f"{title}:{sha}")))
+                return mock.Mock(approved=False, title=title, sha=sha, status_tag="HOLD_LOW_GAIN", gate_reason="fixture")
+
+            override = {"action": "approve", "reason": "outside watch", "at": "2026-11-23T02:02:00Z"}
+
+            def advance(seconds):
+                if seconds < 30:
+                    return  # read_json_safe retries an unreadable file before failing the tick
+                delays.append(seconds)
+                if len(delays) == 1:
+                    state_file.write_text('{"config":', encoding="utf-8")
+                elif len(delays) == 2:
+                    self.assertEqual(state_file.read_text(encoding="utf-8"), '{"config":')
+                    atomic_write_json(state_file, {"config": {"low_gain_min_prob": 0.75},
+                                                   "overrides": {f"ConcatD:{sha}": override}})
+                else:
+                    raise WatchFinished
+
+            with (
+                mock.patch.dict("os.environ", {"PARHELION_HOME": str(root / "ph")}),
+                mock.patch.object(SubmissionGate, "evaluate", autospec=True, side_effect=observe_policy),
+                mock.patch.object(cli_bridge.time, "sleep", side_effect=advance),
+            ):
+                with self.assertRaises(WatchFinished):
+                    SchedulerEngine(ws, state_dir=state_dir).drain(once=False, interval_sec=1)
+
+            self.assertEqual(seen, [(0.55, None), (0.75, override)])
+            self.assertEqual(delays, [30, 30, 30])
 
     def test_backfill_retry_after_failure_is_detected_as_inflight_running(self) -> None:
         with tempfile.TemporaryDirectory() as td:

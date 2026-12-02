@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import hashlib
-import importlib
 import json
 import re
 from pathlib import Path
@@ -227,9 +226,10 @@ def tool_pmu_card(args: dict[str, Any], workspace: Path) -> dict[str, Any]:
     sha, top_n = args.get("sha"), int(args.get("top_n") or 5)
 
     try:
-        ff_mod = importlib.import_module("opsb_core.services.fast_feedback_service")
-        fn = getattr(ff_mod, "build_pmu_torch_card", None)
-        if callable(fn) and isinstance(res := fn(workspace, problem, sha=sha, top_n=top_n), dict):
+        from ..fast_feedback import build_pmu_torch_card
+
+        res = build_pmu_torch_card(workspace, problem, sha=sha, top_n=top_n)
+        if isinstance(res, dict):
             return {"available": True, **res}
     except ImportError:
         pass
@@ -249,20 +249,18 @@ def tool_elf_cold3_check(args: dict[str, Any], workspace: Path) -> dict[str, Any
     sha = args.get("sha")
 
     try:
-        ff_mod = importlib.import_module("opsb_core.services.fast_feedback_service")
-        elf_fn = getattr(ff_mod, "evaluate_elf_guard", None)
-        cold_fn = getattr(ff_mod, "evaluate_cold3_probe", None)
-        if callable(elf_fn) and callable(cold_fn):
-            elf = elf_fn(workspace, problem, sha=sha)
-            cold = cold_fn(workspace, problem, sha=sha)
-            rank = {"ok": 0, "warn": 1, "redline": 2}
-            s_elf, s_cold = str((elf or {}).get("status") or "ok"), str((cold or {}).get("status") or "ok")
-            worst = s_elf if rank.get(s_elf, 0) >= rank.get(s_cold, 0) else s_cold
-            return {
-                "available": True, "title": problem,
-                "sha": sha or (elf or {}).get("sha") or (cold or {}).get("sha"),
-                "status": worst, "elf_guard": elf, "cold3_probe": cold,
-            }
+        from ..fast_feedback import evaluate_cold3_probe, evaluate_elf_guard
+
+        elf = evaluate_elf_guard(workspace, problem, sha=sha)
+        cold = evaluate_cold3_probe(workspace, problem, sha=sha)
+        rank = {"ok": 0, "warn": 1, "redline": 2}
+        s_elf, s_cold = str((elf or {}).get("status") or "ok"), str((cold or {}).get("status") or "ok")
+        worst = s_elf if rank.get(s_elf, 0) >= rank.get(s_cold, 0) else s_cold
+        return {
+            "available": True, "title": problem,
+            "sha": sha or (elf or {}).get("sha") or (cold or {}).get("sha"),
+            "status": worst, "elf_guard": elf, "cold3_probe": cold,
+        }
     except ImportError:
         pass
 
@@ -309,7 +307,8 @@ def _retest_reply(workspace: Path, title: str, sha: str, level: str, args: dict[
                   agent_id: str | None) -> dict[str, Any] | None:
     """The reply of an exact formal-cache retest, or None to spend the device time (v5 WP2)."""
     from ..ledger import retest
-    if args.get("build_only") or str(level or "").strip().lower() in ("sim", "probe"):
+    if (args.get("build_only") or str(args.get("compare") or "").strip()
+            or str(level or "").strip().lower() in ("sim", "probe")):
         return None
     reason = str(args.get("reason") or "").strip()
     force = bool(args.get("force_rerun") or args.get("remeasure"))
@@ -377,7 +376,7 @@ def _test_commit(workspace: Path, problem: str, revision: str, agent_id: str | N
     if not agent_id or not re.fullmatch(r"[0-9a-f]{40}", revision):
         return _problem_commit(workspace, problem, revision)
     from ..agents.candidate_publish import publication_pending, publish_candidate
-    from ..drivers.brief import _template_layout, resolve_problem_repo
+    from ..services.workspace_meta import is_official_template, resolve_problem_repo
     from .peek import agent_row
 
     title, repo, registered = resolve_problem_repo(workspace, problem)
@@ -396,7 +395,7 @@ def _test_commit(workspace: Path, problem: str, revision: str, agent_id: str | N
         existing = None
     if existing and not publication_pending(repo, revision):
         return existing
-    if not _template_layout(repo):
+    if not is_official_template(repo):
         raise ValueError("No publication file policy for this problem template")
 
     from ..agents.seat_environment import export_candidate
@@ -422,7 +421,7 @@ def _test_commit(workspace: Path, problem: str, revision: str, agent_id: str | N
 def tool_suite_update(args: dict[str, Any], workspace: Path) -> dict[str, Any]:
     from scheduler import suite as suites
 
-    from ..drivers.brief import resolve_problem_repo
+    from ..services.workspace_meta import resolve_problem_repo
     from .handlers_board import bound_problem, post_board
 
     problem, worker = bound_problem(args, workspace, args.get("problem"))
@@ -450,7 +449,7 @@ def tool_suite_propose(args: dict[str, Any], workspace: Path) -> dict[str, Any]:
     rationale = str(args.get("rationale") or "").strip()
     receipt_id = str(args.get("receipt_id") or "").strip()
 
-    from ..drivers.brief import resolve_problem_repo
+    from ..services.workspace_meta import resolve_problem_repo
     title, repo, _ = resolve_problem_repo(workspace, problem)
 
     from .handlers_board import bound_problem

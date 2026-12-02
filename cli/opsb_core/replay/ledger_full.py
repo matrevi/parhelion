@@ -19,7 +19,7 @@ from typing import Any
 
 from ..ledger import checkpoint, digest, seed as _seed
 from .ledger_seed import _card, _stage, reconstruct
-from .seeds import CutContext, register
+from .loader import CutContext
 
 DIGEST_CHARS = 2600
 DIGEST_MIN_CHARS = 240
@@ -53,6 +53,3 @@ def build_ledger_full(ctx: CutContext) -> str:
     return _seed.assemble(rules=[], card=_card(ctx.cut.seed), ledger=block, ledger_min=block_min,
                           narrative=ctx.cut.handoff, tail=tail, worktree="",
                           budget=checkpoint.SEED_BUDGET_DEFAULT)
-
-
-register("ledger_full", build_ledger_full)

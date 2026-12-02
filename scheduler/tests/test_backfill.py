@@ -15,10 +15,10 @@ import pathlib
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2]))
 
-from cli.opsb_core.device_env import device_text  # noqa: E402
 from scheduler.backfill import (  # noqa: E402
     LANE_BACKFILL,
     TICKET_TIER,
@@ -37,6 +37,7 @@ from scheduler.backfill import (  # noqa: E402
     session_key_for,
     ticket_rank,
 )
+from opsb_core.device_env import device_text  # noqa: E402
 
 from scheduler.parhelion_paths import workspace_bench_specs_dir
 
@@ -449,6 +450,31 @@ class DispatchTest(unittest.TestCase):
 
     def tearDown(self) -> None:
         self.tmp.cleanup()
+
+    def test_calibration_reads_the_backfill_state_override(self) -> None:
+        sched = BackfillScheduler(self.state, state_dir=self.state / "backfill")
+        sched.store_timings("A", SHA, {"a1": 12.5})
+        self.assertEqual(sched.calibrator._backfill_pairings("A", SHA)["cases"], {"a1": 12.5})
+
+    def test_timing_cache_observes_file_replacement_with_the_same_stamp(self) -> None:
+        self.sched.store_timings("A", SHA, {"a1": 12.5})
+        path = self.sched.timings_path
+        self.assertEqual(self.sched.timings_for("A", SHA)["cases"], {"a1": 12.5})
+        old_stat = path.stat()
+        temp = path.with_suffix(".replacement")
+        temp.write_bytes(path.read_bytes().replace(b"12.5", b"17.5"))
+        os.utime(temp, ns=(old_stat.st_atime_ns, old_stat.st_mtime_ns))
+        os.replace(temp, path)
+        self.assertEqual(self.sched.timings_for("A", SHA)["cases"], {"a1": 17.5})
+
+    def test_failed_timing_write_keeps_the_previously_published_value(self) -> None:
+        self.sched.store_timings("A", SHA, {"a1": 12.5})
+        original = self.sched.timings_path.read_bytes()
+        with patch("scheduler.backfill_timings.atomic_write_json", side_effect=OSError("replace failed")):
+            with self.assertRaises(OSError):
+                self.sched.store_timings("A", SHA, {"a1": 17.5})
+        self.assertEqual(self.sched.timings_path.read_bytes(), original)
+        self.assertEqual(self.sched.timings_for("A", SHA)["cases"], {"a1": 12.5})
 
     def test_dry_run_never_executes(self) -> None:
         out = self.sched.dispatch(force=True, dry_run=True, npu=_free_npu())

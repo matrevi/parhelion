@@ -34,7 +34,7 @@ def _positive(value: Any) -> bool:
 def peak_bandwidth() -> float | None:
     """Configured device peak bandwidth in bytes per second, or None."""
     try:
-        from cli.opsb_core.device_env import device
+        from opsb_core.device_env import device
         value = float(device("peak_bandwidth_gbps"))
     except Exception:  # noqa: BLE001 - unconfigured, unparsable or CLI package absent
         return None

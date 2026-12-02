@@ -4,11 +4,12 @@ from __future__ import annotations
 from .audit import get_kb_evolution_history, revert_event, rollback_last
 from .evolution import compute_confidence, promote_entry, record_kb_entry, record_kb_feedback, validate_evidence
 from .migration import classify_community_entry_is_hardware, migrate_evidence_classes, migrate_hardware_entries_from_community
+from .projection import project_readonly_skills
 from .query import (
     DEFAULT_EVIDENCE_CLASS, EVIDENCE_CLASSES, STRONG_EVIDENCE_CLASSES, VALID_CATEGORIES,
     evidence_composition, format_prompt_cache_digest, get_kb_entry, has_strong_evidence, list_kb_entries, query_kb,
 )
-from .seeding import ensure_triad_kb_seeded, project_readonly_skills
+from .seeding import ensure_triad_kb_seeded
 from .store import (
     DEMOTE_MIN_FAILS,
     PROMOTE_MIN_DELTA_RAW,

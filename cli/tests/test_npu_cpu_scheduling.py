@@ -12,15 +12,15 @@ from types import SimpleNamespace
 
 import pytest
 
-from cli.opsb_core import device_hosts as hosts
-from cli.opsb_core.cli_app import build_parser
-from cli.opsb_core.commands import queue_cmd
-from cli.opsb_core.config import ConfigRepository
-from cli.opsb_core.daemon.server import NpuStreamManager, OpsbDaemonRuntime
-from cli.opsb_core.ledger import retest
-from cli.opsb_core.mcp import call_tool
-from cli.opsb_core.probe.npu_stream_probe import active_sim_slots
-from cli.opsb_core.services import cannlab_service, cannlab_tunnels, test_runs
+from opsb_core import device_hosts as hosts
+from opsb_core.cli_app import build_parser
+from opsb_core.commands import queue_cmd
+from opsb_core.config import ConfigRepository
+from opsb_core.daemon.server import NpuStreamManager, OpsbDaemonRuntime
+from opsb_core.ledger import retest
+from opsb_core.mcp import call_tool
+from opsb_core.probe.npu_stream_probe import active_sim_slots
+from opsb_core.services import cannlab_service, cannlab_tunnels, test_runs
 from scheduler import case_bench, case_map, case_transport, compile_offload, cpu_build, cpu_sim, judge_compile, offload_plan
 from scheduler.estimator import ScoreEstimator
 from scheduler.gate import SubmissionGate

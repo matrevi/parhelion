@@ -172,6 +172,10 @@ class DaemonWhitelistTests(unittest.TestCase):
         self.assertTrue(reloader.lazy)
         self.assertIn(f"{hot_reload._PACKAGE}.services.state_card", reloader.names)
         self.assertIn("scheduler.gate", reloader.names)
+        order = ("scheduler.receipts", "scheduler.judge_noise", "scheduler.candidate_revision",
+                 "scheduler.score_state", "scheduler.estimator")
+        positions = [reloader.names.index(name) for name in order]
+        self.assertEqual(positions, sorted(positions))
         stateful = {f"{hot_reload._PACKAGE}.{name}" for name in hot_reload.STATEFUL_MODULES}
         self.assertFalse(stateful & set(reloader.names))
         self.assertEqual(reloader.protected, stateful)
@@ -197,6 +201,33 @@ class DispatchPreflightTests(unittest.TestCase):
         from opsb_core.daemon import dispatch
         with mock.patch.object(dispatch.subprocess, "run", side_effect=AssertionError("spawned")):
             self.assertEqual(dispatch.judge_preflight(Path("/tmp/ws"), "Op", "a" * 40)["action"], "upload")
+
+    def test_cpu_login_toolchain_preflight_is_used_without_an_explicit_script(self) -> None:
+        from opsb_core.daemon import dispatch
+        from scheduler import judge_compile
+
+        settings = {"judge_cpu_auto_check": True}
+        proc = mock.Mock(stdout='{"action":"wait","status":"started"}')
+        with (
+            mock.patch.object(judge_compile, "_device", side_effect=settings.get),
+            mock.patch.object(judge_compile, "_cpu_host", return_value="compile-cpu"),
+            mock.patch.object(dispatch.subprocess, "run", return_value=proc) as run,
+        ):
+            ws = Path("/tmp/ws")
+            self.assertEqual(dispatch.judge_preflight(ws, "Op", "a" * 40)["action"], "wait")
+            self.assertEqual(run.call_args.args[0][1:4], ["-m", "scheduler.judge_compile", "preflight"])
+            settings["judge_cpu_auto_check"] = False
+            self.assertEqual(dispatch.judge_preflight(ws, "Op", "a" * 40)["status"], "unconfigured")
+            run.assert_called_once()
+
+    def test_malformed_compile_configuration_does_not_abort_dispatch(self) -> None:
+        from opsb_core.daemon import dispatch
+        from scheduler import judge_compile
+
+        settings = {"judge_toolchain_root": "/fixture", "judge_compile_flags": 7}
+        with mock.patch.object(judge_compile, "_device", side_effect=settings.get):
+            self.assertEqual(dispatch.judge_preflight(Path("/tmp/ws"), "Op", "a" * 40),
+                             {"action": "upload", "status": "error"})
 
 
 class ReloadRouteTests(unittest.TestCase):

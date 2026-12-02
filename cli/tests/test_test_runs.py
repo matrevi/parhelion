@@ -12,10 +12,6 @@ from pathlib import Path
 
 import pytest
 
-CLI_DIR = Path(__file__).resolve().parents[1]
-if str(CLI_DIR) not in sys.path:
-    sys.path.insert(0, str(CLI_DIR))
-
 from opsb_core.mcp import call_tool  # noqa: E402
 from opsb_core.mcp import handlers_bench  # noqa: E402
 from opsb_core.services import test_runs  # noqa: E402
@@ -156,6 +152,22 @@ def test_submit_join_wait_reuse_and_remeasure(env):
     assert final["status"] == "finished"
     assert "--remeasure" in _invocations(ctl)[-1]["argv"]
     assert _invocations(ctl)[-1]["role"] is None and _invocations(ctl)[-1]["agent_id"] is None
+
+
+def test_board_comparison_gets_a_new_run_after_completion(env):
+    ws, sha, ctl = env["ws"], env["sha"], env["ctl"]
+    first = test_runs.submit(ws, problem="Demo", sha=sha, compare="board")
+    joined = test_runs.submit(ws, problem="Demo", sha=sha, compare="board")
+    assert joined["request_id"] == first["request_id"] and joined["joined"]
+    (ctl / "release").touch()
+    assert test_runs.wait(ws, first["request_id"], 10)["status"] == "finished"
+
+    second = test_runs.submit(ws, problem="Demo", sha=sha, compare="board")
+    assert second["request_id"] != first["request_id"]
+    assert test_runs.wait(ws, second["request_id"], 10)["status"] == "finished"
+    for invocation in _invocations(ctl):
+        position = invocation["argv"].index("--compare")
+        assert invocation["argv"][position + 1] == "board"
 
 
 def test_failed_exit_and_build_only_level(env, monkeypatch):
@@ -431,17 +443,16 @@ def test_diagnose_trims_residuals_and_grid(tmp_path, monkeypatch):
 def test_kb_query_compact_by_default(tmp_path, monkeypatch):
     from opsb_core.mcp import handlers_kb
 
-    class FakeKB:
-        @staticmethod
-        def query_kb(**kwargs):
-            items = [{"id": f"HW-{i}", "pillar": "hardware", "title": f"Law {i}", "confidence": 0.8,
-                      "bottlenecks": ["cold-launch-tax"], "regimes": ["S_SMALL"], "dtypes": [],
-                      "summary": "s" * 2000, "evidence": [{"note": "n" * 500}] * 5, "code": "c" * 3000}
-                     for i in range(kwargs["limit"])]
-            return {"ok": True, "results": items, "entries": items, "anti_patterns": [], "result_count": len(items),
-                    "anti_pattern_count": 0, "query": kwargs}
+    def fake_query(**kwargs):
+        items = [{"id": f"HW-{i}", "pillar": "hardware", "title": f"Law {i}", "confidence": 0.8,
+                  "bottlenecks": ["cold-launch-tax"], "regimes": ["S_SMALL"], "dtypes": [],
+                  "summary": "s" * 2000, "evidence": [{"note": "n" * 500}] * 5, "code": "c" * 3000}
+                 for i in range(kwargs["limit"])]
+        return {"ok": True, "results": items, "entries": items, "anti_patterns": [], "result_count": len(items),
+                "anti_pattern_count": 0, "query": kwargs}
 
-    monkeypatch.setattr(handlers_kb, "_load_triad_kb_module", lambda: FakeKB)
+    monkeypatch.setenv("PARHELION_HOME", str(tmp_path / "ph"))
+    monkeypatch.setattr(handlers_kb, "query_kb", fake_query)
     out = handlers_kb.tool_kb_query({"bottlenecks": ["cold-launch-tax"]}, tmp_path)
     assert out["result_count"] == 3 and len(out["results"]) == 3 and "entries" not in out
     entry = out["results"][0]

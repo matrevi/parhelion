@@ -111,7 +111,7 @@ def p95(values: list[int]) -> int:
 
 def summarize(rows: Iterable[dict[str, Any]]) -> dict[str, Any]:
     """Per tool and per UTC hour: calls, errors, mean and p95 result bytes, args bytes, ms."""
-    from ..mcp.tools import canonical_tool_name
+    from ..mcp.roles import canonical_tool_name
 
     buckets: dict[tuple[str, str], dict[str, list[Any]]] = {}
     totals: dict[str, dict[str, list[Any]]] = {}

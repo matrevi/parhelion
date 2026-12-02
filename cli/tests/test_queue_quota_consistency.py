@@ -188,6 +188,38 @@ def test_multi_account_quota_reserve_noise_floor_consistency(iso_ph: Path, tmp_p
     assert q_cfg_out["noise_floor_delta"] == 1.9
 
 
+def test_hot_and_cold_quota_attribute_legacy_receipts_by_judge_user(iso_ph: Path, tmp_path: Path) -> None:
+    from opsb_core.daemon.state_cache import WorkspaceStateCache
+
+    ws, sha = _make_multi_account_ws(tmp_path, iso_ph)
+    submitted = datetime.datetime.now(datetime.timezone.utc).isoformat()
+    outcomes = []
+    for sid, account, user in (
+        ("explicit", "primary", "uid-tm2"),
+        ("old-account", "retired-slot", "uid-tm2"),
+        ("no-account", None, "uid-tm2"),
+        ("no-match", None, "unregistered-user"),
+    ):
+        path = ws / "results" / "ConcatD" / sid / "submission-receipt.json"
+        path.parent.mkdir(parents=True)
+        receipt = {"submission_id": sid, "validated_commit": sha, "user_id": user, "submitted_at": submitted}
+        if account:
+            receipt["account_id"] = account
+        path.write_text(json.dumps(receipt), encoding="utf-8")
+        outcomes.append({"submission_id": sid, "status": "Pass", "account_id": "primary",
+                         "submitted_at": submitted, "finished_at": submitted, "title": "ConcatD", "sha": sha})
+    (ws / "results" / "submit-queue-outcome.jsonl").write_text(
+        "".join(json.dumps(row) + "\n" for row in outcomes), encoding="utf-8"
+    )
+
+    cold = compute_synchronized_pipeline(ws, outcome_rows=outcomes, queue_lock_held=False)
+    hot, _ = WorkspaceStateCache(ws)._entry(ws).build_hot_pipeline_and_scheduler()
+    for pipeline in (cold, hot):
+        assert {slot["id"]: slot["used_today"] for slot in pipeline["account_slots"]} == {
+            "primary": 2, "teammate-2": 2,
+        }
+
+
 def test_inflight_transitional_sync_and_queue_list_visibility(iso_ph: Path, tmp_path: Path) -> None:
     ws, sha = _make_multi_account_ws(tmp_path, iso_ph)
     # Receipt just created 20s ago, remote poll returns None (network blip / immediate post-upload window)
@@ -222,6 +254,38 @@ def test_inflight_transitional_sync_and_queue_list_visibility(iso_ph: Path, tmp_
         assert rc2 == 0
         assert "INFLIGHT(" in buf_txt.getvalue()
         assert "ConcatD" in buf_txt.getvalue()
+
+
+@pytest.mark.parametrize(("remaining", "phase"), [(0, "packaging"), (25, "waiting_cooldown")])
+def test_legacy_lock_fills_missing_worker_identity_only_in_cold_pipeline(iso_ph, tmp_path, monkeypatch, remaining, phase):
+    from opsb_core.daemon import state_cache
+    from opsb_core.services import judge_sync, quota_helpers
+
+    now = datetime.datetime(2026, 11, 21, 12, tzinfo=datetime.timezone.utc)
+    (tmp_path / "results").mkdir()
+    posted = now - datetime.timedelta(seconds=190 - remaining)
+    outcome = {"status": "Pass", "submission_id": "older", "submitted_at": posted.isoformat()}
+    (tmp_path / "results/submit-queue-outcome.jsonl").write_text(json.dumps(outcome) + "\n")
+    tracker = {"phase": "consumer_locked", "title": "", "sha": "", "started_epoch": now.timestamp() - 3.49}
+    for module in (judge_sync, state_cache):
+        monkeypatch.setattr(module, "utc_now", lambda: now)
+        monkeypatch.setattr(module, "_inspect_local_worker", lambda locked: tracker if locked else None)
+    accounts = [{"id": "primary", "label": "Primary", "logged_in": False}]
+    for module in (quota_helpers, state_cache):
+        monkeypatch.setattr(module, "list_judge_accounts", lambda: accounts)
+    monkeypatch.setattr(quota_helpers, "utc_now", lambda: now)
+    monkeypatch.setattr(state_cache, "_probe_queue_lock", lambda _path: True)
+    title, sha = "Next", "1" * 40
+
+    cold = compute_synchronized_pipeline(tmp_path, [outcome], queue_lock_held=True, first_pending=(title, sha))
+    hot, scheduler = state_cache.WorkspaceStateCache(tmp_path)._entry(tmp_path).build_hot_pipeline_and_scheduler()
+
+    assert cold["phase"] == hot["phase"] == phase
+    assert cold["cooldown_remaining_sec"] == hot["cooldown_remaining_sec"] == scheduler["cooldown_remaining_sec"] == remaining
+    assert cold["judge_elapsed_sec"] == hot["judge_elapsed_sec"] == 3
+    assert cold["local_busy"] and not cold["can_submit"]
+    assert hot["active_title"] == hot["active_sha"] == hot["active_short_sha"] == ""
+    assert {**hot, "active_title": title, "active_sha": sha, "active_short_sha": sha[:7]} == cold
 
 
 def test_forced_pending_queue_item_all_pass_respects_safety_and_quota(iso_ph: Path, tmp_path: Path) -> None:

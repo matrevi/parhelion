@@ -10,13 +10,13 @@ from __future__ import annotations
 import argparse
 import datetime
 import fcntl
-import hashlib
 import json
 import pathlib
 import subprocess
 import sys
 from typing import Any, Iterable
 
+from ..config import ensure_scheduler_path
 from .judge_score_fetch import (extract_case_results, ingest_failed_receipt, normalize_receipt,
                                resolve_score_and_times, scan_ranking_pages)
 from .sync_reconciler import collapse_reconciled_outcomes
@@ -125,30 +125,11 @@ def build_boards(
     return board, virtual
 
 
-def prune_queue(workspace: pathlib.Path, heads: dict[str, str]) -> dict[str, Any]:
-    """Keep one pending row per problem, and only if its sha is the current HEAD."""
-    queue_path = workspace / "results" / "submit-queue.jsonl"
-    rows = _read_jsonl(queue_path)
-    kept, dropped = [], []
-    seen: set[str] = set()
-    for r in rows:
-        title = str(r.get("title") or "")
-        sha = str(r.get("sha") or "")
-        head = heads.get(title, "")
-        if not title or title in seen:
-            dropped.append({"title": title, "sha": sha[:7], "why": "duplicate or empty"})
-            continue
-        if head and sha and not head.startswith(sha[:7]):
-            dropped.append({"title": title, "sha": sha[:7], "why": f"stale sha (head {head[:7]})"})
-            continue
-        seen.add(title)
-        kept.append(r)
-    return {"kept": kept, "dropped": dropped, "before": len(rows)}
-
-
 def _match_manifest(workspace: pathlib.Path, title: str, detail: dict) -> str:
-    files = {f["path"]: hashlib.sha256(f["content"].encode()).hexdigest()
-             for f in detail.get("files") or [] if isinstance(f.get("content"), str)}
+    ensure_scheduler_path()
+    from runtime.judge.project_files import submission_file_hashes
+
+    files = submission_file_hashes(detail.get("files"))
     matches = []
     for manifest in (workspace / "results" / title).glob("*/submission-manifest.json"):
         items = json.loads(manifest.read_text())

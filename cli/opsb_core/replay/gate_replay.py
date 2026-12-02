@@ -58,14 +58,16 @@ DEFAULT_JOBS = 6
 
 
 def _ts(row: dict[str, Any]) -> Any:
-    from scheduler.estimator import _parse_iso
-    return _parse_iso(row.get("submitted_at") or row.get("finished_at") or row.get("queued_at"))
+    from scheduler.receipts import receipt_timestamp
+
+    return receipt_timestamp(row)
 
 
 def _bound(text: str | None) -> Any:
     """A ``--since``/``--until`` timestamp; a value without an offset is UTC."""
-    from scheduler.estimator import _parse_iso
-    value = _parse_iso(text) if text else None
+    from scheduler.receipts import parse_timestamp
+
+    value = parse_timestamp(text)
     if value is not None and value.tzinfo is None:
         value = value.replace(tzinfo=datetime.timezone.utc)
     return value
@@ -167,7 +169,7 @@ def _load_shots(copy: pathlib.Path) -> tuple[list[dict[str, Any]], dict[str, Any
 
 
 def _gate_config(name: str, switches: list[str] | None, board_mode: str | None) -> Any:
-    from scheduler.gate import GATE_SWITCHES, GateConfig
+    from scheduler.gate_config import GateConfig
     config = GateConfig()
     for key, value in GROUPS[name].items():
         setattr(config, key, value)
@@ -276,7 +278,7 @@ def _replay_title(task: tuple[str, str, tuple[str, ...], str | None, str,
             "ranking": getattr(verdict.estimate, "ranking", None) or {},
         }
         if intents:
-            extra = intent_replay.intents(gate, title, record, shot["at"], before, verdict, passed,
+            extra = intent_replay.intents(gate, title, record, shot["at"], before, passed,
                                           probe_log, last_status)
             if extra:
                 record["intents"] = extra
@@ -348,7 +350,7 @@ def run(workspace: pathlib.Path | str, manifest: pathlib.Path | None = None,
             "shots": {**skipped, "judged": len(loaded), "replayed": len(window)},
             "board_mode": {"requested": board_mode}, "groups": {},
         }
-        from scheduler.gate import GATE_SWITCHES
+        from scheduler.gate_config import GATE_SWITCHES
         for name in names:
             display = _gate_config(name, gate_switches, board_mode)
             shots = sorted([s for r in results if r["group"] == name for s in r["shots"]],

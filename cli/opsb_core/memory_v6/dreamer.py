@@ -40,7 +40,6 @@ def _number(value: Any) -> float | None:
 
 def _online_comparison(row: dict[str, Any], history: list[dict[str, Any]]) -> tuple[float, float] | None:
     from scheduler import receipts
-    from scheduler.estimator import ScoreEstimator
 
     times = receipts.case_times(row)
     tbest = receipts.case_tbest(row)
@@ -64,7 +63,7 @@ def _online_comparison(row: dict[str, Any], history: list[dict[str, Any]]) -> tu
         score = receipts.official_score(old)
         old_stamp = _cfg.parse_iso(old.get("finished_at") or old.get("submitted_at"))
         if score is not None and old_stamp and old_stamp.tzinfo and old_stamp <= stamp:
-            prior.append(ScoreEstimator.discount_draw_to_contemporary(score, old_stamp, 1.0, stamp))
+            prior.append(receipts.discount_draw_to_contemporary(score, old_stamp, 1.0, stamp))
     return (current, max(prior)) if prior else None
 
 

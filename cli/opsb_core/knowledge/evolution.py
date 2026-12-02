@@ -79,7 +79,7 @@ def verify_workspace_evidence(
 
     # 4. Problem git repository commit check
     try:
-        from ..drivers.brief import resolve_problem_repo
+        from ..services.workspace_meta import resolve_problem_repo
         _, repo, _ = resolve_problem_repo(ws, str(problem).strip())
         if repo.is_dir() and (repo / ".git").exists():
             proc = subprocess.run(

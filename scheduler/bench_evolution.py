@@ -36,7 +36,7 @@ import re
 import statistics
 from typing import Any
 
-from .estimator import SIGMA_HIDDEN_JITTER
+from .judge_noise import DEFAULT_JITTER_SIGMA
 from .parhelion_paths import atomic_write_json
 
 MODEL_VERSION = "2.0"
@@ -46,7 +46,7 @@ def _utc_now() -> str:
     return datetime.datetime.now(datetime.timezone.utc).isoformat()
 
 
-def _huber_grad(residual: float, delta: float = SIGMA_HIDDEN_JITTER) -> float:
+def _huber_grad(residual: float, delta: float = DEFAULT_JITTER_SIGMA) -> float:
     if abs(residual) <= delta:
         return residual
     return delta if residual > 0.0 else -delta
@@ -507,7 +507,7 @@ def fit_pairwise_simplex_map(
                 scale = gamma_t / ow
                 cold_term = (alpha_cold * dlb) if dlb is not None else 0.0
                 pred = scale * sum(wk * pk for wk, pk, fl in zip(w, dp, m) if fl) + cold_term
-                g = sw * _huber_grad(pred - dy, delta=SIGMA_HIDDEN_JITTER) * scale
+                g = sw * _huber_grad(pred - dy, delta=DEFAULT_JITTER_SIGMA) * scale
                 for idx in range(k_len):
                     if m[idx]:
                         grad[idx] += g * dp[idx]

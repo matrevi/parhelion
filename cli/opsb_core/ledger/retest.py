@@ -15,116 +15,22 @@ result of the same code. Nothing here blocks a submission or a gate decision.
 """
 from __future__ import annotations
 
-import hashlib
-import json
-import re
 from pathlib import Path
 from typing import Any
 
-from .. import config as _cfg
+from ..services import test_runs
+from ..services.test_runs import (
+    existing_run as existing_run,
+    formal_record as formal_record,
+    needs_fresh_repro as needs_fresh_repro,
+    suite_cache_signature as suite_cache_signature,
+    suite_version as suite_version,
+)
 from . import gitref, store, view
 
 SIMILARITY = 0.90
 COMPARE_LIMIT = 12
 DIFF_MAX_CHARS = 40_000
-WORD = re.compile(r"[A-Za-z_][A-Za-z0-9_]{2,}")
-
-
-def _records(workspace: Path, problem: str) -> list[dict[str, Any]]:
-    from ..services import test_runs
-    out = []
-    for path in sorted(test_runs.registry_dir(workspace).glob("*.json")):
-        try:
-            record = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            continue
-        if isinstance(record, dict) and str(record.get("problem") or "") == problem:
-            out.append(record)
-    return out
-
-
-def suite_version(workspace: Path, problem: str) -> Any:
-    """The committed suite version of the problem (None when it cannot be read)."""
-    try:
-        import importlib
-        _cfg.ensure_scheduler_path()
-        suite = importlib.import_module("scheduler.suite").load_suite(Path(workspace), problem)
-        return suite.get("suite_version") or suite.get("version")
-    except Exception:
-        return None
-
-
-def suite_cache_signature(workspace: Path, problem: str) -> dict[str, Any]:
-    """Identity shared by completed retests and in-flight registry requests."""
-    _cfg.ensure_scheduler_path()
-    from scheduler.suite import load_suite
-
-    suite = load_suite(workspace, problem)
-    calibration = _cfg.read_json(workspace / "results" / problem / "calibration.json", {})
-    escape_lock = bool(calibration.get("escape_lock"))
-    escape_sha = str(calibration.get("escape_full_sha") or calibration.get("escape_sha") or "") if escape_lock else ""
-    variants = suite["variants"]
-    payload = {field: suite[field] for field in ("variants", "timed", "timing_scope")}
-    payload["wa_repro_ids"] = sorted(set(calibration.get("wa_repro_ids") or []) | {
-        v["id"] for v in variants if v.get("origin") == "wa-repro" or v["id"].startswith("local/wa-")
-    })
-    payload["escape_sha"] = escape_sha
-    encoded = json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()
-    variants_hash = hashlib.sha256(encoded).hexdigest()[:16]
-    version = suite["suite_version"]
-    return {"suite_version": version, "variants_hash": variants_hash, "escape_lock": escape_lock,
-            "escape_sha": escape_sha, "wa_repro_ids": payload["wa_repro_ids"],
-            "legacy_reusable": not (version or variants or payload["wa_repro_ids"] or escape_lock),
-            "key": f"v{version}:{variants_hash}:esc{int(escape_lock)}"}
-
-
-def needs_fresh_repro(workspace: Path, problem: str, sha: str, level: str) -> bool:
-    if level != "final":
-        return False
-    _cfg.ensure_scheduler_path()
-    from scheduler.wa_repro import needs_repro_run
-
-    return needs_repro_run(workspace, problem, sha)
-
-
-def formal_record(record: dict[str, Any]) -> bool:
-    """A finished, timed, all-pass formal run: the evidence a repeat request would only re-measure."""
-    if str(record.get("level") or "").strip().lower() in ("sim", "probe") or record.get("formal") is False:
-        return False
-    digest = record.get("digest") if isinstance(record.get("digest"), dict) else {}
-    summary = digest.get("summary") if isinstance(digest.get("summary"), dict) else {}
-    counts = summary.get("counts") or {}
-    return (record.get("status") == "finished" and record.get("exit_code") == 0
-            and bool(digest) and digest.get("formal", True) is not False
-            and not any(k != "PASS" and v for k, v in counts.items()))
-
-
-def existing_run(workspace: Path, problem: str, sha: str, level: str, cases: list[str] | None = None,
-                 version: Any = None) -> dict[str, Any] | None:
-    """The newest formal run of ``(sha, level, cases)`` under the current suite."""
-    signature = suite_cache_signature(workspace, problem)
-    wanted = sorted(str(c) for c in (cases or []))
-    best: tuple[str, dict[str, Any]] = ("", {})
-    for record in _records(workspace, problem):
-        if str(record.get("sha") or "") != sha or str(record.get("level") or "") != level:
-            continue
-        if not formal_record(record):
-            continue
-        got = sorted(str(c) for c in record.get("cases") or [])
-        if got != wanted:
-            continue
-        digest = record.get("digest") if isinstance(record.get("digest"), dict) else {}
-        key = record.get("suite_cache_key") or digest.get("suite_cache_key")
-        if key != signature["key"] and (key or not signature["legacy_reusable"]):
-            continue
-        if not key and digest.get("suite_version") not in (None, 0, 2):
-            continue  # Legacy empty-suite records sometimes stored the v2 schema number.
-        if version is not None and digest.get("suite_version") != version:
-            continue
-        stamp = str(record.get("finished_at") or record.get("created_at") or "")
-        if stamp >= best[0]:
-            best = (stamp, record)
-    return best[1] or None
 
 
 def ledger_ids(workspace: Path, problem: str, record: dict[str, Any], agent_id: str = "") -> list[str]:
@@ -157,7 +63,6 @@ def intercept(workspace: Path | str, problem: str, sha: str, level: str, *, case
     record = existing_run(ws, problem, sha, level, cases)
     if record is None:
         return None
-    from ..services import test_runs
     ids = ledger_ids(ws, problem, record, agent_id)
     return {
         **test_runs.public_view(record), "intercepted": True, "reused": True,

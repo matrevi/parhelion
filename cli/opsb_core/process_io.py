@@ -1,8 +1,20 @@
-"""Cleanup for subprocesses that expose their standard streams as pipes."""
+"""Process liveness and cleanup for subprocesses with piped streams."""
 from __future__ import annotations
 
+import os
 import subprocess
 from typing import IO, Any
+
+
+def pid_alive(pid: int) -> bool:
+    """Return whether this process can probe a positive PID."""
+    if pid <= 0:
+        return False
+    try:
+        os.kill(pid, 0)
+        return True
+    except OSError:
+        return False
 
 
 def close_stream(stream: IO[Any] | None) -> None:

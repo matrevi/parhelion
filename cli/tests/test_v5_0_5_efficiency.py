@@ -13,17 +13,12 @@ from __future__ import annotations
 
 import io
 import json
-import sys
 import threading
 import time
 from pathlib import Path
 from unittest import mock
 
 import pytest
-
-CLI_DIR = Path(__file__).resolve().parents[1]
-if str(CLI_DIR) not in sys.path:
-    sys.path.insert(0, str(CLI_DIR))
 
 from opsb_core.agents import compact_window, peer
 from opsb_core.agents.adapters import BaseWorkerAdapter, emit_context
@@ -214,8 +209,9 @@ def test_acp_quota_end_turn_suspends_driver_without_compaction(tmp_path: Path, m
                               worktree_mode="readonly", _sprint=True)
         aid = res["agent"]["agent_id"]
         store = mgr._store(ws)
-        assert _wait(lambda: (store.get_agent(aid) or {}).get("status") == "error")
-        assert mgr.driver_suspended(ws, "antigravity")
+        # The fault callback persists the suspension after the runner records its error.
+        assert _wait(lambda: mgr.driver_suspended(ws, "antigravity"))
+        assert (store.get_agent(aid) or {}).get("status") == "error"
         assert "Individual quota reached" in (store.get_agent(aid) or {}).get("error", "")
         assert adapters[aid].compactions == []
         assert len(adapters[aid].turns) == 1

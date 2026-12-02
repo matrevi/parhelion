@@ -2,12 +2,9 @@
 from __future__ import annotations
 
 import json
+import subprocess
 import sys
 from pathlib import Path
-
-CLI_DIR = Path(__file__).resolve().parents[1]
-if str(CLI_DIR) not in sys.path:
-    sys.path.insert(0, str(CLI_DIR))
 
 from opsb_core.ledger import checkpoint, view  # noqa: E402
 from opsb_core.replay import bench, ledger_seed, loader, seeds  # noqa: E402
@@ -52,6 +49,28 @@ def _log() -> AgentLog:
     seed = f"{loader.SEED_PREFIX} and await the next task.\n{HANDOFF}\nLast reported result:\nstage\n{CARD}\n{seeds.CHECKPOINT_TAIL}"
     cut = Cut(0, 2, 3, "2026-01-02T03:20:00+00:00", HANDOFF, seed, after_end=4)
     return AgentLog("dee-aaaaaa", "mesh-dee-aaaaaa.jsonl", turns, [], [], [cut])
+
+
+def test_ledger_builders_import_before_seed_registry():
+    cli_dir = Path(__file__).resolve().parents[1]
+    script = """
+import importlib
+import sys
+
+sys.path.insert(0, sys.argv[1])
+module = importlib.import_module(f"opsb_core.replay.{sys.argv[2]}")
+from opsb_core.replay import seeds
+
+assert seeds.names() == ["current", "current_plus_ledger", "full_history", "ledger_core", "ledger_full"]
+scheme = {"ledger_seed": "ledger_core", "ledger_full": "ledger_full"}[sys.argv[2]]
+assert seeds.get(scheme) is getattr(module, f"build_{scheme}")
+"""
+    for name in ("ledger_seed", "ledger_full"):
+        result = subprocess.run(
+            [sys.executable, "-I", "-B", "-c", script, str(cli_dir), name],
+            capture_output=True, text=True, timeout=10,
+        )
+        assert result.returncode == 0, result.stderr
 
 
 def test_ledger_core_is_registered_and_rebuilds_the_platform_ledger():

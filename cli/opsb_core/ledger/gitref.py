@@ -9,17 +9,9 @@ import re
 import subprocess
 from pathlib import Path
 
+from ..services.git_fast import GIT_TIMEOUT_SEC as TIMEOUT, git_out
+
 SHA_RE = re.compile(r"^[0-9a-f]{7,40}$")
-TIMEOUT = 5.0
-
-
-def git_out(repo: Path | str, *args: str, stdin: str | None = None) -> str | None:
-    try:
-        proc = subprocess.run(["git", "-C", str(repo), *args], input=stdin, capture_output=True, text=True,
-                              timeout=TIMEOUT, stdin=None if stdin is not None else subprocess.DEVNULL)
-    except (OSError, subprocess.SubprocessError):
-        return None
-    return proc.stdout if proc.returncode == 0 else None
 
 
 def valid_sha(sha: str) -> bool:
@@ -58,7 +50,7 @@ def diff_hash(repo: Path | str, sha: str) -> str:
 def problem_repo(workspace: Path | str, problem: str) -> Path | None:
     """The problem's repository inside the contest workspace, or None."""
     try:
-        from ..drivers.brief import resolve_problem_repo
+        from ..services.workspace_meta import resolve_problem_repo
         _, repo, _ = resolve_problem_repo(Path(workspace).expanduser(), problem)
     except Exception:
         return None

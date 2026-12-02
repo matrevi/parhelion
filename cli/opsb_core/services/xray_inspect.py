@@ -19,11 +19,11 @@ from typing import Any
 from .. import config as _cfg
 from ..agents.seat_checkout import public_file
 from ..agents.seat_environment import _resolve_sdk_mirror_dir
-from ..drivers.brief import resolve_problem_repo
 from ..fast_feedback.cold3_probe import evaluate_cold3_probe
 from ..fast_feedback.common import _load_run_artifacts, _resolve_problem_info
 from ..fast_feedback.elf_guard import evaluate_elf_guard
 from ..fast_feedback.pmu_torch_card import build_pmu_torch_card
+from .workspace_meta import resolve_problem_repo
 
 MAX_BYTES = 3800
 SDK_FILE_READ_LIMIT = 3000
