@@ -100,6 +100,20 @@ def test_receipt_and_pricing_rules_do_not_import_the_estimator(import_graph):
     assert "scheduler.submit_intent" not in reachable(import_graph, "scheduler.intent_pricing")
 
 
+def test_calibration_does_not_import_backfill_dispatch(import_graph):
+    assert {"scheduler.backfill", "scheduler.npu_scheduler", "scheduler.gate"}.isdisjoint(
+        reachable(import_graph, "scheduler.calibration")
+    )
+
+
+def test_case_cache_doctor_does_not_import_command_dispatch(import_graph):
+    assert "opsb_core.commands.doctor_cmd" not in reachable(import_graph, "opsb_core.commands.doctor_cases")
+
+
+def test_driver_session_store_does_not_import_the_launcher(import_graph):
+    assert "opsb_core.drivers.base" not in reachable(import_graph, "opsb_core.drivers.session_store")
+
+
 def test_opsb_pmu_entrypoint_does_not_load_gate_execution(tmp_path):
     entrypoint = Path(__file__).resolve().parents[1] / "opsb"
     run = """
