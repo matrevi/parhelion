@@ -85,10 +85,20 @@ def test_deployed_probes_run_without_the_cli_package(monkeypatch, tmp_path):
                        cwd=tmp_path, capture_output=True, text=True, timeout=8, check=True)
     snapshot = json.loads(legacy.stdout)
     assert isinstance(snapshot["tasks"], list) and isinstance(snapshot["die_locks"], list)
+    assert "probe_backend" not in snapshot and "cpu_sim_slots_active" not in snapshot
+    assert "cpu_sim_slots_active" in stream
     assert snapshot["smi_version"] == stream["smi_version"] == "25.5.0"
     assert snapshot["primary_npu"] == stream["primary_npu"]
     assert snapshot["npu_processes"] == stream["npu_processes"]
     assert hint.read_text() == "7"
+
+    # A fresh host uses the same one-shot source through SSH stdin, with no probe files.
+    (deployed / "npu_probe.py").unlink()
+    monkeypatch.setattr(npu_service, "read_mac_npu_waiters", lambda: [])
+    inline = npu_service.poll_npu_telemetry("npu-test")
+    assert inline["online"] and inline["primary_npu"] == snapshot["primary_npu"]
+    assert inline["npu_processes"] == snapshot["npu_processes"]
+    assert "probe_backend" not in inline
 
 
 def test_cancel_kills_the_task_through_a_joined_command_line(monkeypatch):

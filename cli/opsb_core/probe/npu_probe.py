@@ -630,6 +630,245 @@ def classify_stage(
     return "PRECISION", "Active NPU validation task"
 
 
+def project_die_tasks(
+    device_count: int, die_holders: dict[int, int], holder_trees: dict[int, list[int]],
+    procs: dict[int, dict[str, Any]], die_session: dict[str, Any], now_epoch: float,
+    *, work_root: str, work_prefix: str,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Build die lock and active-task cards from the selected lock holders."""
+    tasks: list[dict[str, Any]] = []
+    die_locks_info: list[dict[str, Any]] = []
+
+    max_dies = max(1, device_count)
+    for die_idx in range(max_dies):
+        h_pid = die_holders.get(die_idx)
+        if h_pid is not None and h_pid in procs:
+            tree = holder_trees.get(die_idx, [h_pid])
+            prob, sha = infer_problem_and_sha(tree, procs)
+            sess_matches = bool(
+                die_session
+                and int(die_session.get("die", 0)) == die_idx
+                and any(int(die_session.get(k) or 0) in tree or int(die_session.get(k) or 0) == h_pid
+                         for k in ("pid", "holder_pid"))
+            )
+            substage_hint = str(die_session.get("substage") or "") if sess_matches else None
+            sess_mode = str(die_session.get("mode") or "").upper() if sess_matches else ""
+            if sess_matches:
+                prob = die_session.get("title") or prob
+                sha = die_session.get("sha") or sha
+            is_backfill = (
+                sess_mode == "B0"
+                or substage_hint == "backfill_perf"
+                or any("/.backfill/" in procs.get(cpid, {}).get("cmd", "") for cpid in tree)
+            )
+            if is_backfill:
+                stage, detail = "BACKFILL", "Baseline perf-bucket backfill (B0)"
+            else:
+                stage, detail = classify_stage(tree, procs, holds_die=True, substage_hint=substage_hint)
+            start = float(die_session.get("started_epoch") or 0) if sess_matches else 0
+            elapsed = int(max(0, now_epoch - start)) if start > 0 else None
+            if not sess_matches and not is_backfill:
+                label, elapsed = unregistered_holder(h_pid, tree, procs)
+                stage, detail, prob, sha = "UNREGISTERED", "Device lock without a platform session", label or prob, None
+            lock_entry: dict[str, Any] = {
+                "die": die_idx,
+                "lock_path": f"{work_root}/{work_prefix}-device{die_idx}.lock",
+                "state": "HELD",
+                "holder_pid": h_pid,
+                "problem": prob or "Unknown",
+                "sha": sha,
+                "stage": stage,
+                "elapsed_sec": elapsed,
+            }
+            if substage_hint:
+                lock_entry["substage"] = substage_hint
+            die_locks_info.append(lock_entry)
+            tasks.append(
+                {
+                    "pid": h_pid,
+                    "run_id": die_session.get("run_id") if sess_matches else None,
+                    "case_progress": die_session.get("case_progress") if sess_matches else None,
+                    "die": die_idx,
+                    "state": "ACTIVE",
+                    "stage": stage,
+                    "lane": "B0" if is_backfill else (sess_mode or "Q1"),
+                    "is_backfill": is_backfill,
+                    "problem": prob,
+                    "sha": sha,
+                    "elapsed_sec": elapsed,
+                    "detail": detail,
+                    "subprocesses": len(tree),
+                }
+            )
+        else:
+            die_locks_info.append(
+                {
+                    "die": die_idx,
+                    "lock_path": f"{work_root}/{work_prefix}-device{die_idx}.lock",
+                    "state": "FREE",
+                    "holder_pid": None,
+                    "problem": None,
+                    "sha": None,
+                    "stage": None,
+                    "elapsed_sec": 0,
+                }
+            )
+    return die_locks_info, tasks
+
+
+def project_waiting_task(
+    w_pid: int, tree: list[int], procs: dict[int, dict[str, Any]],
+    tk: dict[str, Any], now_epoch: float,
+) -> dict[str, Any] | None:
+    """Build a waiting card after the caller has selected a queue root."""
+    prob, sha = infer_problem_and_sha(tree, procs)
+    # Authoritative ticket title/sha always takes precedence
+    prob = tk.get("title") or prob
+    sha = tk.get("sha") or sha
+    if not prob:
+        # Skip orphan wrapper pids without a ticket yet (e.g. mid-git-fetch before cpu_hb)
+        return None
+    is_backfill = (
+        str(tk.get("lane") or "").upper() == "B0"
+        or str(tk.get("kind") or "").upper() == "BACKFILL"
+        or ("tier" in tk and int(tk.get("tier") or 0) == 0)
+        or any("/.backfill/" in procs.get(cpid, {}).get("cmd", "") for cpid in tree)
+    )
+    if is_backfill:
+        stage, detail = "BACKFILL-WAIT", "Waiting idle Die 0 for perf-bucket backfill (B0 · tier 0)"
+        is_boosted = False
+        lane_str = "B0"
+    else:
+        stage, detail = classify_stage(tree, procs, holds_die=False)
+        is_boosted = int(tk.get("tier") or 0) >= 50
+        if is_boosted:
+            detail = "Priority boosted by Parhelion"
+        lane_str = "Q0" if tk.get("fast") else "Q1"
+    tk_created = float(tk.get("created") or 0)
+    wait_elapsed = int(max(0, round(now_epoch - tk_created))) if tk_created > 0 else procs[w_pid]["elapsed_sec"]
+    return {
+        "pid": w_pid,
+        "run_id": tk.get("run_id"),
+        "case_progress": tk.get("case_progress"),
+        "die": None,
+        "state": "WAITING",
+        "stage": stage,
+        "lane": lane_str,
+        "is_backfill": is_backfill,
+        "problem": prob,
+        "sha": sha,
+        "elapsed_sec": wait_elapsed,
+        "detail": detail,
+        "boosted": is_boosted,
+        "subprocesses": len(tree),
+    }
+
+
+def project_cpu_build_task(cb: dict[str, Any], procs: dict[int, dict[str, Any]]) -> dict[str, Any]:
+    """Build a CPU-phase card for a process selected outside the die lock."""
+    cb_bf = bool(cb.get("is_backfill"))
+    return {
+        "pid": cb["pid"],
+        "run_id": cb.get("run_id"),
+        "die": None,
+        "state": "CPU_BUILD",
+        "stage": "BACKFILL-BUILD" if cb_bf else "CPU-BUILD",
+        "lane": "B0" if cb_bf else "Q1",
+        "is_backfill": cb_bf,
+        "problem": cb["title"],
+        "sha": cb["sha"] or None,
+        "elapsed_sec": cb["elapsed_sec"],
+        "detail": (
+            "Phase A baseline worktree build for perf-bucket backfill (B0)"
+            if cb_bf
+            else f"CMake parallel limit: -j{cb['jobs']}" if cb.get("jobs") else "Phase A lock-free CPU build"
+        ),
+        "subprocesses": len(get_descendants(cb["pid"], procs)) - 1,
+    }
+
+
+def primary_device(devices: list[dict[str, Any]] | None) -> dict[str, Any]:
+    """Select the primary device or provide the neutral display values."""
+    return devices[0] if devices else {
+        "npu_id": 0,
+        "chip_id": 0,
+        "soc_name": device_text("soc"),
+        "health": "Unknown",
+        "bus_id": "",
+        "power_w": None,
+        "temp_c": None,
+        "aicore_pct": 0,
+        "aivector_pct": 0,
+        "hbm_bw_pct": 0,
+        "ctrlcpu_pct": 0,
+        "hbm_used_mib": 0,
+        "hbm_total_mib": 65536,
+    }
+
+
+def telemetry_sample(
+    primary_dev: dict[str, Any], cpu: dict[str, Any], mem: dict[str, Any],
+    die_locks_info: list[dict[str, Any]], now_ts: float,
+) -> dict[str, Any]:
+    """Build one history sample at the caller's observation time."""
+    hbm_pct = round((primary_dev.get("hbm_used_mib", 0) / max(1, primary_dev.get("hbm_total_mib", 65536))) * 100.0, 2)
+    ram_pct = round((mem.get("used_mib", 0) / max(1, mem.get("total_mib", 1))) * 100.0, 2)
+    return {
+        "ts": now_ts,
+        "aicore_pct": float(primary_dev.get("aicore_pct") or 0.0),
+        "aivector_pct": float(primary_dev.get("aivector_pct") or 0.0),
+        "hbm_bw_pct": float(primary_dev.get("hbm_bw_pct") or 0.0),
+        "power_w": float(primary_dev.get("power_w") or 0.0),
+        "temp_c": int(primary_dev.get("temp_c") or 0),
+        "hbm_pct": hbm_pct,
+        "cpu_pct": float(cpu.get("usage_pct") or 0.0),
+        "ram_pct": ram_pct,
+        "die_held": 1 if (die_locks_info and die_locks_info[0]["state"] == "HELD") else 0,
+        "die_stage": die_locks_info[0].get("stage") if die_locks_info else None,
+    }
+
+
+def summarize_die_duty(
+    ledger_rows: list[dict[str, Any]], history: list[dict[str, Any]], sample_pt: dict[str, Any],
+    die_locks_info: list[dict[str, Any]], now_ts: float, window_sec: float,
+) -> tuple[dict[str, float], float | None, float | None]:
+    """Measure duty and slot rate from ledger entries or the sampled history."""
+    holds = [float(row["hold_sec"]) for row in ledger_rows if row.get("hold_sec") is not None]
+    if ledger_rows and all("acl_host_sec" in row for row in ledger_rows):
+        npu_s = sum(float(r.get("npu_exec_sec") or 0.0) for r in ledger_rows)
+        acl_s = sum(float(r.get("acl_host_sec") or 0.0) for r in ledger_rows)
+        waste_s = sum(float(r.get("lock_waste_sec") or 0.0) for r in ledger_rows)
+        tot_hold = sum(holds) if len(holds) == len(ledger_rows) else npu_s + acl_s + waste_s
+        denom = max(window_sec, tot_hold, 1.0)
+        free_s = max(0.0, denom - (npu_s + acl_s + waste_s))
+        die_duty_10m = {
+            "npu_exec_pct": round(100.0 * npu_s / denom, 2),
+            "acl_host_pct": round(100.0 * acl_s / denom, 2),
+            "lock_waste_pct": round(100.0 * waste_s / denom, 2),
+            "free_pct": round(100.0 * free_s / denom, 2),
+        }
+    else:
+        win_pts = [p for p in history if (now_ts - float(p.get("ts", 0))) <= window_sec] or [sample_pt]
+        n_pts = max(1, len(win_pts))
+        held_pts = [p for p in win_pts if p.get("die_held", (1 if die_locks_info and die_locks_info[0]["state"] == "HELD" else 0))]
+        held_frac = len(held_pts) / n_pts
+        build_in_lock = sum(1 for p in held_pts if p.get("die_stage") == "BUILD") / n_pts
+        mean_vec = sum(max(float(p.get("aivector_pct") or 0.0), float(p.get("aicore_pct") or 0.0)) for p in win_pts) / n_pts
+        npu_exec_p = round(min(held_frac * 100.0, max(mean_vec, 0.4 if held_frac > 0 else 0.0)), 2)
+        waste_p = round(build_in_lock * 100.0, 2)
+        acl_p = round(max(0.0, held_frac * 100.0 - npu_exec_p - waste_p), 2)
+        free_p = round(max(0.0, 100.0 - npu_exec_p - acl_p - waste_p), 2)
+        die_duty_10m = {
+            "npu_exec_pct": npu_exec_p,
+            "acl_host_pct": acl_p,
+            "lock_waste_pct": waste_p,
+            "free_pct": free_p,
+        }
+    avg_hold_sec = round(sum(holds) / len(holds), 2) if holds else None
+    slots_per_hr = round(3600.0 / avg_hold_sec, 1) if avg_hold_sec else None
+    return die_duty_10m, avg_hold_sec, slots_per_hr
+
+
 def build_snapshot() -> dict[str, Any]:
     t0 = time.monotonic()
     now_epoch = time.time()
@@ -714,84 +953,10 @@ def build_snapshot() -> dict[str, Any]:
         if pid not in all_holder_pids and pid not in active_cpu_build_pids
     }
 
-    tasks: list[dict[str, Any]] = []
-    die_locks_info: list[dict[str, Any]] = []
-
-    # Check die 0 (and die 1 if present)
-    max_dies = max(1, len(npu.get("devices", [])))
-    for die_idx in range(max_dies):
-        h_pid = die_holders.get(die_idx)
-        if h_pid is not None and h_pid in procs:
-            tree = holder_trees.get(die_idx, [h_pid])
-            prob, sha = infer_problem_and_sha(tree, procs)
-            sess_matches = bool(
-                die_session
-                and int(die_session.get("die", 0)) == die_idx
-                and any(int(die_session.get(k) or 0) in tree or int(die_session.get(k) or 0) == h_pid
-                         for k in ("pid", "holder_pid"))
-            )
-            substage_hint = str(die_session.get("substage") or "") if sess_matches else None
-            sess_mode = str(die_session.get("mode") or "").upper() if sess_matches else ""
-            if sess_matches:
-                prob = die_session.get("title") or prob
-                sha = die_session.get("sha") or sha
-            is_backfill = (
-                sess_mode == "B0"
-                or substage_hint == "backfill_perf"
-                or any("/.backfill/" in procs.get(cpid, {}).get("cmd", "") for cpid in tree)
-            )
-            if is_backfill:
-                stage, detail = "BACKFILL", "Baseline perf-bucket backfill (B0)"
-            else:
-                stage, detail = classify_stage(tree, procs, holds_die=True, substage_hint=substage_hint)
-            start = float(die_session.get("started_epoch") or 0) if sess_matches else 0
-            elapsed = int(max(0, now_epoch - start)) if start > 0 else None
-            if not sess_matches and not is_backfill:
-                label, elapsed = unregistered_holder(h_pid, tree, procs)
-                stage, detail, prob, sha = "UNREGISTERED", "Device lock without a platform session", label or prob, None
-            lock_entry: dict[str, Any] = {
-                "die": die_idx,
-                "lock_path": f"{work_root}/{work_prefix}-device{die_idx}.lock",
-                "state": "HELD",
-                "holder_pid": h_pid,
-                "problem": prob or "Unknown",
-                "sha": sha,
-                "stage": stage,
-                "elapsed_sec": elapsed,
-            }
-            if substage_hint:
-                lock_entry["substage"] = substage_hint
-            die_locks_info.append(lock_entry)
-            tasks.append(
-                {
-                    "pid": h_pid,
-                    "run_id": die_session.get("run_id") if sess_matches else None,
-                    "case_progress": die_session.get("case_progress") if sess_matches else None,
-                    "die": die_idx,
-                    "state": "ACTIVE",
-                    "stage": stage,
-                    "lane": "B0" if is_backfill else (sess_mode or "Q1"),
-                    "is_backfill": is_backfill,
-                    "problem": prob,
-                    "sha": sha,
-                    "elapsed_sec": elapsed,
-                    "detail": detail,
-                    "subprocesses": len(tree),
-                }
-            )
-        else:
-            die_locks_info.append(
-                {
-                    "die": die_idx,
-                    "lock_path": f"{work_root}/{work_prefix}-device{die_idx}.lock",
-                    "state": "FREE",
-                    "holder_pid": None,
-                    "problem": None,
-                    "sha": None,
-                    "stage": None,
-                    "elapsed_sec": 0,
-                }
-            )
+    die_locks_info, tasks = project_die_tasks(
+        len(npu.get("devices", [])), die_holders, holder_trees, procs, die_session, now_epoch,
+        work_root=work_root, work_prefix=work_prefix,
+    )
 
     # Read cooperative WSPT tickets `/tmp/opsb-npu-tickets/*.json` for priority & boost state
     tickets_by_pid: dict[int, dict[str, Any]] = {}
@@ -823,50 +988,10 @@ def build_snapshot() -> dict[str, Any]:
         if w_pid not in procs or w_pid in active_cpu_build_pids:
             continue
         tree = get_descendants(w_pid, procs)
-        tk = tickets_by_pid.get(w_pid, {})
-        prob, sha = infer_problem_and_sha(tree, procs)
-        # Authoritative ticket title/sha always takes precedence
-        prob = tk.get("title") or prob
-        sha = tk.get("sha") or sha
-        if not prob:
-            # Skip orphan wrapper pids without a ticket yet (e.g. mid-git-fetch before cpu_hb)
-            continue
-        is_backfill = (
-            str(tk.get("lane") or "").upper() == "B0"
-            or str(tk.get("kind") or "").upper() == "BACKFILL"
-            or ("tier" in tk and int(tk.get("tier") or 0) == 0)
-            or any("/.backfill/" in procs.get(cpid, {}).get("cmd", "") for cpid in tree)
-        )
-        if is_backfill:
-            stage, detail = "BACKFILL-WAIT", "Waiting idle Die 0 for perf-bucket backfill (B0 · tier 0)"
-            is_boosted = False
-            lane_str = "B0"
-        else:
-            stage, detail = classify_stage(tree, procs, holds_die=False)
-            is_boosted = int(tk.get("tier") or 0) >= 50
-            if is_boosted:
-                detail = "Priority boosted by Parhelion"
-            lane_str = "Q0" if tk.get("fast") else "Q1"
-        tk_created = float(tk.get("created") or 0)
-        wait_elapsed = int(max(0, round(now_epoch - tk_created))) if tk_created > 0 else procs[w_pid]["elapsed_sec"]
-        wt_item = {
-            "pid": w_pid,
-            "run_id": tk.get("run_id"),
-            "case_progress": tk.get("case_progress"),
-            "die": None,
-            "state": "WAITING",
-            "stage": stage,
-            "lane": lane_str,
-            "is_backfill": is_backfill,
-            "problem": prob,
-            "sha": sha,
-            "elapsed_sec": wait_elapsed,
-            "detail": detail,
-            "boosted": is_boosted,
-            "subprocesses": len(tree),
-        }
-        waiting_tasks_list.append(wt_item)
-        tasks.append(wt_item)
+        task = project_waiting_task(w_pid, tree, procs, tickets_by_pid.get(w_pid, {}), now_epoch)
+        if task is not None:
+            waiting_tasks_list.append(task)
+            tasks.append(task)
 
     # Detect lock-free 32-core CPU builds (`~/.opsb/cpu_builds/*.json` + compiler procs outside die lock)
     parallel_cpu_builds: list[dict[str, Any]] = []
@@ -923,62 +1048,13 @@ def build_snapshot() -> dict[str, Any]:
                         }
                     )
 
-    for cb in parallel_cpu_builds:
-        cb_bf = bool(cb.get("is_backfill"))
-        tasks.append(
-            {
-                "pid": cb["pid"],
-                "run_id": cb.get("run_id"),
-                "die": None,
-                "state": "CPU_BUILD",
-                "stage": "BACKFILL-BUILD" if cb_bf else "CPU-BUILD",
-                "lane": "B0" if cb_bf else "Q1",
-                "is_backfill": cb_bf,
-                "problem": cb["title"],
-                "sha": cb["sha"] or None,
-                "elapsed_sec": cb["elapsed_sec"],
-                "detail": (
-                    "Phase A baseline worktree build for perf-bucket backfill (B0)"
-                    if cb_bf
-                    else f"CMake parallel limit: -j{cb['jobs']}" if cb.get("jobs") else "Phase A lock-free CPU build"
-                ),
-                "subprocesses": len(get_descendants(cb["pid"], procs)) - 1,
-            }
-        )
+    tasks.extend(project_cpu_build_task(cb, procs) for cb in parallel_cpu_builds)
 
     host_case_tasks(opsb_home, tasks, now_epoch)
-    primary_dev = npu["devices"][0] if npu["devices"] else {
-        "npu_id": 0,
-        "chip_id": 0,
-        "soc_name": device_text("soc"),
-        "health": "Unknown",
-        "bus_id": "",
-        "power_w": None,
-        "temp_c": None,
-        "aicore_pct": 0,
-        "aivector_pct": 0,
-        "hbm_bw_pct": 0,
-        "ctrlcpu_pct": 0,
-        "hbm_used_mib": 0,
-        "hbm_total_mib": 65536,
-    }
+    primary_dev = primary_device(npu["devices"])
 
     now_ts = round(time.time(), 1)
-    hbm_pct = round((primary_dev.get("hbm_used_mib", 0) / max(1, primary_dev.get("hbm_total_mib", 65536))) * 100.0, 2)
-    ram_pct = round((mem.get("used_mib", 0) / max(1, mem.get("total_mib", 1))) * 100.0, 2)
-    sample_pt = {
-        "ts": now_ts,
-        "aicore_pct": float(primary_dev.get("aicore_pct") or 0.0),
-        "aivector_pct": float(primary_dev.get("aivector_pct") or 0.0),
-        "hbm_bw_pct": float(primary_dev.get("hbm_bw_pct") or 0.0),
-        "power_w": float(primary_dev.get("power_w") or 0.0),
-        "temp_c": int(primary_dev.get("temp_c") or 0),
-        "hbm_pct": hbm_pct,
-        "cpu_pct": float(cpu.get("usage_pct") or 0.0),
-        "ram_pct": ram_pct,
-        "die_held": 1 if (die_locks_info and die_locks_info[0]["state"] == "HELD") else 0,
-        "die_stage": die_locks_info[0].get("stage") if die_locks_info else None,
-    }
+    sample_pt = telemetry_sample(primary_dev, cpu, mem, die_locks_info, now_ts)
 
     ring_file = opsb_home / "telemetry_ring.json"
     history: list[dict[str, Any]] = []
@@ -1011,39 +1087,9 @@ def build_snapshot() -> dict[str, Any]:
         except Exception:
             ledger_rows = []
 
-    holds = [float(row["hold_sec"]) for row in ledger_rows if row.get("hold_sec") is not None]
-    if ledger_rows and all("acl_host_sec" in row for row in ledger_rows):
-        npu_s = sum(float(r.get("npu_exec_sec") or 0.0) for r in ledger_rows)
-        acl_s = sum(float(r.get("acl_host_sec") or 0.0) for r in ledger_rows)
-        waste_s = sum(float(r.get("lock_waste_sec") or 0.0) for r in ledger_rows)
-        tot_hold = sum(holds) if len(holds) == len(ledger_rows) else npu_s + acl_s + waste_s
-        denom = max(window_sec, tot_hold, 1.0)
-        free_s = max(0.0, denom - (npu_s + acl_s + waste_s))
-        die_duty_10m = {
-            "npu_exec_pct": round(100.0 * npu_s / denom, 2),
-            "acl_host_pct": round(100.0 * acl_s / denom, 2),
-            "lock_waste_pct": round(100.0 * waste_s / denom, 2),
-            "free_pct": round(100.0 * free_s / denom, 2),
-        }
-    else:
-        win_pts = [p for p in history if (now_ts - float(p.get("ts", 0))) <= window_sec] or [sample_pt]
-        n_pts = max(1, len(win_pts))
-        held_pts = [p for p in win_pts if p.get("die_held", (1 if die_locks_info and die_locks_info[0]["state"] == "HELD" else 0))]
-        held_frac = len(held_pts) / n_pts
-        build_in_lock = sum(1 for p in held_pts if p.get("die_stage") == "BUILD") / n_pts
-        mean_vec = sum(max(float(p.get("aivector_pct") or 0.0), float(p.get("aicore_pct") or 0.0)) for p in win_pts) / n_pts
-        npu_exec_p = round(min(held_frac * 100.0, max(mean_vec, 0.4 if held_frac > 0 else 0.0)), 2)
-        waste_p = round(build_in_lock * 100.0, 2)
-        acl_p = round(max(0.0, held_frac * 100.0 - npu_exec_p - waste_p), 2)
-        free_p = round(max(0.0, 100.0 - npu_exec_p - acl_p - waste_p), 2)
-        die_duty_10m = {
-            "npu_exec_pct": npu_exec_p,
-            "acl_host_pct": acl_p,
-            "lock_waste_pct": waste_p,
-            "free_pct": free_p,
-        }
-    avg_hold_sec = round(sum(holds) / len(holds), 2) if holds else None
-    slots_per_hr = round(3600.0 / avg_hold_sec, 1) if avg_hold_sec else None
+    die_duty_10m, avg_hold_sec, slots_per_hr = summarize_die_duty(
+        ledger_rows, history, sample_pt, die_locks_info, now_ts, window_sec,
+    )
 
     estimate_waits(waiting_tasks_list, die_locks_info, avg_hold_sec)
 
