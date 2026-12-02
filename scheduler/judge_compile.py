@@ -32,7 +32,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from .parhelion_paths import atomic_write_json, load_problem_manifest
+from .parhelion_paths import atomic_write_json, problem_path
 
 RECORD = "judge-compile.json"
 LABEL = "judge"
@@ -133,11 +133,6 @@ def classify(returncode: int, log: str) -> str:
     return "fail" if failed and "cmake --build" in failed[-1][1] else "error"
 
 
-def _problem_repo(ws: Path, title: str) -> Path | None:
-    row = next((p for p in load_problem_manifest(ws) if p.get("title") == title), None)
-    return Path(ws) / str(row.get("path") or title) if row else None
-
-
 def run_check(ws: Path, title: str, sha: str, *, host: str | None = None,
               timeout: float = CHECK_TIMEOUT_SEC, python: str = sys.executable) -> dict[str, Any]:
     """Compile `sha` with the judge toolchain on the device host and record the outcome."""
@@ -147,7 +142,7 @@ def run_check(ws: Path, title: str, sha: str, *, host: str | None = None,
             "toolchain_env": cfg["toolchain_env"], "flags": cfg["flags"]}
     if not cfg["configured"]:
         return {**base, "status": "skipped", "ok": True, "reason": HINT}
-    repo = _problem_repo(ws, title)
+    repo = problem_path(ws, title)
     if repo is None or not all((repo / name).is_file() for name in ("CMakeLists.txt", "run.sh", "kernel.asc")):
         return _write(ws, {**base, "status": "skipped", "ok": True,
                            "reason": "only template problems (CMakeLists.txt, run.sh, kernel.asc) are checked"})

@@ -367,13 +367,22 @@ def test_an_approved_probe_is_not_held_by_the_judge_time_risk():
     assert "judge time risk" in probe.reason and probe.metrics["health"]["time_risk"]["risk"] is True
 
 
-def test_preflight_rules_check_committed_tree_strip_comments_and_respect_max_matches(tmp_path, monkeypatch):
+@pytest.mark.parametrize("layout", ["unregistered", "current", "legacy"])
+def test_preflight_rules_check_committed_tree_strip_comments_and_respect_max_matches(tmp_path, monkeypatch, layout):
     import subprocess
     from scheduler import health
 
     ws = tmp_path / "ws"
-    repo = ws / "Op"
+    repo = ws / ("Op" if layout == "unregistered" else "operators/Op")
     repo.mkdir(parents=True)
+    if layout == "current":
+        (ws / "opsb.workspace.json").write_text(json.dumps({
+            "problems": [{"title": "Op", "path": "operators/Op"}],
+        }), encoding="utf-8")
+    elif layout == "legacy":
+        (ws / "operators" / "problems.json").write_text(
+            json.dumps([{"title": "Op"}]), encoding="utf-8",
+        )
     subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
     subprocess.run(["git", "config", "user.email", "t@example.com"], cwd=repo, check=True)
     subprocess.run(["git", "config", "user.name", "T"], cwd=repo, check=True)
@@ -403,8 +412,11 @@ def test_preflight_rules_check_committed_tree_strip_comments_and_respect_max_mat
     ph = tmp_path / "ph"
     ph.mkdir()
     monkeypatch.setenv("PARHELION_HOME", str(ph))
+    monkeypatch.setenv("OPSB_DEVICE_ISOLATED", "0")
+    monkeypatch.delenv("OPSB_DEVICE_WORK_PREFIX", raising=False)
     (ph / "config.json").write_text(json.dumps({
         "device": {
+            "work_prefix": "operators",
             "kernel_preflight_rules": [
                 {
                     "id": "ban-standalone",

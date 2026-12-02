@@ -352,3 +352,9 @@ def load_problem_manifest(workspace: pathlib.Path | str) -> list[dict[str, Any]]
         if out:
             return out
     return []
+
+
+def problem_path(workspace: pathlib.Path, title: str) -> pathlib.Path | None:
+    """Return the registered path for an exact problem title, regardless of manifest layout."""
+    row = next((row for row in load_problem_manifest(workspace) if row["title"] == title), None)
+    return workspace / str(row.get("path") or title) if row is not None else None

@@ -44,6 +44,7 @@ from pathlib import Path
 from typing import Any
 
 from . import case_map, pairing, timing
+from .parhelion_paths import problem_path
 
 DEFAULT_PREFLIGHT_GLOBS: tuple[str, ...] = ("*.asc", "*.cpp", "*.cc", "*.cxx", "*.h", "*.hpp", "*.cu")
 _C_BLOCK_COMMENT_RE = re.compile(r"/\*.*?\*/", re.S)
@@ -384,17 +385,11 @@ def _preflight_rules(ws: Path) -> list[dict[str, Any]]:
 
 
 def _resolve_problem_repo(ws: Path, title: str) -> Path | None:
-    try:
-        from .parhelion_paths import load_problem_manifest
-        entry = load_problem_manifest(ws, title)
-        if isinstance(entry, dict) and entry.get("path"):
-            cand = (ws / str(entry["path"])).resolve()
-            if (cand / ".git").exists():
-                return cand
-    except Exception:
-        pass
-    cand = (ws / title).resolve()
-    return cand if (cand / ".git").exists() else None
+    repo = problem_path(ws, title)
+    if repo is not None and (repo / ".git").exists():
+        return repo.resolve()
+    fallback = (ws / title).resolve()
+    return fallback if (fallback / ".git").exists() else None
 
 
 def _preflight_check(ws: Path, title: str, sha: str) -> list[dict[str, Any]]:

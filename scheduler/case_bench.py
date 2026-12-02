@@ -28,7 +28,7 @@ from .parhelion_paths import (
     atomic_write_json,
     atomic_write_text,
     device_setting,
-    load_problem_manifest,
+    problem_path,
     workspace_bench_specs_dir,
 )
 
@@ -1403,10 +1403,10 @@ def formal_evidence(folder, repo, record):
 
 
 def problem_repo(ws, title):
-    for row in load_problem_manifest(ws):
-        if row["title"] == title:
-            return ws / row["path"]
-    raise ValueError(f"Unknown problem: {title}")
+    repo = problem_path(ws, title)
+    if repo is None:
+        raise ValueError(f"Unknown problem: {title}")
+    return repo
 
 
 def list_cases(ws, title, repo, rev, profile_path=None):
