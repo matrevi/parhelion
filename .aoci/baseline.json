@@ -1,7 +1,7 @@
 {
   "version": 1,
   "created_at": "2026-11-26T02:13:09Z",
-  "updated_at": "2026-12-02T12:08:16Z",
+  "updated_at": "2026-12-02T12:21:36Z",
   "files": {
     ".gitattributes": {
       "role": "index",
@@ -617,9 +617,9 @@
     },
     "aoci.code.txt": {
       "role": "index",
-      "sha256": "f39abe857876f43465dd82dba51e31c517f6498dc13accdf2a16e4889b4ac6a0",
-      "size": 257874,
-      "normalized_sha256": "f39abe857876f43465dd82dba51e31c517f6498dc13accdf2a16e4889b4ac6a0"
+      "sha256": "daceb67ced5a8d48eb2bb3637da09fa63e1a8f7fb95e9b953ef1e77830126bc3",
+      "size": 258174,
+      "normalized_sha256": "daceb67ced5a8d48eb2bb3637da09fa63e1a8f7fb95e9b953ef1e77830126bc3"
     },
     "aoci.meta.txt": {
       "role": "index",
@@ -899,9 +899,9 @@
     },
     "cli/opsb_core/daemon/npu_stream.py": {
       "role": "index",
-      "sha256": "894cec56473efd586104157cbeca7fc7db640e280046e32c306e7f2261ecb584",
+      "sha256": "5ad678b539e1ae0b0dc2cf7cb70b9a7dfdf5196451e4a2822a1fb3adac0c3393",
       "size": 16265,
-      "normalized_sha256": "894cec56473efd586104157cbeca7fc7db640e280046e32c306e7f2261ecb584"
+      "normalized_sha256": "5ad678b539e1ae0b0dc2cf7cb70b9a7dfdf5196451e4a2822a1fb3adac0c3393"
     },
     "cli/opsb_core/daemon/server.py": {
       "role": "index",
@@ -1523,15 +1523,15 @@
     },
     "cli/opsb_core/probe/npu_probe.py": {
       "role": "index",
-      "sha256": "f66aaa0c615357c238bb140cd10642fd0d5810340730ccac95183019225ce8d6",
-      "size": 45701,
-      "normalized_sha256": "f66aaa0c615357c238bb140cd10642fd0d5810340730ccac95183019225ce8d6"
+      "sha256": "16c7466e060d406135800959a665b390212cd8a312d2c1b8b9a8e89bbdfc577c",
+      "size": 46209,
+      "normalized_sha256": "16c7466e060d406135800959a665b390212cd8a312d2c1b8b9a8e89bbdfc577c"
     },
     "cli/opsb_core/probe/npu_stream_probe.py": {
       "role": "index",
-      "sha256": "e48a5b54055548659621c607a3dbd63b284425a455fcfcd56b6331152ac6ff7f",
-      "size": 49903,
-      "normalized_sha256": "e48a5b54055548659621c607a3dbd63b284425a455fcfcd56b6331152ac6ff7f"
+      "sha256": "4db93a8761cce3f92176566c5248130a2ef3d9a0044daf33524b8d3903debfb5",
+      "size": 48224,
+      "normalized_sha256": "4db93a8761cce3f92176566c5248130a2ef3d9a0044daf33524b8d3903debfb5"
     },
     "cli/opsb_core/process_io.py": {
       "role": "index",
@@ -2267,9 +2267,9 @@
     },
     "cli/tests/test_npu_stream_probe.py": {
       "role": "observe",
-      "sha256": "23e0cdf765ef29f7a846c3e6addec6349601bd4c8ed19dd2029724679f0277c1",
-      "size": 8143,
-      "normalized_sha256": "23e0cdf765ef29f7a846c3e6addec6349601bd4c8ed19dd2029724679f0277c1"
+      "sha256": "9692933bf61ab4fb3fa06b93d08cef9a876ef85b59d28fe16fd46b5cd59725c0",
+      "size": 9885,
+      "normalized_sha256": "9692933bf61ab4fb3fa06b93d08cef9a876ef85b59d28fe16fd46b5cd59725c0"
     },
     "cli/tests/test_orchestration_v4.py": {
       "role": "observe",
@@ -2315,9 +2315,9 @@
     },
     "cli/tests/test_queued_restore_dispatch.py": {
       "role": "observe",
-      "sha256": "864286923ab3f13a95ef02501d43107a6b9753a8a17f827bb217f2fbf545c9a8",
-      "size": 9814,
-      "normalized_sha256": "864286923ab3f13a95ef02501d43107a6b9753a8a17f827bb217f2fbf545c9a8"
+      "sha256": "8688a33b7d69340479b40107153f95a5020aac33ccd922176e58ba1531c92dec",
+      "size": 9960,
+      "normalized_sha256": "8688a33b7d69340479b40107153f95a5020aac33ccd922176e58ba1531c92dec"
     },
     "cli/tests/test_release_packaging.py": {
       "role": "observe",
@@ -2573,21 +2573,21 @@
     },
     "docs/architecture/backlog.md": {
       "role": "index",
-      "sha256": "6152c4a785dfc4c159a8a904f2f6a7637723af2dd303946d03cbfe2f09eb3577",
-      "size": 5024,
-      "normalized_sha256": "6152c4a785dfc4c159a8a904f2f6a7637723af2dd303946d03cbfe2f09eb3577"
+      "sha256": "78f1703d30ce23d0d2393ab40581ee8693b499335c15238ee240c7f48141a7c6",
+      "size": 5473,
+      "normalized_sha256": "78f1703d30ce23d0d2393ab40581ee8693b499335c15238ee240c7f48141a7c6"
     },
     "docs/architecture/decisions.md": {
       "role": "index",
-      "sha256": "d7192dbbce5a69ae08bbe35a92859e57f186aae27735f112539310104d1f880b",
-      "size": 14828,
-      "normalized_sha256": "d7192dbbce5a69ae08bbe35a92859e57f186aae27735f112539310104d1f880b"
+      "sha256": "162400fb1c18e5d48b4493528b09649b4d05875ffe4e8f0e45fde74813958017",
+      "size": 15436,
+      "normalized_sha256": "162400fb1c18e5d48b4493528b09649b4d05875ffe4e8f0e45fde74813958017"
     },
     "docs/architecture/progress.md": {
       "role": "index",
-      "sha256": "35a1b5513597d9c9e35716c1088466d7069ee376ea54115106bd452998e28f99",
-      "size": 14110,
-      "normalized_sha256": "35a1b5513597d9c9e35716c1088466d7069ee376ea54115106bd452998e28f99"
+      "sha256": "dfb90d6e4f31b64d6811c409219d9564785efbb7f7072c6a2521bfd97eaf998d",
+      "size": 15179,
+      "normalized_sha256": "dfb90d6e4f31b64d6811c409219d9564785efbb7f7072c6a2521bfd97eaf998d"
     },
     "docs/competition/agentarts-entry.md": {
       "role": "index",
@@ -3365,9 +3365,9 @@
     },
     "runtime/npu-test.py": {
       "role": "index",
-      "sha256": "964111a5a1fc1d8c59cddeba9641ec0c5687f7af6408193cc807f14b36a4cde0",
-      "size": 88944,
-      "normalized_sha256": "964111a5a1fc1d8c59cddeba9641ec0c5687f7af6408193cc807f14b36a4cde0"
+      "sha256": "7ddb0777f17fb710e4c1c25fb5588a2dc9671cdfda93a344faa1e05789c64dcf",
+      "size": 82147,
+      "normalized_sha256": "7ddb0777f17fb710e4c1c25fb5588a2dc9671cdfda93a344faa1e05789c64dcf"
     },
     "runtime/npu_runtime/arena_accel.py": {
       "role": "index",
@@ -3458,6 +3458,12 @@
       "sha256": "05bb72e26bef6c1de925d8245e39b078c564507628744f1ef049c296fa7eb011",
       "size": 22433,
       "normalized_sha256": "05bb72e26bef6c1de925d8245e39b078c564507628744f1ef049c296fa7eb011"
+    },
+    "runtime/tests/test_elf_telemetry.py": {
+      "role": "observe",
+      "sha256": "8d41ab0e5a24ffa9b43979420aaf315784526377787d678e0a4ffbad71a0b2e4",
+      "size": 7732,
+      "normalized_sha256": "8d41ab0e5a24ffa9b43979420aaf315784526377787d678e0a4ffbad71a0b2e4"
     },
     "runtime/tests/test_long_case_verify.py": {
       "role": "observe",
