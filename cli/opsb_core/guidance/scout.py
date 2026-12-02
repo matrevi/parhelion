@@ -142,8 +142,7 @@ def request(manager: Any, ws: Path | str, problem: str, agent_id: str, reason: s
     out: dict[str, Any] = {"requested": key, "driver": pick}
     if opt.get("auto_spawn") and pick:
         try:
-            from ..agents.sprint import start_sprint
-            res = start_sprint(manager, Path(ws), driver=pick, problems=[problem], role="scout")
+            res = manager._start_doc_scout(Path(ws), driver=pick, problem=problem)
             out["spawned"] = [a.get("agent_id") for a in res.get("assignments") or [] if a.get("agent_id")]
         except Exception as exc:  # an automatic spawn must never stop the guidance tick
             out["spawn_error"] = str(exc)[:200]

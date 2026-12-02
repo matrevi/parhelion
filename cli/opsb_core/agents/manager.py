@@ -1307,6 +1307,11 @@ class AgentMeshManager:
             self._notify()
         return result
 
+    def _start_doc_scout(self, workspace: Path, *, driver: str, problem: str) -> dict[str, Any]:
+        from .sprint import start_sprint
+
+        return start_sprint(self, workspace, driver=driver, problems=[problem], role="scout")
+
     def auto_replace_on_stagnation(self, workspace: Path, title: str) -> dict[str, Any]:
         """Run the seat replacement for a fresh stagnation event when the switch is on (00-PLAN D4).
 

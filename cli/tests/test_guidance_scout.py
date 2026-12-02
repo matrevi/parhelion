@@ -131,6 +131,52 @@ def test_request_once_per_question_and_interval_with_the_exact_call(ws):
     assert scout.due(ws, "Op", plateau, {**card, "status": "adopted"}, other, later, S) == ""
 
 
+@pytest.mark.parametrize("outcome", ["started", "held", "error"])
+def test_optional_scout_autospawn_uses_the_sprint_dispatcher(ws, monkeypatch, outcome):
+    from opsb_core.agents.manager import AgentMeshManager
+
+    availability.set_available(["deepseek"])
+    (ws / "Op" / ".git").mkdir(parents=True)
+    manager = AgentMeshManager()
+    calls = []
+    error = "dispatcher unavailable: " + "x" * 220
+
+    def doctor():
+        if outcome == "error":
+            raise RuntimeError(error)
+        return {"diagnostics": [{"kind": "deepseek", "installed": True,
+                                 "binary_path": "/fake/deepseek", "auth_ok": True}]}
+
+    def spawn(workspace, **kwargs):
+        assert workspace == ws
+        assert scout.pending_question(ws, "Op") == "Check the documented matrix-unit limit"
+        assert any(row["kind"] == "scout_request" for row in manager._store(ws).list_messages(limit=10))
+        calls.append(kwargs)
+        if outcome == "held":
+            return {"blocked": True, "reason": "provider hold"}
+        return {"agent": {"agent_id": "dee-scout1", "status": "working"}}
+
+    monkeypatch.setattr(manager, "_cached_doctor", doctor)
+    monkeypatch.setattr(manager, "spawn_agent", spawn)
+    result = scout.request(
+        manager, ws, "Op", AGENT, "scale_mismatch", "Check the documented matrix-unit limit",
+        "auto-scout", {"scout": {"auto_spawn": True, "driver": "deepseek"}}, now=NOW,
+    )
+    assert result["requested"] == "auto-scout" and result["driver"] == "deepseek"
+    assert scout.pending_question(ws, "Op") == "Check the documented matrix-unit limit"
+    messages = [row for row in manager._store(ws).list_messages(limit=10) if row["kind"] == "scout_request"]
+    assert len(messages) == 1 and 'role="scout"' in messages[0]["body"]
+    if outcome == "error":
+        assert result["spawn_error"] == error[:200] and "spawned" not in result
+        assert not calls
+    else:
+        assert result["spawned"] == ([] if outcome == "held" else ["dee-scout1"])
+        (call,) = calls
+        assert call["driver"] == "deepseek" and call["problem"] == "Op"
+        assert call["role_label"] == "scout" and call["worktree_mode"] == "readonly"
+        assert call["task"].endswith("Check the documented matrix-unit limit")
+
+
 def test_scout_answer_becomes_a_card_with_ledger_reference(ws):
     availability.set_available(["deepseek"])
     mgr = _Mgr(ws)
