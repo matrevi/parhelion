@@ -49,9 +49,9 @@ def _authorize(args: dict[str, Any], workspace: Path, title: str) -> None:
 
 def _escape_state(workspace: Path, title: str) -> dict[str, Any]:
     _cfg.ensure_scheduler_path()
-    from scheduler.estimator import ScoreEstimator
+    from scheduler.calibration import BenchmarkCalibrator
 
-    return ScoreEstimator(workspace).get_calibrator().inspect_escape_state(title)
+    return BenchmarkCalibrator(workspace).inspect_escape_state(title)
 
 
 def _trial(workspace: Path, title: str, bad_sha: str, sid: str) -> dict[str, Any] | None:

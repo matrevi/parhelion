@@ -219,6 +219,25 @@ assert calibrator.verified_escapes is verified_escapes
                    capture_output=True, text=True)
 
 
+def test_escape_status_and_close_report_do_not_load_candidate_prediction(tmp_path):
+    root = Path(__file__).resolve().parents[2]
+    (tmp_path / "opsb.workspace.json").write_text('{"problems":[{"title":"Op","path":"Op"}]}')
+    run = """
+import sys
+from pathlib import Path
+
+sys.path[:0] = [sys.argv[1], str(Path(sys.argv[1]) / "cli")]
+from opsb_core.mcp import call_tool
+
+workspace = Path.cwd()
+assert call_tool("escape_status", {"problem": "Op"}, workspace)["problem"] == "Op"
+assert call_tool("report", {"view": "close"}, workspace)["view"] == "close"
+assert "scheduler.estimator" not in sys.modules
+"""
+    subprocess.run([sys.executable, "-c", run, str(root)], cwd=tmp_path, check=True,
+                   capture_output=True, text=True)
+
+
 def test_opsb_pmu_entrypoint_does_not_load_gate_execution(tmp_path):
     entrypoint = Path(__file__).resolve().parents[1] / "opsb"
     run = """
