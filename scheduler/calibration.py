@@ -44,13 +44,12 @@ from .bench_evolution import (
     project_capped_simplex as _project_capped_simplex,
 )
 from . import receipts
+from .judge_noise import DEFAULT_JITTER_SIGMA
 from .pairwise_anchor import evaluate_pairwise_anchor, select_dual_anchor_prediction
 from .estimator import (
-    SIGMA_HIDDEN_JITTER,
     ProblemLedger,
     ScoreEstimator,
     _code_fingerprint,
-    _parse_iso,
     resolve_sha,
 )
 from .case_reference import has_reference
@@ -648,7 +647,7 @@ class BenchmarkCalibrator:
         rows = self.estimator._filtered_outcomes(title, as_of=as_of)
         live_rows = [r for r in rows if str(r.get("status", "")) not in ("rejected", "skipped", "duplicate")]
         def submitted_epoch(row):
-            date = _parse_iso(row.get("submitted_at") or row.get("finished_at") or row.get("queued_at"))
+            date = receipts.receipt_timestamp(row)
             return date.timestamp() if date else 0.0
         live_rows.sort(key=submitted_epoch)
 
@@ -759,7 +758,7 @@ class BenchmarkCalibrator:
         esc_info = self.inspect_escape_state(title, as_of=as_of)
 
         ref_now = as_of or datetime.datetime.now(datetime.timezone.utc)
-        anchor_ts = _parse_iso(ledger.active_judged_at) if ledger.current_score > 0 else ref_now
+        anchor_ts = receipts.parse_timestamp(ledger.active_judged_at) if ledger.current_score > 0 else ref_now
         if anchor_ts is None:
             anchor_ts = ref_now
 
@@ -774,7 +773,7 @@ class BenchmarkCalibrator:
             csha = str(r.get("canonical_sha") or r.get("sha") or "")
             if not csha:
                 continue
-            ts = _parse_iso(r.get("submitted_at") or r.get("finished_at") or r.get("queued_at"))
+            ts = receipts.receipt_timestamp(r)
             if as_of is None and csha == ledger.active_board_sha and ledger.current_score > 0:
                 cnt_s = ledger.current_score
             else:
@@ -1313,7 +1312,7 @@ class BenchmarkCalibrator:
         as_of: datetime.datetime | None = None,
         fast_cached_cal: bool = False,
         noise_floor_pts: float = 2.5,
-        jitter_sigma: float = SIGMA_HIDDEN_JITTER,
+        jitter_sigma: float = DEFAULT_JITTER_SIGMA,
     ) -> dict[str, Any] | None:
         """Predict candidate score, uncertainty sigma, and `EXPLORE` upside using dual-anchor Pairwise v2.0.
 

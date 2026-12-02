@@ -35,10 +35,10 @@ import statistics
 import subprocess
 from typing import Any
 
-
-# Measured platform constants (from results/scoring-rules.md & 8-day snapshot telemetry)
-SIGMA_HIDDEN_JITTER: float = 2.70           # pts per re-run on identical source
-RESIDUAL_PRE_ACTIVE_DRIFT_HR: float = 0.015  # pts/hr residual tbest tightening over (t_active - t_cand)
+from . import judge_noise, receipts
+from .judge_noise import DEFAULT_JITTER_SIGMA as SIGMA_HIDDEN_JITTER
+from .receipts import RESIDUAL_PRE_ACTIVE_DRIFT_HR as RESIDUAL_PRE_ACTIVE_DRIFT_HR
+from .receipts import parse_timestamp as _parse_iso
 
 # Difficulty weights (sum = 23, max contest total = 2300)
 PROBLEM_DIFFICULTY: dict[str, int] = {
@@ -206,15 +206,6 @@ def _normal_cdf(z: float) -> float:
     return 0.5 * (1.0 + math.erf(z / math.sqrt(2.0)))
 
 
-def _parse_iso(ts: str | None) -> datetime.datetime | None:
-    if not ts:
-        return None
-    try:
-        return datetime.datetime.fromisoformat(ts.replace("Z", "+00:00"))
-    except ValueError:
-        return None
-
-
 def resolve_sha(workspace: pathlib.Path, title: str, sha_prefix: str | None) -> str:
     """Normalize a short or symbolic SHA to its canonical 40-char commit hash."""
     cand = sha_prefix.strip().lower() if sha_prefix else ""
@@ -265,7 +256,7 @@ def resolve_sha(workspace: pathlib.Path, title: str, sha_prefix: str | None) -> 
     return cand
 
 
-from . import paired_timing, pairing, plausibility, predict_interval, ranking, receipt_predict, receipts, submit_intent, timing
+from . import paired_timing, pairing, plausibility, predict_interval, ranking, receipt_predict, submit_intent, timing
 from .parhelion_paths import atomic_write_json, device_setting, get_parhelion_home, load_problem_manifest, read_json_safe
 from .timing import parse_validation_perf
 
@@ -570,7 +561,7 @@ class ScoreEstimator:
             if r.get("title") != title:
                 continue
             if as_of is not None:
-                ts = _parse_iso(r.get("submitted_at") or r.get("finished_at") or r.get("queued_at"))
+                ts = receipts.receipt_timestamp(r)
                 if ts is None or ts >= as_of:
                     continue
             rows.append(r)
@@ -594,7 +585,7 @@ class ScoreEstimator:
             last = live_rows[-1]
             csha = last.get("canonical_sha") or last.get("sha")
             sc = float(last["score"]) if isinstance(last.get("score"), (int, float)) and last.get("status") == "Pass" else None
-            ts = _parse_iso(last.get("submitted_at") or last.get("finished_at") or last.get("queued_at"))
+            ts = receipts.receipt_timestamp(last)
             return csha, sc, ts
 
         snap_row = self.snapshot.get(title) or {}
@@ -668,18 +659,8 @@ class ScoreEstimator:
         gamma_p: float,
         anchor_ts: datetime.datetime | None,
     ) -> float:
-        """Convert historical score `S(SHA, t_cand)` to contemporary equivalent at `t_now`.
-
-        Applies observed post-active decay `gamma_p = clamp(S_live / S_judged_active, 0.5, 1.0)`
-        plus residual drift `-0.015 pts/hr` strictly over any pre-active gap `max(0, t_anchor - t_cand)`.
-        """
-        if raw_score <= 0.0:
-            return 0.0
-        gap_hrs = 0.0
-        if anchor_ts is not None and cand_ts is not None:
-            gap_hrs = max(0.0, (anchor_ts - cand_ts).total_seconds() / 3600.0)
-        contemp = raw_score * gamma_p - RESIDUAL_PRE_ACTIVE_DRIFT_HR * gap_hrs
-        return round(max(0.0, contemp), 4)
+        """Use the shared score conversion while retaining the estimator method."""
+        return receipts.discount_draw_to_contemporary(raw_score, cand_ts, gamma_p, anchor_ts)
 
     def discount_historical_score(
         self,
@@ -725,7 +706,7 @@ class ScoreEstimator:
                 continue
             csha = r.get("canonical_sha") or r.get("sha")
             sc = receipts.official_score(r) or 0.0
-            ts = _parse_iso(r.get("submitted_at") or r.get("finished_at") or r.get("queued_at"))
+            ts = receipts.receipt_timestamp(r)
             if st == "Pass" and sc > 0 and csha:
                 draws_by_sha.setdefault(csha, []).append((ts, sc))
             if st == "Pass" and receipts.beat_board(r) is False:
@@ -1287,8 +1268,8 @@ class ScoreEstimator:
             anchor_ts = ref_now
         # 4.3 P29: the same-source jitter is measured per problem (contest-pooled when a problem has
         # too few repeated judgments, the 4.2.1 constant when nothing is measured).
-        jitter_info = ranking.jitter_sigma(self.workspace, title) if jitter_from_noise else {
-            "sigma": SIGMA_HIDDEN_JITTER, "df": 0, "source": "constant"}
+        jitter_info = judge_noise.jitter_sigma(self.workspace, title) if jitter_from_noise else {
+            "sigma": judge_noise.DEFAULT_JITTER_SIGMA, "df": 0, "source": "constant"}
         jitter = float(jitter_info["sigma"])
 
         rows = self._filtered_outcomes(title, as_of=as_of)

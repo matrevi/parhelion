@@ -143,14 +143,13 @@ def epoch_gains(rows, gamma):
     ledger's verdicts on hypotheses and the platform's breakthrough events use one gain.
     """
     from scheduler import receipts as _receipts
-    from scheduler.estimator import ScoreEstimator
 
     previous, out = [], {}
     for stamp, row in _ordered_receipts(rows):
         score = _receipts.official_score(row)
         if score is None:
             continue
-        prior = max((ScoreEstimator.discount_draw_to_contemporary(s, ts, gamma, stamp) for ts, s in previous),
+        prior = max((_receipts.discount_draw_to_contemporary(s, ts, gamma, stamp) for ts, s in previous),
                     default=0.0)
         previous.append((stamp, score))
         out[row["submission_id"]] = (round(score * gamma - prior, 2), round(prior, 2))
@@ -162,7 +161,6 @@ def judge_feedback(rows, threshold, gamma):
     if str(_cfg.SUPERVISOR_ROOT) not in sys.path:
         sys.path.insert(0, str(_cfg.SUPERVISOR_ROOT))
     from scheduler import receipts as _receipts
-    from scheduler.estimator import ScoreEstimator
 
     ordered = _ordered_receipts(rows)
     previous = []
@@ -171,7 +169,7 @@ def judge_feedback(rows, threshold, gamma):
         score = _receipts.official_score(row)
 
         def peak(history):
-            return max((ScoreEstimator.discount_draw_to_contemporary(s, ts, gamma, stamp) for ts, s in history),
+            return max((_receipts.discount_draw_to_contemporary(s, ts, gamma, stamp) for ts, s in history),
                        default=0.0)
         prior = peak(previous)
         paid_val = score if score is not None else 0.0

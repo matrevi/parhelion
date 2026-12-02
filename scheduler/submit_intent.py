@@ -29,8 +29,9 @@ from typing import Any
 from . import receipts
 from .gate_config import DEFAULT_EXCLUDE_FORCED
 from .intent_pricing import (
-    DEFAULT_SIGMA, NULL_BOARD_STATUS, probe_budget, restore_price, rollback_targets, undo_for_probe,
+    NULL_BOARD_STATUS, restore_price, rollback_targets, undo_for_probe,
 )
+from .judge_noise import DEFAULT_JITTER_SIGMA as DEFAULT_SIGMA
 
 INTENTS: tuple[str, ...] = ("exploit", "probe", "restore")
 PROBE_CODE = "PROBE_INTENT"
@@ -57,21 +58,12 @@ def is_restore_claim(row: Mapping[str, Any], *, enabled: bool) -> bool:
     if not enabled or str(row.get("intent") or "").strip().lower() != "restore":
         return False
     queued_at = row.get("queued_at")
-    try:
-        return isinstance(queued_at, str) and datetime.datetime.fromisoformat(
-            queued_at.replace("Z", "+00:00")
-        ).tzinfo is not None
-    except ValueError:
-        return False
+    timestamp = receipts.parse_timestamp(queued_at) if isinstance(queued_at, str) else None
+    return timestamp is not None and timestamp.tzinfo is not None
 
 
 def _short(sha: Any) -> str:
     return str(sha or "").strip().lower()[:7]
-
-
-def _stamp(row: dict[str, Any]) -> datetime.datetime | None:
-    from .estimator import _parse_iso
-    return _parse_iso(row.get("submitted_at") or row.get("finished_at") or row.get("queued_at"))
 
 
 def queue_path(workspace: pathlib.Path) -> pathlib.Path:
@@ -197,6 +189,49 @@ def receipt_intent(workspace: pathlib.Path, row: dict[str, Any]) -> str:
     return best or "exploit"
 
 
+def probe_budget(workspace: pathlib.Path, title: str, config: Any, outcomes: list[dict[str, Any]], *,
+                 as_of: datetime.datetime | None = None, exclude_sha: str = "",
+                 used_override: int | None = None) -> dict[str, Any]:
+    """Judged plus in-flight probes of this problem inside the rolling window (quota is unrelated)."""
+    hours, limit = float(config.probe_window_hours), int(config.probe_per_window)
+    now = as_of or datetime.datetime.now(datetime.timezone.utc)
+    start = now - datetime.timedelta(hours=max(0.0, hours))
+    if used_override is not None:
+        used = int(used_override)
+        judged = in_flight = None
+    else:
+        judged = 0
+        for row in outcomes:
+            if str(row.get("title") or "") != title or receipt_intent(workspace, row) != "probe":
+                continue
+            when = receipts.receipt_timestamp(row)
+            if when is None or when < start:
+                continue
+            if as_of is not None and when >= as_of:
+                continue
+            judged += 1
+        done = {(str(o.get("title") or ""), _short(o.get("sha")), str(o.get("queued_at") or ""))
+                for o in receipts.journal_rows(receipts.ledger_path(workspace))}
+        in_flight = 0
+        for rec in queue_rows(workspace):
+            if str(rec.get("title") or "") != title:
+                continue
+            if str(rec.get("intent") or "").strip().lower() != "probe":
+                continue
+            if exclude_sha and _short(rec.get("sha")) == _short(exclude_sha):
+                continue  # the shot being judged never spends its own budget
+            if (title, _short(rec.get("sha")), str(rec.get("queued_at") or "")) in done:
+                continue
+            when = receipts.receipt_timestamp(rec)
+            if when is None or when < start:
+                continue
+            in_flight += 1
+        used = judged + in_flight
+    return {"window_hours": hours, "limit": limit, "used": used, "judged": judged, "in_flight": in_flight,
+            "remaining": max(0, limit - used), "allowed": used < limit,
+            "window_start": start.isoformat()}
+
+
 def forced(row: dict[str, Any], workspace: pathlib.Path | None = None) -> bool:
     """A forced or operator-overridden shot: R5 §7 keeps its receipt out of the calibration samples.
 
@@ -231,7 +266,7 @@ def has_scored_pass(outcomes: list[dict[str, Any]], title: str,
         score = receipts.official_score(row)
         if not isinstance(score, (int, float)) or score <= 0:
             continue
-        when = _stamp(row)
+        when = receipts.receipt_timestamp(row)
         if as_of is not None and when is not None and when >= as_of:
             continue
         return True

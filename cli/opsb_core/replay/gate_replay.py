@@ -58,14 +58,16 @@ DEFAULT_JOBS = 6
 
 
 def _ts(row: dict[str, Any]) -> Any:
-    from scheduler.estimator import _parse_iso
-    return _parse_iso(row.get("submitted_at") or row.get("finished_at") or row.get("queued_at"))
+    from scheduler.receipts import receipt_timestamp
+
+    return receipt_timestamp(row)
 
 
 def _bound(text: str | None) -> Any:
     """A ``--since``/``--until`` timestamp; a value without an offset is UTC."""
-    from scheduler.estimator import _parse_iso
-    value = _parse_iso(text) if text else None
+    from scheduler.receipts import parse_timestamp
+
+    value = parse_timestamp(text)
     if value is not None and value.tzinfo is None:
         value = value.replace(tzinfo=datetime.timezone.utc)
     return value

@@ -23,6 +23,7 @@ from. This module only uses the standard library: CLI writers import it lazily.
 """
 from __future__ import annotations
 
+import datetime
 import json
 import math
 import pathlib
@@ -32,11 +33,28 @@ from typing import Any
 
 SCHEMA = 1
 FORMULA = "judge_log1p5_mean"
+#: Residual tbest drift per hour before the anchor submission.
+RESIDUAL_PRE_ACTIVE_DRIFT_HR = 0.015
 BACKFILL_SOURCE = "receipt-backfill"
 JUDGED = frozenset({
     "Pass", "Accepted", "Fail", "Wrong Answer", "Compile Error", "Runtime Error",
     "Time Limit Exceeded", "Memory Limit Exceeded", "System Error",
 })
+
+
+def parse_timestamp(ts: str | None) -> datetime.datetime | None:
+    """Read an ISO timestamp while preserving its recorded offset or lack of one."""
+    if not ts:
+        return None
+    try:
+        return datetime.datetime.fromisoformat(ts.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+
+
+def receipt_timestamp(row: Mapping[str, Any]) -> datetime.datetime | None:
+    """Parse the first populated timestamp in submission, finish, then queue order."""
+    return parse_timestamp(row.get("submitted_at") or row.get("finished_at") or row.get("queued_at"))
 
 
 def _num(value: Any) -> float | None:
@@ -258,6 +276,25 @@ def case_points(time_us: float | None, tbest_us: float | None) -> float:
     if tbest_us is None or tbest_us <= 0 or time_us is None or time_us <= 0:
         return 0.0
     return 100.0 / (1.0 + math.log(max(time_us, tbest_us) / tbest_us) / math.log(1.5))
+
+
+def discount_draw_to_contemporary(
+    raw_score: float,
+    cand_ts: datetime.datetime | None,
+    gamma_p: float,
+    anchor_ts: datetime.datetime | None,
+) -> float:
+    """Convert historical score `S(SHA, t_cand)` to contemporary equivalent at `t_now`.
+
+    Use the caller's observed decay factor and apply residual drift only before the anchor.
+    """
+    if raw_score <= 0.0:
+        return 0.0
+    gap_hrs = 0.0
+    if anchor_ts is not None and cand_ts is not None:
+        gap_hrs = max(0.0, (anchor_ts - cand_ts).total_seconds() / 3600.0)
+    contemp = raw_score * gamma_p - RESIDUAL_PRE_ACTIVE_DRIFT_HR * gap_hrs
+    return round(max(0.0, contemp), 4)
 
 
 def judge_score(times: dict[str, float | None], tbest: dict[str, float | None]) -> float | None:

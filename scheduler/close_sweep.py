@@ -36,9 +36,10 @@ import pathlib
 import re
 from typing import Any
 
-from .estimator import _parse_iso
-from .intent_pricing import DEFAULT_SIGMA
+from . import judge_noise
+from .judge_noise import DEFAULT_JITTER_SIGMA as DEFAULT_SIGMA
 from .parhelion_paths import read_parhelion_scheduler_config
+from .receipts import parse_timestamp
 
 DEFAULT_WINDOW_MIN = 90.0
 DEFAULT_BOOST = 3.0
@@ -81,7 +82,7 @@ def _metadata_end(workspace: pathlib.Path) -> tuple[str, str]:
             if not isinstance(item, dict):
                 continue
             for key in END_KEYS:
-                stamp = _parse_iso(str(item.get(key) or ""))
+                stamp = parse_timestamp(str(item.get(key) or ""))
                 if stamp is not None:
                     return _utc(stamp).isoformat(), source
     return "", ""
@@ -107,7 +108,7 @@ def closing_config(workspace: pathlib.Path | str) -> dict[str, Any]:
 def window_state(config: dict[str, Any], now: datetime.datetime | None = None) -> dict[str, Any]:
     """The closing window around ``contest_end``: when it opens, whether it is open, how long is left."""
     ref = _utc(now or _now())
-    end = _parse_iso(str(config.get("contest_end") or ""))
+    end = parse_timestamp(str(config.get("contest_end") or ""))
     out: dict[str, Any] = {"window_min": float(config.get("window_min") or DEFAULT_WINDOW_MIN),
                            "restore_boost": float(config.get("restore_boost") or DEFAULT_BOOST),
                            "in_window": False, "starts_at": None, "contest_end": None,
@@ -143,12 +144,10 @@ def _mode(meta: dict[str, Any]) -> str:
 
 
 def _sigma(workspace: pathlib.Path, title: str) -> tuple[float, str, int | None]:
-    from . import judge_noise
-
     noise = judge_noise.sigma_for(workspace, title) or {}
     if noise.get("sigma") is not None:
         return float(noise["sigma"]), str(noise.get("scope") or "problem"), noise.get("df")
-    return DEFAULT_SIGMA, "constant", None
+    return judge_noise.DEFAULT_JITTER_SIGMA, "constant", None
 
 
 def _repo_of(workspace: pathlib.Path, meta: dict[str, Any], title: str) -> pathlib.Path:
@@ -166,7 +165,7 @@ def sweep(workspace: pathlib.Path | str, estimator: Any, *, now: datetime.dateti
     cfg = config or closing_config(ws)
     window = window_state(cfg, now)
     ref = _utc(now or _now())
-    end = _parse_iso(str(cfg.get("contest_end") or ""))
+    end = parse_timestamp(str(cfg.get("contest_end") or ""))
     as_of = min(ref, _utc(end)) if end is not None else ref  # replay the board as of the close
     min_gap = float(cfg.get("restore_min_gap") or DEFAULT_MIN_GAP)
     snapshot = getattr(estimator, "snapshot", {}) or {}

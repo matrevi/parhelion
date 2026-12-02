@@ -29,13 +29,10 @@ def position_key(index: int) -> str:
 
 
 def parse_iso(value: Any) -> datetime.datetime | None:
-    if not value:
-        return None
-    try:
-        stamp = datetime.datetime.fromisoformat(str(value).replace("Z", "+00:00"))
-    except ValueError:
-        return None
-    return stamp if stamp.tzinfo else stamp.replace(tzinfo=datetime.timezone.utc)
+    stamp = receipts.parse_timestamp(str(value) if value else None)
+    if stamp is None or stamp.tzinfo is not None:
+        return stamp
+    return stamp.replace(tzinfo=datetime.timezone.utc)
 
 
 def _read(path: pathlib.Path) -> Any:

@@ -50,7 +50,6 @@ from .estimator import (
     CROSS_CORE_OPS,
     ScoreEstimate,
     ScoreEstimator,
-    _parse_iso,
     resolve_sha,
 )
 from . import close_sweep
@@ -384,7 +383,7 @@ class SubmissionGate:
         for r in self.estimator.outcomes:
             if r.get("status") == "Pass" and (receipts.official_score(r) or 0.0) > 0:
                 key = (r["title"], r.get("canonical_sha") or r.get("sha", ""))
-                ts = _parse_iso(r.get("submitted_at") or r.get("finished_at"))
+                ts = receipts.parse_timestamp(r.get("submitted_at") or r.get("finished_at"))
                 if key not in passed or (ts and (passed[key] is None or ts < passed[key])):
                     passed[key] = ts
 
@@ -395,7 +394,7 @@ class SubmissionGate:
                     if row.get("status") == "Pass" and row.get("sha"):
                         csha = resolve_sha(self.workspace, row["title"], row["sha"])
                         key = (row["title"], csha)
-                        ts = _parse_iso(row.get("at"))
+                        ts = receipts.parse_timestamp(row.get("at"))
                         if key not in passed or (ts and (passed[key] is None or ts < passed[key])):
                             passed[key] = ts
             except Exception:
@@ -422,7 +421,7 @@ class SubmissionGate:
             if as_of is None:
                 return True
             stamp = row.get("submitted_at") or row.get("finished_at")
-            if isinstance(stamp, str) and available(_parse_iso(stamp)):
+            if isinstance(stamp, str) and available(receipts.parse_timestamp(stamp)):
                 return True
         return False
 
@@ -618,14 +617,14 @@ class SubmissionGate:
                     for row in all_outcomes if row.get("queued_at")}
         paid = {str(row["submission_id"]) for row in all_outcomes
                 if row.get("submission_id") and
-                (stamp := _parse_iso(row.get("submitted_at") or row.get("finished_at") or row.get("queued_at")))
+                (stamp := receipts.receipt_timestamp(row))
                 and cutoff <= stamp <= now}
         pending = {}
         for row in receipts.read_rows(self.workspace / "results" / "submit-queue.jsonl"):
             short = str(row.get("sha") or "")[:7]
             queued_at = row.get("queued_at")
             if (row.get("title") == title and (short, queued_at) not in finished
-                    and (stamp := _parse_iso(queued_at)) and cutoff <= stamp <= now):
+                    and (stamp := receipts.parse_timestamp(queued_at)) and cutoff <= stamp <= now):
                 pending[(short, queued_at)] = stamp
         remaining = max(0, cap - len(paid))
         reserved = sorted(pending, key=pending.get)[:remaining]
@@ -893,7 +892,7 @@ class SubmissionGate:
         cutoff = ref_now - datetime.timedelta(hours=self.config.circuit_window_hours)
         ledger = self.estimator.get_problem_ledger(title, as_of=as_of)
         gamma_p = ledger.decay_factor_gamma
-        anchor_ts = _parse_iso(ledger.active_judged_at) if ledger.current_score > 0 else ref_now
+        anchor_ts = receipts.parse_timestamp(ledger.active_judged_at) if ledger.current_score > 0 else ref_now
         if anchor_ts is None:
             anchor_ts = ref_now
 
@@ -907,7 +906,7 @@ class SubmissionGate:
             st = str(r.get("status", ""))
             if st in ("rejected", "skipped", "duplicate", "sync_error"):
                 continue
-            ts = _parse_iso(r.get("submitted_at") or r.get("finished_at") or r.get("queued_at"))
+            ts = receipts.receipt_timestamp(r)
             if ts is None or ts >= ref_now:
                 continue
             raw_sc = (receipts.official_score(r) or 0.0) if st == "Pass" else 0.0
@@ -1016,13 +1015,13 @@ class SubmissionGate:
             aid = _map_aid(r.get("account_id"), r.get("user_id"))
             if st == "rejected":
                 if "daily submission limit" in str(r.get("detail", "")) or "daily_limit" in str(r.get("detail", "")):
-                    ts_r = _parse_iso(r.get("finished_at") or r.get("queued_at"))
+                    ts_r = receipts.parse_timestamp(r.get("finished_at") or r.get("queued_at"))
                     if ts_r and bj_midnight <= ts_r.astimezone(BEIJING_TZ) < ref_now.astimezone(BEIJING_TZ):
                         used_ids_by_aid[aid].update(f"limit_fill_{i}" for i in range(per_acc_limit))
                 continue
             if not r.get("submission_id"):
                 continue
-            ts = _parse_iso(r.get("submitted_at") or r.get("finished_at"))
+            ts = receipts.parse_timestamp(r.get("submitted_at") or r.get("finished_at"))
             if ts is None or ts >= ref_now:
                 continue
             cur_last = last_ts_by_aid[aid]
@@ -1036,7 +1035,7 @@ class SubmissionGate:
             for rec_file in (self.workspace / "results").glob("*/*/submission-receipt.json"):
                 try:
                     rdata = json.loads(rec_file.read_text())
-                    ts = _parse_iso(rdata.get("submitted_at"))
+                    ts = receipts.parse_timestamp(rdata.get("submitted_at"))
                     if ts and ts <= ref_now:
                         aid = _map_aid(rdata.get("account_id"), rdata.get("user_id"))
                         cur_last = last_ts_by_aid[aid]
@@ -1293,7 +1292,7 @@ class SubmissionGate:
         for row in self.estimator.outcomes:
             if str(row.get("title") or "") != title or not receipts.judged(row):
                 continue
-            when = _parse_iso(row.get("submitted_at") or row.get("finished_at"))
+            when = receipts.parse_timestamp(row.get("submitted_at") or row.get("finished_at"))
             if when is None or (as_of is not None and when >= as_of):
                 continue
             if last is None or when >= last[0]:

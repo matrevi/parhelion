@@ -1,6 +1,7 @@
 """Canonical receipt fields (4.1 #8): one reader, normalization, backfill that never duplicates."""
 from __future__ import annotations
 
+import datetime
 import json
 import pathlib
 import sys
@@ -19,6 +20,26 @@ FIXTURE = pathlib.Path(__file__).parent / "fixtures" / "receipts_real_shape.json
 
 def _rows():
     return [json.loads(line) for line in FIXTURE.read_text().splitlines()]
+
+
+def test_receipt_timestamp_keeps_field_priority_and_offset():
+    finished = "2026-11-26T09:00:00+08:00"
+    queued = "2026-11-26T00:00:00Z"
+    row = {"submitted_at": "", "finished_at": finished, "queued_at": queued}
+    assert receipts.receipt_timestamp(row).isoformat() == finished
+    assert receipts.receipt_timestamp({**row, "submitted_at": "malformed"}) is None
+    assert receipts.receipt_timestamp({"queued_at": queued}).tzinfo is datetime.timezone.utc
+    assert receipts.parse_timestamp("2026-11-26T09:00:00").tzinfo is None
+
+
+def test_discount_only_charges_for_time_before_the_anchor():
+    anchor = receipts.parse_timestamp("2026-11-26T01:30:00Z")
+    early = receipts.parse_timestamp("2026-11-26T08:00:00+08:00")
+    later = receipts.parse_timestamp("2026-11-26T09:45:00+08:00")
+    assert receipts.discount_draw_to_contemporary(60.123456, early, 0.8, anchor) == 48.0763
+    assert receipts.discount_draw_to_contemporary(60, later, 0.8, anchor) == 48.0
+    assert receipts.discount_draw_to_contemporary(60, None, 0.8, anchor) == 48.0
+    assert receipts.discount_draw_to_contemporary(0.01, early, 0.8, anchor) == 0.0
 
 
 def test_official_score_covers_every_receipt_kind():

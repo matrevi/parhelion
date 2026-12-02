@@ -172,6 +172,7 @@ class DaemonWhitelistTests(unittest.TestCase):
         self.assertTrue(reloader.lazy)
         self.assertIn(f"{hot_reload._PACKAGE}.services.state_card", reloader.names)
         self.assertIn("scheduler.gate", reloader.names)
+        self.assertLess(reloader.names.index("scheduler.judge_noise"), reloader.names.index("scheduler.estimator"))
         stateful = {f"{hot_reload._PACKAGE}.{name}" for name in hot_reload.STATEFUL_MODULES}
         self.assertFalse(stateful & set(reloader.names))
         self.assertEqual(reloader.protected, stateful)

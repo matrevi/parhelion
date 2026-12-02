@@ -2,7 +2,14 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 from scripts.architecture_audit import directory_naming_issues, import_edges, reachable
+
+
+@pytest.fixture(scope="module")
+def import_graph():
+    return import_edges()
 
 
 def test_owned_directory_names_are_lowercase():
@@ -46,40 +53,51 @@ def test_directory_names_reject_case_collisions_in_fixtures():
     ]
 
 
-def test_prompt_inputs_do_not_import_the_driver_brief():
-    graph = import_edges()
+def test_prompt_inputs_do_not_import_the_driver_brief(import_graph):
     for module in (
         "opsb_core.drivers.startup_pack",
         "opsb_core.memory_v6.war_room",
         "opsb_core.ledger.gitref",
         "opsb_core.services.state_card",
     ):
-        assert "opsb_core.drivers.brief" not in reachable(graph, module), module
-    assert "opsb_core.services.state_card" not in reachable(graph, "opsb_core.services.state_card_ext")
+        assert "opsb_core.drivers.brief" not in reachable(import_graph, module), module
+    assert "opsb_core.services.state_card" not in reachable(import_graph, "opsb_core.services.state_card_ext")
 
 
-def test_account_projection_does_not_import_submission_dispatch():
-    graph = import_edges()
+def test_account_projection_does_not_import_submission_dispatch(import_graph):
     for module in ("opsb_core.services.quota_helpers", "opsb_core.services.judge_sync"):
-        assert "opsb_core.services.submit_runner" not in reachable(graph, module), module
+        assert "opsb_core.services.submit_runner" not in reachable(import_graph, module), module
 
 
-def test_case_specs_and_report_checks_do_not_import_the_runner():
-    graph = import_edges()
+def test_case_specs_and_report_checks_do_not_import_the_runner(import_graph):
     for module in ("scheduler.case_reference", "scheduler.suite", "scheduler.cpu_sim", "scheduler.case_feedback"):
-        assert "scheduler.case_bench" not in reachable(graph, module), module
-    assert "scheduler.calibration" not in reachable(graph, "scheduler.case_bench")
+        assert "scheduler.case_bench" not in reachable(import_graph, module), module
+    assert "scheduler.calibration" not in reachable(import_graph, "scheduler.case_bench")
 
 
-def test_timing_diagnostics_do_not_import_the_score_estimator():
-    graph = import_edges()
+def test_timing_diagnostics_do_not_import_the_score_estimator(import_graph):
     for module in (
         "scheduler.timing",
         "opsb_core.fast_feedback.common",
         "opsb_core.commands.tools_cmd",
         "opsb_core.services.breakthrough_service",
     ):
-        assert "scheduler.estimator" not in reachable(graph, module), module
+        assert "scheduler.estimator" not in reachable(import_graph, module), module
+
+
+def test_receipt_and_pricing_rules_do_not_import_the_estimator(import_graph):
+    for module in (
+        "scheduler.ranking",
+        "scheduler.close_sweep",
+        "scheduler.intent_pricing",
+        "scheduler.submit_intent",
+        "scheduler.bench_evolution",
+        "scheduler.pairwise_anchor",
+        "opsb_core.agents.judge_feedback",
+    ):
+        downstream = reachable(import_graph, module)
+        assert {"scheduler.estimator", "scheduler.gate"}.isdisjoint(downstream), module
+    assert "scheduler.submit_intent" not in reachable(import_graph, "scheduler.intent_pricing")
 
 
 def test_opsb_pmu_entrypoint_does_not_load_gate_execution(tmp_path):
@@ -103,8 +121,7 @@ assert "scheduler.estimator" not in sys.modules
     )
 
 
-def test_judge_score_reconstruction_does_not_depend_on_rule_refresh():
-    graph = import_edges()
-    downstream = reachable(graph, "opsb_core.services.judge_score_fetch")
+def test_judge_score_reconstruction_does_not_depend_on_rule_refresh(import_graph):
+    downstream = reachable(import_graph, "opsb_core.services.judge_score_fetch")
     assert "opsb_core.services.judge_rules" not in downstream
     assert "opsb_core.services.orphan_receipts" not in downstream

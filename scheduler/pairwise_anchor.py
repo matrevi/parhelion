@@ -10,7 +10,7 @@ from .bench_evolution import (
     evaluate_explore_eligibility,
     infer_bucket_metadata,
 )
-from .estimator import SIGMA_HIDDEN_JITTER
+from .judge_noise import DEFAULT_JITTER_SIGMA
 
 
 def evaluate_pairwise_anchor(
@@ -27,7 +27,7 @@ def evaluate_pairwise_anchor(
     cal: dict[str, Any],
     spec_ids: list[str],
     noise_floor_pts: float = 2.5,
-    jitter_sigma: float = SIGMA_HIDDEN_JITTER,
+    jitter_sigma: float = DEFAULT_JITTER_SIGMA,
 ) -> dict[str, Any] | None:
     """Evaluate a candidate commit against one baseline anchor (`latest` or `best`).
 

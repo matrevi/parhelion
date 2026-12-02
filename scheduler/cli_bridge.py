@@ -30,7 +30,7 @@ from typing import Any
 from .backfill import BackfillScheduler, offline_npu_sentinel
 from .bench_evolution import compute_spearman
 from .calibration import BenchmarkCalibrator
-from .estimator import ScoreEstimate, ScoreEstimator, _parse_iso, resolve_sha
+from .estimator import ScoreEstimate, ScoreEstimator, resolve_sha
 from .gate import QuotaStatus, SubmissionGate
 from .gate_config import SUBMIT_MODES, GateConfig, parse_problem_budgets
 from . import candidate_archive, case_map, close_sweep, judge_align_cmd, judge_cases, receipts, submit_intent
@@ -607,7 +607,7 @@ class SchedulerEngine:
             for index, row in enumerate(outcomes):
                 if row.get("status") in ("rejected", "skipped", "duplicate", "sync_error"):
                     continue
-                when = _parse_iso(row.get("submitted_at") or row.get("finished_at") or row.get("queued_at"))
+                when = receipts.receipt_timestamp(row)
                 if when is not None and cutoff <= when < now:
                     in_window.setdefault(row.get("title", ""), []).append(index)
             return gate_cfg_sig, in_window
@@ -760,7 +760,7 @@ class SchedulerEngine:
                     board_tracker[t] = sc if (st == "Pass" and sc is not None and sc > 0.0) else 0.0
                 continue
 
-            ts = _parse_iso(rec.get("submitted_at") or rec.get("finished_at") or rec.get("queued_at"))
+            ts = receipts.receipt_timestamp(rec)
             fields = None
             history_key, history_sig = "", ""
             if ts is not None and idx_o >= total_out - history_cache.limit:
@@ -983,7 +983,7 @@ class SchedulerEngine:
             busy = {q.get("title") for q in submit_intent.queue_rows(self.workspace)
                     if (q.get("title"), q.get("sha"), q.get("queued_at")) not in finished_claims}
         for o in outcomes:
-            done = _parse_iso(o.get("finished_at"))
+            done = receipts.parse_timestamp(o.get("finished_at"))
             if o.get("status") in ("Running", "Queued", "Pending", "judging") or (
                     done is not None and (now - done).total_seconds() < 60):
                 busy.add(o.get("title"))
@@ -996,7 +996,7 @@ class SchedulerEngine:
             if not _clean_pass(cand):
                 continue  # 4.3.2: only its own worker may send a below-floor or advisory approval
             try:
-                validated = _parse_iso(json.loads((results / title / sha / "result.json").read_text()).get("finished_at"))
+                validated = receipts.parse_timestamp(json.loads((results / title / sha / "result.json").read_text()).get("finished_at"))
             except (OSError, ValueError, TypeError):
                 continue
             if validated is None or (now - validated).total_seconds() < grace:
@@ -1349,7 +1349,7 @@ class SchedulerEngine:
                 try:
                     rd = json.loads(r_file.read_text())
                     sid = str(rd.get("submission_id") or "")
-                    dt = _parse_iso(rd.get("submitted_at"))
+                    dt = receipts.parse_timestamp(rd.get("submitted_at"))
                     if sid and sid not in terminal_sids and dt and (now_ep - dt.timestamp()) < 2100:
                         inflight_titles.add(r_file.parents[1].name)
                 except Exception:
@@ -1691,7 +1691,7 @@ class SchedulerEngine:
             forced = bool(rec.get("force", False))
 
             # Causal timestamp strictly before this record took effect
-            ts = _parse_iso(rec.get("submitted_at") or rec.get("finished_at") or rec.get("queued_at"))
+            ts = receipts.receipt_timestamp(rec)
             prev_board = board_tracker.get(t, 0.0)
             prev_b_status = board_status_tracker.get(t, "no-submission")
 
