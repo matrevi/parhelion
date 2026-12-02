@@ -224,11 +224,10 @@ def test_kb_query_formats_and_cursor_pages(ws: Path, monkeypatch) -> None:
     entries = [{"id": f"HW-{i:02d}", "pillar": "hardware", "title": f"t{i}", "confidence": 0.9,
                 "summary": "s" * 900} for i in range(10)]
 
-    def fake_full(args, workspace):
-        limit = int(args.get("limit") or 3)
+    def fake_full(_args, *, limit):
         rows = entries[:limit]
         return {"results": list(rows), "entries": list(rows), "anti_patterns": [], "result_count": len(rows),
-                "total_matched": len(rows), "source": "fixture"}
+                "anti_pattern_count": 0}
 
     monkeypatch.setattr(handlers_kb, "_kb_query_full", fake_full)
     brief = call_tool("parhelion_kb_query", {}, ws)

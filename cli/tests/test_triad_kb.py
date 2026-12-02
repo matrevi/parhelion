@@ -18,21 +18,11 @@ if str(CLI_DIR) not in sys.path:
     sys.path.insert(0, str(CLI_DIR))
 
 from opsb_core.commands.kb_cmd import register_kb_subcommands  # noqa: E402
-from opsb_core.services.triad_kb_service import (  # noqa: E402
-    compute_confidence,
-    ensure_triad_kb_seeded,
-    format_prompt_cache_digest,
-    get_kb_entry,
-    get_kb_evolution_history,
-    list_kb_entries,
-    project_readonly_skills,
-    promote_entry,
-    query_kb,
-    record_kb_entry,
-    record_kb_feedback,
-    revert_event,
-    rollback_last,
-)
+from opsb_core.knowledge.audit import get_kb_evolution_history, revert_event, rollback_last  # noqa: E402
+from opsb_core.knowledge.evolution import compute_confidence, promote_entry, record_kb_entry, record_kb_feedback  # noqa: E402
+from opsb_core.knowledge.projection import project_readonly_skills  # noqa: E402
+from opsb_core.knowledge.query import format_prompt_cache_digest, get_kb_entry, list_kb_entries, query_kb  # noqa: E402
+from opsb_core.knowledge.seeding import ensure_triad_kb_seeded  # noqa: E402
 
 
 def _run_kb_cli(argv: list[str]) -> tuple[int, str, str]:

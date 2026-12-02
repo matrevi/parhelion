@@ -14,16 +14,15 @@ import pytest
 
 CLI_DIR = Path(__file__).resolve().parents[1]
 REPO_ROOT = CLI_DIR.parent
+from opsb_core.knowledge.evolution import record_kb_entry, record_kb_feedback  # noqa: E402
 from opsb_core.knowledge.migration import migrate_evidence_classes  # noqa: E402
 from opsb_core.knowledge.query import (  # noqa: E402
     EVIDENCE_CLASSES, STRONG_EVIDENCE_CLASSES, VALID_CATEGORIES,
     format_prompt_cache_digest, has_strong_evidence, query_kb,
 )
+from opsb_core.knowledge.seeding import ensure_triad_kb_seeded  # noqa: E402
 from opsb_core.knowledge.store import VALID_PILLARS  # noqa: E402
 from opsb_core.mcp.handlers_kb import tool_parhelion_kb_query  # noqa: E402
-from opsb_core.services.triad_kb_service import (  # noqa: E402
-    ensure_triad_kb_seeded, record_kb_entry, record_kb_feedback,
-)
 
 PROCESS_CARD_IDS = (
     "COM-process-latest-state-change",
@@ -264,6 +263,16 @@ def test_process_cards_seed_idempotently_and_keep_edited_files(tmp_path: Path) -
         edited.write_text("EDITED BY THE TEAM\n", encoding="utf-8")
         second = ensure_triad_kb_seeded()
         assert second["copied_count"] == 0
+        assert edited.read_text(encoding="utf-8") == "EDITED BY THE TEAM\n"
+
+        missing = edited.with_name(f"{PROCESS_CARD_IDS[1]}.md")
+        template_body = missing.read_bytes()
+        missing.unlink()
+        index_path = home / "community" / "index.json"
+        original_index = index_path.read_bytes()
+        tool_parhelion_kb_query({"pillar": "community"}, tmp_path)
+        assert missing.read_bytes() == template_body
+        assert index_path.read_bytes() == original_index
         assert edited.read_text(encoding="utf-8") == "EDITED BY THE TEAM\n"
 
 
