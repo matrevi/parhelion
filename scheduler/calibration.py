@@ -41,6 +41,7 @@ from .bench_evolution import (
     compute_robust_timings,
     fit_pairwise_simplex_map,
     infer_bucket_metadata,
+    project_capped_simplex as _project_capped_simplex,
 )
 from . import receipts
 from .pairwise_anchor import evaluate_pairwise_anchor, select_dual_anchor_prediction
@@ -92,71 +93,13 @@ def _utc_now() -> str:
     return datetime.datetime.now(datetime.timezone.utc).isoformat()
 
 
-def _huber_grad(residual: float, delta: float = SIGMA_HIDDEN_JITTER) -> float:
-    if abs(residual) <= delta:
-        return residual
-    return delta if residual > 0.0 else -delta
-
-
 def project_capped_simplex(
     weights: list[float],
     upper_bounds: list[float],
     min_floor: float = 0.005,
 ) -> list[float]:
-    """Exact multiplicative / water-filling projection onto `{w >= min_floor : sum(w) = 1, w_k <= u_k}`."""
-    k_len = len(weights)
-    if k_len == 0:
-        return []
-    lb = min(min_floor, 0.5 / k_len)
-    w = [max(lb, float(x)) for x in weights]
-    caps = [max(lb + 1e-6, float(u)) for u in upper_bounds]
-    if sum(caps) <= 1.0 + 1e-9:
-        tot_c = sum(caps)
-        return [c / tot_c for c in caps]
-
-    # Shift by `lb` so `z_i = w_i - lb >= 0`, `sum(z) = 1 - k_len * lb`, `z_i <= caps_i - lb`
-    rem_total = max(0.0, 1.0 - k_len * lb)
-    z_in = [max(1e-9, w[i] - lb) for i in range(k_len)]
-    z_caps = [max(1e-9, caps[i] - lb) for i in range(k_len)]
-
-    fixed = [False] * k_len
-    z_out = [0.0] * k_len
-    rem_mass = rem_total
-
-    for _ in range(k_len + 1):
-        free_sum = sum(z_in[i] for i in range(k_len) if not fixed[i])
-        if free_sum <= 0.0:
-            n_free = sum(1 for i in range(k_len) if not fixed[i])
-            for i in range(k_len):
-                if not fixed[i]:
-                    z_out[i] = min(z_caps[i], rem_mass / max(1, n_free))
-            break
-
-        clipped_any = False
-        scale = rem_mass / free_sum
-        for i in range(k_len):
-            if fixed[i]:
-                continue
-            cand = z_in[i] * scale
-            if cand > z_caps[i] + 1e-12:
-                z_out[i] = z_caps[i]
-                fixed[i] = True
-                rem_mass = max(0.0, rem_mass - z_caps[i])
-                clipped_any = True
-            else:
-                z_out[i] = cand
-        if not clipped_any:
-            break
-
-    out = [lb + z_out[i] for i in range(k_len)]
-    s_final = sum(out)
-    if s_final > 0 and abs(s_final - 1.0) > 1e-7:
-        diff = 1.0 - s_final
-        for i in range(k_len):
-            if lb <= out[i] + diff <= caps[i]:
-                out[i] += diff
-                break
-    return out
+    """Project onto the capped simplex with the calibration API's historical floor."""
+    return _project_capped_simplex(weights, upper_bounds, min_floor)
 
 
 class BenchmarkCalibrator:
@@ -785,61 +728,6 @@ class BenchmarkCalibrator:
             else:
                 hi = mid
         return round(0.5 * (lo + hi), 5)
-
-    def _fit_simplex_map(
-        self,
-        w0: list[float],
-        caps: list[float],
-        phi_rows: list[list[float]],
-        y_targets: list[float],
-        sample_weights: list[float],
-        lambda_kl: float = 14.0,
-        lambda_l2: float = 20.0,
-        steps: int = 160,
-    ) -> tuple[list[float], list[float]]:
-        """Entropic Mirror Descent (Exponentiated Gradient) on upper-bounded simplex."""
-        k_len = len(w0)
-        if not phi_rows or k_len == 0:
-            return list(w0), [0.002] * k_len
-
-        w = project_capped_simplex(w0, caps)
-        for step in range(steps):
-            eta = 0.018 / math.sqrt(1.0 + 0.08 * step)
-            grad = [0.0] * k_len
-            for m_idx, (phi_m, y_m, sw_m) in enumerate(zip(phi_rows, y_targets, sample_weights)):
-                pred_m = sum(wk * pk for wk, pk in zip(w, phi_m))
-                g_m = sw_m * _huber_grad(pred_m - y_m)
-                for k in range(k_len):
-                    grad[k] += g_m * phi_m[k]
-
-            for k in range(k_len):
-                wk_safe = max(1e-6, w[k])
-                w0_safe = max(1e-6, w0[k])
-                grad[k] += lambda_kl * (math.log(wk_safe / w0_safe) + 1.0) + lambda_l2 * (w[k] - w0[k])
-
-            # Center gradient for numerical stability before exponentiation
-            g_mean = sum(grad) / k_len
-            unnorm = [
-                w[k] * math.exp(max(-6.0, min(6.0, -eta * (grad[k] - g_mean))))
-                for k in range(k_len)
-            ]
-            w_next = project_capped_simplex(unnorm, caps)
-            max_diff = max(abs(a - b) for a, b in zip(w_next, w))
-            w = w_next
-            if max_diff < 1e-6:
-                break
-
-        # Diagonal Laplace Hessian inverse `Sigma_{kk} = 1 / H_{kk}`
-        diag_var: list[float] = []
-        for k in range(k_len):
-            h_kk = lambda_kl / max(1e-4, w[k]) + lambda_l2
-            for phi_m, y_m, sw_m in zip(phi_rows, y_targets, sample_weights):
-                pred_m = sum(wk * pk for wk, pk in zip(w, phi_m))
-                if abs(pred_m - y_m) <= SIGMA_HIDDEN_JITTER * 1.5:
-                    h_kk += sw_m * (phi_m[k] ** 2)
-            diag_var.append(1.0 / max(1e-3, h_kk))
-
-        return [round(x, 6) for x in w], diag_var
 
     def inspect_escape_state(
         self,
