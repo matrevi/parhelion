@@ -11,7 +11,8 @@ Parhelion is a standalone, workspace-agnostic macOS application. All user config
 ```text
 parhelion/
 ├── Package.swift                      # SwiftPM macOS 14+ App (`Parhelion`)
-├── Sources/Parhelion/                 # Native SwiftUI UI (App, Core, Domain, DesignSystem, Features)
+├── sources/parhelion/                 # Native SwiftUI implementation
+├── tests/parhelion_tests/             # SwiftPM tests
 ├── scripts/
 │   ├── generate_icon.swift            # CoreGraphics vector AppIcon generator
 │   ├── bundle_app.sh                  # Release build + codesigned `/Applications/Parhelion.app` bundler

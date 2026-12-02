@@ -1,10 +1,10 @@
 from scripts.architecture_audit import directory_naming_issues
 
 
-def test_directory_names_follow_their_toolchain_conventions():
+def test_owned_directory_names_are_lowercase():
     assert directory_naming_issues([
-        "Sources/Parhelion/Features/NpuMonitor/Monitor.swift",
-        "Tests/ParhelionTests/Fixtures/OriginalName/fixture.json",
+        "sources/parhelion/features/npu_monitor/Monitor.swift",
+        "tests/parhelion_tests/fixtures/OriginalName/fixture.json",
         "runtime/npu_runtime/profiler.py",
         "cli/tests/fixtures/Op/README.md",
         "docs/v4.2/research/notes.md",
@@ -12,18 +12,22 @@ def test_directory_names_follow_their_toolchain_conventions():
     ]) == []
 
     issues = directory_naming_issues([
-        "Sources/Parhelion/core/Decoder.swift",
+        "Sources/parhelion/core/Decoder.swift",
+        "sources/parhelion/Features/View.swift",
         "scheduler/SharedRules/gate.py",
         "cli/opsb-core/app.py",
         "docs/Benchmarks/notes.md",
-        "TESTS/ParhelionTests/Unit.swift",
+        "tests/ParhelionTests/Unit.swift",
     ])
     assert issues == [
-        "Sources/Parhelion/core must use PascalCase",
-        "TESTS must use the SwiftPM root Tests",
+        "Sources must use lowercase snake_case",
         "cli/opsb-core must use lowercase snake_case",
         "docs/Benchmarks must be lowercase",
         "scheduler/SharedRules must use lowercase snake_case",
+        "sources conflicts with Sources on a case-insensitive filesystem",
+        "sources/parhelion conflicts with Sources/parhelion on a case-insensitive filesystem",
+        "sources/parhelion/Features must use lowercase snake_case",
+        "tests/ParhelionTests must use lowercase snake_case",
     ]
 
 

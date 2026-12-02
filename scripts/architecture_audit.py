@@ -11,7 +11,7 @@ from pathlib import Path, PurePosixPath
 
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE_DIRS = ("cli/opsb_core", "runtime", "scheduler")
-SWIFT_ROOTS = {"sources": "Sources", "tests": "Tests"}
+CODE_ROOTS = {"cli", "runtime", "scheduler", "sources", "tests"}
 
 
 def directory_naming_issues(paths: list[str]) -> list[str]:
@@ -21,21 +21,13 @@ def directory_naming_issues(paths: list[str]) -> list[str]:
     issues = []
     for directory in directories:
         parts = directory.parts
-        swift_root = SWIFT_ROOTS.get(parts[0].casefold())
         earlier = folded.setdefault(directory.as_posix().casefold(), directory)
         if earlier != directory:
             issues.append(f"{directory} conflicts with {earlier} on a case-insensitive filesystem")
-        if ("tests", "fixtures") in zip(parts[:-1], parts[1:-1]) or (
-            swift_root == "Tests" and "Fixtures" in parts[:-1]
-        ):
+        if "fixtures" in parts[:-1] and "tests" in parts[:parts.index("fixtures")]:
             continue
         name = directory.name
-        if swift_root:
-            if len(parts) == 1 and name != swift_root:
-                issues.append(f"{directory} must use the SwiftPM root {swift_root}")
-            elif not re.fullmatch(r"[A-Z][A-Za-z0-9]*", name):
-                issues.append(f"{directory} must use PascalCase")
-        elif parts[0] in ("cli", "runtime", "scheduler"):
+        if parts[0].casefold() in CODE_ROOTS:
             if not re.fullmatch(r"[a-z][a-z0-9]*(?:_[a-z0-9]+)*", name):
                 issues.append(f"{directory} must use lowercase snake_case")
         elif name != name.lower():

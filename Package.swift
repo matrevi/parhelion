@@ -12,8 +12,12 @@ let package = Package(
     targets: [
         .executableTarget(
             name: "Parhelion",
-            path: "Sources/Parhelion"
+            path: "sources/parhelion"
         ),
-        .testTarget(name: "ParhelionTests", dependencies: ["Parhelion"])
+        .testTarget(
+            name: "ParhelionTests",
+            dependencies: ["Parhelion"],
+            path: "tests/parhelion_tests"
+        )
     ]
 )

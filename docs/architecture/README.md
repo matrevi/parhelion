@@ -44,7 +44,7 @@ flowchart LR
 
 | 领域 | 当前入口与职责 | 相邻边界 |
 | --- | --- | --- |
-| SwiftUI | [App](../../Sources/Parhelion/App) 装配窗口和导航，[Features](../../Sources/Parhelion/Features) 组织比赛、设备、协作、知识库及设置，[Domain](../../Sources/Parhelion/Domain) 解码后端数据，[DesignSystem](../../Sources/Parhelion/DesignSystem) 绘制通用控件 | [Core](../../Sources/Parhelion/Core) 的 `DaemonClient` 持有 HTTP/SSE，`OpsRepository` 和 `ProcessClient` 持有 CLI/子进程协议。设置表单经仓库提交操作 |
+| SwiftUI | [app](../../sources/parhelion/app) 装配窗口和导航，[features](../../sources/parhelion/features) 组织比赛、设备、协作、知识库及设置，[domain](../../sources/parhelion/domain) 解码后端数据，[design_system](../../sources/parhelion/design_system) 绘制通用控件 | [core](../../sources/parhelion/core) 的 `DaemonClient` 持有 HTTP/SSE，`OpsRepository` 和 `ProcessClient` 持有 CLI/子进程协议。设置表单经仓库提交操作 |
 | 公共入口 | [opsb](../../cli/opsb) 提供 CLI，[MCP](../../cli/opsb_core/mcp) 注册工具和角色，[daemon](../../cli/opsb_core/daemon) 提供回环 HTTP/SSE 和后台派发 | MCP 代理经[回环客户端](../../cli/opsb_core/daemon/client.py)发现和调用 daemon。CLI 和 MCP 都接同一套调度服务，保留旧路由回退、工具表上限和分页 |
 | 比赛与仓库 | [比赛发现](../../cli/opsb_core/services/contest_scrape_service.py)、[脚手架](../../cli/opsb_core/services/scaffold_service.py)、[规则快照](../../cli/opsb_core/services/judge_rules.py) 管题目、公开模板和比赛规则 | `opsb.workspace.json` 与旧清单均能读。Git 分支和 SHA 定位源码，oracle 与受保护模板由平台冻结 |
 | 运行与验证 | [test_runs](../../cli/opsb_core/services/test_runs.py) 管运行登记，[suite](../../scheduler/suite.py) 管用例，[case_bench](../../scheduler/case_bench.py) 聚合正式证据，[runtime](../../runtime) 管远端进程 | 历史结果目录、sim/probe 的非正式证据、CPU/NPU 角色隔离、逐次校验与计时源隔离 |
@@ -57,10 +57,12 @@ flowchart LR
 
 ## 目录命名
 
-- SwiftPM 使用 `Sources` 和 `Tests`。模块和 Swift 分组目录使用 PascalCase，例如 `Sources/Parhelion/Features/NpuMonitor`。
-- `cli`、`runtime` 和 `scheduler` 下的 Python 目录使用小写 `snake_case`，例如 `opsb_core` 和 `npu_runtime`。
+- 仓库自有目录统一小写。Swift 和 Python 的代码目录使用 `snake_case`，例如 `sources/parhelion/features/npu_monitor`、`cli/opsb_core`。
+- SwiftPM 在 `Package.swift` 明确指定 `sources/parhelion` 与 `tests/parhelion_tests`。模块和构建产物名称仍使用 `Parhelion`。
 - 文档、工具和其他仓库目录使用小写。允许版本点号及连字符，例如 `docs/v4.2` 和 `tools/codex-seat`。
 - 测试夹具内部保留外部题名和采集器原始目录名，例如 `Op` 和 `PROF_000001`。整个库都避免只有大小写不同的目录路径。
+
+历史报告引用当时的 `Sources/Parhelion` 和 `Tests/ParhelionTests` 时，可以从对应 Git 版本查阅。
 
 CI 运行 `python scripts/architecture_audit.py --check-directory-names`，检查 Git 跟踪的路径。改动已有目录时，同步更新构建、脚本、路径引用及 AOCI。
 
