@@ -974,9 +974,11 @@ class SchedulerEngine:
         })
 
     def _visible_unsubmitted(self, queue):
+        from .parhelion_paths import is_minimal_problem
         candidates = self._discover_unsubmitted_candidates()
         if self.config.submit_mode == "reviewer_gate":
             candidates = [row for row in candidates if row.get("is_critical_restore")
+                          or is_minimal_problem(row.get("title"))
                           or self.gate._find_override(row["title"], row["sha"]).get("action") == "approve"]
         return self._auto_request(candidates, queue)
 

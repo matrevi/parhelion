@@ -150,6 +150,64 @@ struct SSHTestResult: Codable {
     }
 }
 
+struct SSHDeployResult: Codable {
+    let ok: Bool
+    let host: String
+    let sshLatencyMs: Double?
+    let probeInstalled: Bool?
+    let runtimeSynced: Bool?
+    let runtimeFilesCount: Int?
+    let socName: String?
+    let hbmTotalMib: Int?
+    let sdkVersion: String?
+    let hostCpus: Int?
+    let cgroupVcpus: Int?
+    let cgroupMemGib: Double?
+    let toolchainEnv: String?
+    let workRoot: String?
+    let pythonVersion: String?
+    let error: String?
+
+    enum CodingKeys: String, CodingKey {
+        case ok, host, error
+        case sshLatencyMs = "ssh_latency_ms"
+        case probeInstalled = "probe_installed"
+        case runtimeSynced = "runtime_synced"
+        case runtimeFilesCount = "runtime_files_count"
+        case socName = "soc_name"
+        case hbmTotalMib = "hbm_total_mib"
+        case sdkVersion = "sdk_version"
+        case hostCpus = "host_cpus"
+        case cgroupVcpus = "cgroup_vcpus"
+        case cgroupMemGib = "cgroup_mem_gib"
+        case toolchainEnv = "toolchain_env"
+        case workRoot = "work_root"
+        case pythonVersion = "python_version"
+    }
+}
+
+struct SSHImportResult: Codable {
+    let ok: Bool
+    let alias: String?
+    let role: String?
+    let provider: String?
+    let keyInstalledFrom: String?
+    let activeHost: String?
+    let pool: [String]?
+    let cpuPool: [String]?
+    let sshTest: SSHTestResult?
+    let deploy: SSHDeployResult?
+    let error: String?
+
+    enum CodingKeys: String, CodingKey {
+        case ok, alias, role, provider, pool, deploy, error
+        case keyInstalledFrom = "key_installed_from"
+        case activeHost = "active_host"
+        case cpuPool = "cpu_pool"
+        case sshTest = "ssh_test"
+    }
+}
+
 struct CollabInviteResponse: Codable {
     let ok: Bool
     let username: String

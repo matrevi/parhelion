@@ -9,8 +9,19 @@ import zipfile
 from pathlib import Path, PurePosixPath
 
 MANIFEST = '.judge-project.json'
+LEGACY_MANIFESTS = ('.cannjudge-project.json',)
+MANIFEST_NAMES = (MANIFEST, *LEGACY_MANIFESTS)
 PROTECTED_KERNEL_FILES = {'main.asc', 'judge.asc', 'data_utils.h'}
 KERNEL_NAME = re.compile(r'[A-Za-z0-9_][A-Za-z0-9_.-]*\.(asc|h)\Z')
+
+
+def find_manifest(directory):
+    base = Path(directory)
+    for name in MANIFEST_NAMES:
+        cand = base / name
+        if cand.is_file():
+            return cand
+    return None
 
 
 def relative_path(value):
@@ -102,8 +113,9 @@ def collect_kernel_files(project_dir, template, problem_id):
     if not required:
         raise ValueError('核函数模板没有可编辑文件，停止提交')
     base = Path(project_dir).resolve()
-    for manifest in (base / MANIFEST, base.parent / MANIFEST):
-        if manifest.is_file():
+    for parent in (base, base.parent):
+        manifest = find_manifest(parent)
+        if manifest is not None:
             if json.loads(manifest.read_text(encoding='utf-8')).get('problem_id') != problem_id:
                 raise ValueError('工程所属题目与提交目标不同')
     root = locate_root(base, required)

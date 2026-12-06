@@ -273,19 +273,20 @@ def _watch_boot(
     return None
 
 
-def _pace_retry(job: dict[str, Any], attempt_t0: float, deadline: float) -> None:
-    interval = None
+def _pace_retry(job: dict[str, Any], attempt_t0: float, deadline: float, *, min_delay: float = 0.0) -> None:
+    delay = None
     wall_start = datetime.datetime.fromisoformat(job["last_attempt_at"])
     while (current := _active_job(str(job["id"]))) is not None:
         updated_interval = max(1, int(current.get("interval_sec") or 1))
-        next_attempt = min(deadline, attempt_t0 + updated_interval)
+        effective_delay = max(float(updated_interval), float(min_delay))
+        next_attempt = min(deadline, attempt_t0 + effective_delay)
         remaining = next_attempt - time.monotonic()
         if remaining <= 0:
             return
-        if updated_interval != interval:
-            interval = updated_interval
+        if effective_delay != delay:
+            delay = effective_delay
             if next_attempt < deadline:
-                job["next_attempt_at"] = (wall_start + datetime.timedelta(seconds=interval)).isoformat()
+                job["next_attempt_at"] = (wall_start + datetime.timedelta(seconds=delay)).isoformat()
             else:
                 job["next_attempt_at"] = None
             if not _save_job(job):
@@ -377,6 +378,7 @@ def run_poll_loop(job_id: str) -> int:
     params = inspect.signature(start_environment).parameters
     if "inspect_on_error" in params or any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values()):
         start_options["inspect_on_error"] = False
+    lock_streak = 0
 
     while (cur := _active_job(job_id)) is not None:
         attempt_t0 = time.monotonic()
@@ -428,9 +430,17 @@ def run_poll_loop(job_id: str) -> int:
         error_kind = result.get("error_kind") or "unknown"
         if not result.get("retryable"):
             return _finish_job(cur, "failed", message, error_kind=error_kind)
-        if not _set_phase(cur, "polling", f"第 {attempt} 次未抢到：{message[:60]}",
+        if "423" in message.lower():
+            lock_streak += 1
+            cooldown = max(int(cur.get("interval_sec") or 1), min(30, 10 * lock_streak))
+            phase_msg = f"第 {attempt} 次触发限流锁 (HTTP 423)，冷却 {cooldown}s 后继续抢卡"
+        else:
+            lock_streak = 0
+            cooldown = 0
+            phase_msg = f"第 {attempt} 次未抢到：{message[:60]}"
+        if not _set_phase(cur, "polling", phase_msg,
                           last_error=message, last_error_kind=error_kind):
             return 1
         if not max_attempts or attempt < max_attempts:
-            _pace_retry(cur, attempt_t0, deadline)
+            _pace_retry(cur, attempt_t0, deadline, min_delay=float(cooldown))
     return 1

@@ -11,7 +11,7 @@ struct SettingsRootView: View {
                 .tabItem { Label(lang.tr("Harness 驱动", "Harness Drivers"), systemImage: "terminal.fill") }
 
             CANNLabSettingsTab()
-                .tabItem { Label(lang.tr("CANNLab 云主机", "CANNLab"), systemImage: "server.rack") }
+                .tabItem { Label(lang.tr("云算力主机", "Cloud Hosts"), systemImage: "server.rack") }
 
             AccountsSettingsTab()
                 .tabItem { Label(lang.tr("平台账号认证", "Accounts"), systemImage: "person.badge.key.fill") }

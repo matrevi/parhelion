@@ -36,6 +36,14 @@ struct DriverSettingsTab: View {
                             Text(lang.tr("统一 Harness 驱动控制", "Unified Harness Driver"))
                                 .font(.system(size: 13.5, weight: .bold))
                             SemanticPill(text: store.activeDriver.uppercased(), compact: true)
+                            if store.minimalMode {
+                                SemanticPill(text: lang.tr("全局极简 MCP", "MINIMAL MCP"), compact: true)
+                            } else if !store.minimalProblems.isEmpty {
+                                SemanticPill(
+                                    text: lang.tr("A/B 极简 \(store.minimalProblems.count) 题", "A/B MINIMAL \(store.minimalProblems.count)"),
+                                    compact: true
+                                )
+                            }
                         }
                         Text(lang.tr(
                             "选择默认调优对话 Harness（GUI Deep-Link / Headless CLI），并一键向当前工作区投影 Skills 与 MCP。",
@@ -93,6 +101,87 @@ struct DriverSettingsTab: View {
                 }
                 .toggleStyle(.switch)
                 .controlSize(.small)
+
+                Divider()
+
+                Toggle(isOn: Binding(
+                    get: { store.minimalMode },
+                    set: { enabled in Task { await store.setMinimalMode(enabled) } }
+                )) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(lang.tr("极简模式（仅 NPU/CPU 调度 + 提交 MCP）", "Minimal Mode (NPU/CPU Scheduling + Submit MCP Only)"))
+                            .font(.system(size: 11.5, weight: .semibold))
+                        Text(lang.tr(
+                            "总开关：开启后关闭黑板/战情室/卡住引导/Dreamer/知识库，仅向 Worker 暴露 test/submit_gate/agent_report 等 6 个工具并用一句话提示词启动，让基模自由探索并在有突破时汇报主控。",
+                            "Master switch: disables blackboard, war room, guidance, Dreamer, and KB; exposes only 6 core test/submit/report tools to workers with a 1-sentence prompt so foundation models iterate freely."
+                        ))
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(.secondary)
+                    }
+                }
+                .toggleStyle(.switch)
+                .controlSize(.small)
+
+                if !store.minimalMode {
+                    minimalProblemsSection
+                }
+            }
+        }
+    }
+
+    private var minimalProblemsSection: some View {
+        let snapshotTitles = (store.snapshot?.problems ?? []).map(\.title)
+        let extraTitles = store.minimalProblems.filter { p in
+            !snapshotTitles.contains { $0.caseInsensitiveCompare(p) == .orderedSame }
+        }
+        let allTitles = snapshotTitles + extraTitles
+        let selectedKeys = Set(store.minimalProblems.map { $0.lowercased() })
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 8) {
+                Text(lang.tr(
+                    "按题 A/B 分流（选中题走极简 6 工具，其余走原完整模式，共享 NPU/CPU 与提交队列）",
+                    "Per-Problem A/B Split (selected use 6-tool minimal mode, rest use full mode; shared NPU/CPU & submit queue)"
+                ))
+                .font(.system(size: 10.5, weight: .medium))
+                .foregroundStyle(.secondary)
+                Spacer()
+                if !store.minimalProblems.isEmpty {
+                    Button(lang.tr("清空", "Clear")) {
+                        Task { await store.setMinimalProblems([]) }
+                    }
+                    .buttonStyle(.borderless)
+                    .font(.system(size: 10.5, weight: .semibold))
+                }
+            }
+            if !allTitles.isEmpty {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 6) {
+                        ForEach(allTitles, id: \.self) { title in
+                            let selected = selectedKeys.contains(title.lowercased())
+                            Button {
+                                Task { await store.toggleMinimalProblem(title) }
+                            } label: {
+                                HStack(spacing: 4) {
+                                    Image(systemName: selected ? "bolt.fill" : "circle")
+                                        .font(.system(size: 9))
+                                    Text(title)
+                                        .font(.system(size: 10.5, weight: selected ? .semibold : .regular, design: .monospaced))
+                                        .lineLimit(1)
+                                }
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 4)
+                                .background(
+                                    Capsule().fill(selected ? Color.orange.opacity(0.18) : Color.primary.opacity(0.06))
+                                )
+                                .overlay(
+                                    Capsule().stroke(selected ? Color.orange.opacity(0.6) : Color.clear, lineWidth: 1)
+                                )
+                                .foregroundStyle(selected ? Color.orange : Color.primary)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                }
             }
         }
     }

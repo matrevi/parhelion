@@ -28,7 +28,7 @@ from ..services import judge_rules
 from ..services.problem_repo_service import bootstrap_workspace_repos
 from ..services.scaffold_service import scaffold_workspace, write_agent_guides
 from ..services.skills_service import get_skills_status, install_skills
-from ..services.ssh_service import parse_ssh_hosts, upsert_ssh_config_block
+from ..services.ssh_service import deploy_ssh_host, import_ssh_command, parse_ssh_hosts, upsert_ssh_config_block
 from ..device_hosts import cpu_hosts, device_hosts, set_cpu_pool, set_pool
 
 
@@ -410,6 +410,37 @@ def run_ssh(args: argparse.Namespace) -> int:
             upsert_ssh_config_block(entry)
         print(json.dumps({"ok": True, "saved": entry, "hosts": parse_ssh_hosts(cfg)["hosts"]}, ensure_ascii=False))
         return 0
+    if args.ssh_cmd == "import":
+        raw_cmd = sys.stdin.read().strip() if getattr(args, "stdin", False) else (args.command or "").strip()
+        try:
+            res = import_ssh_command(
+                raw_cmd,
+                cfg,
+                alias=getattr(args, "alias", "") or "",
+                key_file=getattr(args, "key_file", "") or "",
+                role=getattr(args, "role", "npu") or "npu",
+                activate=bool(getattr(args, "activate", False)),
+                pool=not bool(getattr(args, "no_pool", False)),
+                write_ssh_config=not bool(getattr(args, "no_ssh_config", False)),
+            )
+            ConfigRepository.save(cfg)
+            if getattr(args, "deploy", False):
+                dep = deploy_ssh_host(res["alias"])
+                res["deploy"] = dep
+                if dep.get("ssh_test"):
+                    res["ssh_test"] = dep["ssh_test"]
+            elif getattr(args, "test", False):
+                from ..services.npu_service import test_ssh_connectivity
+                res["ssh_test"] = test_ssh_connectivity(res["alias"])
+        except (ValueError, FileNotFoundError, OSError) as exc:
+            print(json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False))
+            return 1
+        print(json.dumps(res, ensure_ascii=False))
+        return 0
+    if args.ssh_cmd == "deploy":
+        dep = deploy_ssh_host(args.alias)
+        print(json.dumps(dep, ensure_ascii=False))
+        return 0 if dep.get("ok") else 1
     return 1
 
 

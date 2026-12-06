@@ -26,6 +26,7 @@ from ..drivers.base import resolve_session_logs_dir, resolve_workspace_state_dir
 from ..drivers.brief import (
     SEAT_CONTRACTS,
     compose_bench_author_brief,
+    compose_minimal_worker_brief,
     compose_seat_contract,
     compose_session_brief,
     prepare_session_worktree,
@@ -412,8 +413,13 @@ class _WorkerRunner:
                 self.lease.close()
 
     def wake_for_board(self) -> bool:
+        if availability.minimal_mode_enabled():
+            return False
         with self._board_wake_lock:
-            if self.busy or self._stop_flag.is_set() or not self._queue.empty() or not self.store.get_agent(self.agent_id):
+            rec = self.store.get_agent(self.agent_id)
+            if self.busy or self._stop_flag.is_set() or not self._queue.empty() or not rec:
+                return False
+            if availability.is_minimal_problem(rec.get("problem")):
                 return False
             cursor = self.store.get_board_cursor(self.agent_id)
             if cursor["pending_wake_seq"] <= max(cursor["last_read_seq"], self._board_retry_after):
@@ -446,7 +452,10 @@ class _WorkerRunner:
                 self._on_notify()
 
             try:
-                updates, seq = blackboard.build_unread_injection(self.store, self.agent_id, consume=False)
+                if availability.is_minimal_problem(rec.get("problem")):
+                    updates, seq = "", 0
+                else:
+                    updates, seq = blackboard.build_unread_injection(self.store, self.agent_id, consume=False)
                 if updates:
                     prompt = f"{prompt}\n\n{updates}"
                 elif prompt == blackboard.BOARD_SYNC_PROMPT:
@@ -582,7 +591,7 @@ class AgentMeshManager:
 
     def process_pending_inboxes(self, workspace: Path) -> int:
         """Dispatch eligible inboxes and return the number of background wakes scheduled."""
-        if self._peer_stopped.is_set():
+        if self._peer_stopped.is_set() or availability.minimal_mode_enabled():
             return 0
         if not self._custom_pool:
             try:
@@ -598,6 +607,7 @@ class AgentMeshManager:
             return 0
         reviewers = {}
         reviewer_ids = set()
+        reviewer_problems: dict[str, str] = {}
         if any(key.startswith(("reviewer:", "reviewer-seat:")) for key in pending):
             suspended = self.suspended_keys(ws)
             seats = store.list_agents(include_stopped=False, limit=-1)
@@ -607,6 +617,7 @@ class AgentMeshManager:
                         and f"{seat['driver']}:{seat['model']}" not in suspended):
                     reviewers.setdefault(seat["problem"].casefold(), seat["agent_id"])
                     reviewer_ids.add(seat["agent_id"])
+                    reviewer_problems[seat["agent_id"]] = str(seat.get("problem") or "")
         scheduled = 0
         with self._lock:
             if self._peer_stopped.is_set():
@@ -615,10 +626,16 @@ class AgentMeshManager:
             for key in pending:
                 role, _, target = key.partition(":")
                 if role == "reviewer":
+                    if availability.is_minimal_problem(target):
+                        continue
                     agent_id = reviewers.get(target.casefold())
                 elif role == "reviewer-seat" and target in reviewer_ids:
+                    if availability.is_minimal_problem(reviewer_problems.get(target)):
+                        continue
                     agent_id = target
                 elif role == "dreamer" and target:
+                    if availability.is_minimal_problem(target):
+                        continue
                     agent_id = key
                 else:
                     continue
@@ -1150,6 +1167,7 @@ class AgentMeshManager:
             gains = ledger_auto.guard(epoch_gains, rows, gamma) or {}
             from scheduler import receipts
 
+            minimal = availability.is_minimal_problem(title)
             dream_threshold = max(1, int(_cfg.ConfigRepository.load().get("always_on", {}).get(
                 "dreamer_no_gain_threshold", 3)))
             historical_window_sec = 3600.0
@@ -1203,11 +1221,11 @@ class AgentMeshManager:
                             outbox_body = f"SHA {sha[:7]} · {row['status']}"
                         outbox.emit_outbox(store, "OFFICIAL_RECEIPT", outbox_title, outbox_body,
                                            problem=title, meta=facts, dedup_key=f"outbox:receipt:{sid}")
-                    if no_gain == dream_threshold:
+                    if not minimal and no_gain == dream_threshold:
                         inbox_runtime.enqueue_event(store, inbox_runtime.dreamer_inbox_key(title), "NO_GAIN",
                                                     {**facts, "no_gain_streak": no_gain},
                                                     dedup_key=f"dreamer:no-gain:{sid}")
-                    if not already_on_board:
+                    if not minimal and not already_on_board:
                         try:
                             board_body, meta = build_receipt_board_payload(ws, row)
                         except (OSError, TypeError, KeyError, ValueError):
@@ -1230,7 +1248,7 @@ class AgentMeshManager:
                     from ..services.queue_service import check_commit_safety_gate
                     if sha and check_commit_safety_gate(ws, title, sha):
                         events.append(("escape_zero", "Review the local/online divergence, add a regression case, and assign an independent KB review."))
-                        if not is_historical_backfill and not already_on_board and i > last_pass_idx:
+                        if not minimal and not is_historical_backfill and not already_on_board and i > last_pass_idx:
                             outbox.emit_outbox(store, "ESCAPE_DETECTED", f"{title} · 线上逃逸 ({row['status']})",
                                                f"SHA {sha[:7]} 本地通过但线上 {row['status']}，已触发复现校准",
                                                problem=title, severity="warning", meta=facts,
@@ -1249,7 +1267,7 @@ class AgentMeshManager:
                             self._enqueue_to_worker(ws, target, feedback, spawn_runner=False)
                         self._notify()
                 for kind, message in events:
-                    if kind == "stagnation" and not is_historical_backfill and not already_on_board:
+                    if not minimal and kind == "stagnation" and not is_historical_backfill and not already_on_board:
                         outbox.emit_outbox(store, "STAGNATION_HANDOFF", f"{title} · 6发停滞建议换席",
                                            f"近 6 发无同代增益（最新 {sha[:7]}）· sprint_start(replace=[\"{title}\"])",
                                            problem=title, meta=facts,
@@ -1614,8 +1632,19 @@ class AgentMeshManager:
         if safe_role == "bench-reviewer":
             safe_role = "bench_reviewer"
         cfg = _cfg.ConfigRepository.load()
-        lifecycle_mode = worker_lifecycle(
-            safe_role, reviewer_sleep_wake=bool(cfg.get("always_on", {}).get("reviewer_sleep_wake", True)) and bool(problem.strip()),
+        raw_prob_title = problem.strip()
+        if raw_prob_title:
+            try:
+                raw_prob_title, _, _ = resolve_problem_repo(ws, raw_prob_title)
+            except Exception:
+                pass
+        is_minimal = availability.is_minimal_problem(raw_prob_title, cfg)
+        lifecycle_mode = (
+            POOLED_SESSION
+            if is_minimal
+            else worker_lifecycle(
+                safe_role, reviewer_sleep_wake=bool(cfg.get("always_on", {}).get("reviewer_sleep_wake", True)) and bool(problem.strip()),
+            )
         )
         raw_driver = str(driver or "").strip().lower()
         raw_model = str(model or "").strip()
@@ -1743,7 +1772,17 @@ class AgentMeshManager:
             f"{prob_title or ws.name} · {safe_role}\n{task}\n\n"
             "Use Parhelion for tests and candidate submissions. Use squad to share findings with teammates."
         )
-        if safe_role in SEAT_CONTRACTS and (prob_title or safe_role == "knowledge"):
+        if is_minimal:
+            if prob_title:
+                worker_prompt = compose_minimal_worker_brief(
+                    ws, prob_title, goal=task, worktree=wt, branch=branch, driver=drv_kind,
+                )
+            else:
+                worker_prompt = (
+                    f"{ws.name}\n{task}\n"
+                    "Use `test` for NPU/CPU validation; when you have a breakthrough, report the SHA and evidence via `agent_report`."
+                )
+        elif safe_role in SEAT_CONTRACTS and (prob_title or safe_role == "knowledge"):
             worker_prompt = compose_seat_contract(ws, safe_role, problem=prob_title, worktree=wt, branch=branch,
                                                   goal=task)
         elif safe_role in BENCH_CALIBRATOR_ROLES and prob_title:
@@ -1758,7 +1797,7 @@ class AgentMeshManager:
                                                       handover=handover)
             except Exception:
                 pass
-        if handover and safe_role in SEAT_CONTRACTS:
+        if not is_minimal and handover and safe_role in SEAT_CONTRACTS:
             worker_prompt = worker_prompt + "\n\n" + str(handover).strip()
         log_path = resolve_session_logs_dir() / f"mesh-{agent_id}.jsonl"
         try:
@@ -1865,6 +1904,12 @@ class AgentMeshManager:
         role, problem = str(rec.get("role_label") or "worker"), str(rec.get("problem") or "")
         wt = Path(rec.get("worktree") or ws)
         branch = str(rec.get("branch") or "")
+        if availability.is_minimal_problem(problem):
+            brief = (
+                compose_minimal_worker_brief(ws, problem, goal=task, worktree=wt, branch=branch, driver=str(rec.get("driver") or ""))
+                if problem else task
+            )
+            return "Previous session restarted; check `git log` in your worktree and continue.\n\n" + brief
         if role in SEAT_CONTRACTS:
             brief = compose_seat_contract(ws, role, problem=problem, worktree=wt, branch=branch, goal=task)
         elif role in BENCH_CALIBRATOR_ROLES:

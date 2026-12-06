@@ -234,6 +234,20 @@ struct OpsRepository: Sendable {
         try await decodeCLI(["driver", "same-harness", enabled ? "--enable" : "--disable", "--json"], timeout: 8.0)
     }
 
+    func setMinimalMode(_ enabled: Bool) async throws -> DriverMinimalModeResponse {
+        try await decodeCLI(["driver", "minimal-mode", enabled ? "--enable" : "--disable", "--json"], timeout: 8.0)
+    }
+
+    func setMinimalProblems(_ problems: [String]) async throws -> DriverMinimalModeResponse {
+        if problems.isEmpty {
+            return try await decodeCLI(["driver", "minimal-mode", "--clear-problems", "--json"], timeout: 8.0)
+        }
+        return try await decodeCLI(
+            ["driver", "minimal-mode", "--set-problems", problems.joined(separator: ","), "--json"],
+            timeout: 8.0
+        )
+    }
+
     func setWorkerModel(_ model: String, driver: String) async throws -> DriverSelectResponse {
         try await decodeCLI(["driver", "model", driver, model, "--json"], timeout: 8.0)
     }

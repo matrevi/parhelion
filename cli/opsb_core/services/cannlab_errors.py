@@ -45,6 +45,7 @@ NO_RESOURCE_PATTERNS = (
 )
 
 TRANSIENT_API_PATTERNS = (
+    "http 423",
     "http 429",
     "http 500",
     "http 502",

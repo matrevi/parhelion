@@ -22,7 +22,7 @@ from ict_cli import ICTClient  # noqa: E402
 sys.path.insert(0, str(RUNTIME_DIR.parent))
 from scheduler.probes import OPENING_PROBES, compile_evidence, submitted_attempts
 from scheduler.case_bench import formal_evidence, has_reference
-from scheduler.parhelion_paths import atomic_write_json
+from scheduler.parhelion_paths import atomic_write_json, load_problem_manifest
 
 
 def _resolve_workspace(explicit: str | None) -> Path:
@@ -35,7 +35,12 @@ def _resolve_workspace(explicit: str | None) -> Path:
 
 
 def _load_problems(workspace: Path) -> list[dict]:
-    for cand in (workspace / "opsb.workspace.json", workspace / "bench" / "problems.json"):
+    manifest = load_problem_manifest(workspace)
+    if manifest:
+        return manifest
+    candidates = [workspace / "opsb.workspace.json", workspace / "bench" / "problems.json"]
+    candidates.extend(sorted(p for p in workspace.glob("*/problems.json") if p not in candidates))
+    for cand in candidates:
         if cand.is_file():
             data = json.loads(cand.read_text(encoding="utf-8"))
             if isinstance(data, dict) and isinstance(data.get("problems"), list):

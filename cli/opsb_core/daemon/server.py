@@ -353,6 +353,9 @@ class OpsbDaemonRuntime:
         while not stop.wait(INBOX_TICK_SEC):
             try:
                 cfg = ConfigRepository.load()
+                from ..drivers.availability import minimal_mode_enabled
+                if minimal_mode_enabled(cfg):
+                    continue
                 workspaces = {self.workspace, self.resolve_ws(cfg.get("active_workspace"))}
                 workspaces.update(self.resolve_ws(path) for path in cfg.get("workspaces", []) if path)
             except Exception as exc:

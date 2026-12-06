@@ -92,7 +92,16 @@ def write_archive(out, repo, sha, base_sha=None):
 
 @contextmanager
 def remote_case_process(repo, sha, host, cfg, env_script):
-    shell = (f"source {shlex.quote(env_script)} >/dev/null && " if env_script else "")
+    if env_script:
+        q = shlex.quote(env_script)
+        shell = (
+            f"if [ -f {q} ]; then source {q} >/dev/null; "
+            f"elif [ -f /usr/local/Ascend/ascend-toolkit/set_env.sh ]; then source /usr/local/Ascend/ascend-toolkit/set_env.sh >/dev/null; "
+            f"elif [ -f \"$HOME/Ascend/ascend-toolkit/set_env.sh\" ]; then source \"$HOME/Ascend/ascend-toolkit/set_env.sh\" >/dev/null; "
+            f"else source {q} >/dev/null; fi && "
+        )
+    else:
+        shell = ""
     shell += "exec python3 -u -c " + shlex.quote(BOOTSTRAP)
     with tempfile.TemporaryFile() as payload:
         payload.write((json.dumps(cfg) + "\n").encode())

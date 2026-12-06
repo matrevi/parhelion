@@ -349,6 +349,59 @@ def _memory_prefix(workspace: Path, problem: str = "") -> str:
     return "".join(card + ("\n" if card.endswith("\n") else "\n\n") for card in cards if card)
 
 
+def compose_minimal_worker_brief(
+    workspace: Path,
+    problem: str,
+    goal: str = "",
+    *,
+    worktree: Path | None = None,
+    branch: str = "",
+    driver: str = "",
+) -> str:
+    """Ultra-lean 1-sentence worker prompt for minimal_mode (unified NPU/CPU test + submit MCP only)."""
+    ws = workspace.expanduser().resolve()
+    title, repo_dir, _ = resolve_problem_repo(ws, problem)
+    wt = Path(worktree) if worktree else repo_dir
+    commit_hint = (
+        "commit in `/workspace`"
+        if driver == "codex" and wt.parent.name == ".worktrees"
+        else "commit & push your branch"
+    )
+    branch_part = f" ({branch})" if branch else ""
+    goal_text = " ".join(goal.split()) or f"Optimize `{title}` for maximum official score."
+    return (
+        f"Problem: {title} | Worktree: `{wt}`{branch_part}\n"
+        f"{goal_text}\n"
+        f"Use `test` (pass full SHA after {commit_hint}) for unified NPU/CPU build & benchmark; "
+        f"when you have a verified breakthrough, send the commit SHA and submission summary to the orchestrator via `agent_report` "
+        f"(or check/enqueue via `submit_gate`)."
+    )
+
+
+def compose_minimal_orchestrator_brief(
+    workspace: Path,
+    probs: list[dict[str, Any]],
+    goal: str = "",
+) -> str:
+    """Ultra-lean orchestrator prompt for minimal_mode."""
+    ws = workspace.expanduser().resolve()
+    ranked = sorted(
+        (p for p in probs if p.get("title")),
+        key=lambda p: (-int(p.get("difficulty") or 2), str(p.get("title"))),
+    )
+    roster = ", ".join(f"{p['title']}(x{p.get('difficulty') or 2})" for p in ranked)
+    lines = [
+        f"# Parhelion Minimal Orchestrator · `{ws}`",
+        "Minimal MCP mode is active: Parhelion acts only as a unified NPU/CPU test scheduler + submitter.",
+        "Use `agent_spawn` to give workers a concise 1-sentence task, `wait`/`agent_messages` to receive breakthrough reports (SHA + evidence), and `submit_gate` to submit verified winners.",
+    ]
+    if goal.strip():
+        lines.append(f"Goal: {' '.join(goal.split())}")
+    if roster:
+        lines.append(f"Problems: {roster}")
+    return "\n".join(lines)
+
+
 def compose_session_brief(
     workspace: Path,
     problem: str,
@@ -373,6 +426,11 @@ def compose_session_brief(
     """
     ws = workspace.expanduser().resolve()
     title, repo_dir, p_meta = resolve_problem_repo(ws, problem)
+    from .availability import is_minimal_problem
+    if is_minimal_problem(title):
+        return compose_minimal_worker_brief(
+            ws, title, goal=goal, worktree=worktree, branch=branch, driver=driver,
+        )
     diff = int((p_meta or {}).get("difficulty") or _cfg.DEFAULT_DIFFICULTIES.get(title, 2))
     wt = Path(worktree) if worktree else repo_dir
     commit_part = (
@@ -598,10 +656,21 @@ def compose_contest_subagent_brief(workspace: Path, goal: str = "") -> str:
     ws = workspace.expanduser().resolve()
     meta = resolve_workspace_meta(ws)
     probs = meta.get("problems") or []
+    from .availability import minimal_mode_enabled, minimal_problems
+    if minimal_mode_enabled():
+        return compose_minimal_orchestrator_brief(ws, probs, goal=goal)
+    min_probs = minimal_problems()
     if meta["layout"] == "clean-agents-first" or any(
         _template_layout(ws / str(p.get("path") or p.get("title"))) for p in probs
     ):
-        return _clean_sprint_brief(ws, probs, goal)
+        base = _clean_sprint_brief(ws, probs, goal)
+        if min_probs:
+            note = (
+                f"\n\n[A/B MINIMAL ARM] Minimal MCP problems ({len(min_probs)}): {', '.join(min_probs)}. "
+                "Spawn those with a concise 1-sentence task via agent_spawn; receive breakthroughs via agent_messages and submit via submit_gate."
+            )
+            return _truncate_utf8(base + note, MAX_ORCHESTRATOR_BRIEF_BYTES + 400)
+        return base
     snapshot = _cfg.read_json(ws / "results" / "score-snapshot.json", {})
     if not isinstance(snapshot, dict):
         snapshot = {}

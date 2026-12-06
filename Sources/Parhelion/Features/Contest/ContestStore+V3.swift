@@ -110,6 +110,8 @@ extension ContestStore {
         if let res = try? await repository.fetchDriverDoctor() {
             activeDriver = res.activeDriver
             allowSameHarnessWorkers = res.allowSameHarnessWorkers
+            minimalMode = res.minimalMode
+            minimalProblems = res.minimalProblems
             driverDiagnostics = res.diagnostics
         }
     }
@@ -122,6 +124,38 @@ extension ContestStore {
         } catch {
             errorMessage = error.localizedDescription
         }
+    }
+
+    func setMinimalMode(_ enabled: Bool) async {
+        do {
+            let res = try await repository.setMinimalMode(enabled)
+            minimalMode = res.minimalMode ?? enabled
+            if let probs = res.minimalProblems { minimalProblems = probs }
+            await reloadDriverDoctor()
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    func setMinimalProblems(_ problems: [String]) async {
+        do {
+            let res = try await repository.setMinimalProblems(problems)
+            minimalProblems = res.minimalProblems ?? problems
+            await reloadDriverDoctor()
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    func toggleMinimalProblem(_ title: String) async {
+        let key = title.lowercased()
+        var next = minimalProblems
+        if let idx = next.firstIndex(where: { $0.lowercased() == key }) {
+            next.remove(at: idx)
+        } else {
+            next.append(title)
+        }
+        await setMinimalProblems(next)
     }
 
     func setWorkerModel(_ model: String, driver: String) async {

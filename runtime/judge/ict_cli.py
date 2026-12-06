@@ -9,7 +9,7 @@ JUDGE_DIR = Path(__file__).resolve().parent
 if str(JUDGE_DIR) not in sys.path:
     sys.path.insert(0, str(JUDGE_DIR))
 import judge_cli as upstream
-from project_files import MANIFEST, locate_root, read_source, template_files
+from project_files import find_manifest, locate_root, read_source, template_files
 
 
 def collect_ict_files(project_dir, template, problem_id):
@@ -18,10 +18,10 @@ def collect_ict_files(project_dir, template, problem_id):
     if not required:
         raise ValueError('Template has no editable files')
     root = locate_root(project_dir, required)
-    manifest = root / MANIFEST
-    if not manifest.is_file():
+    manifest = find_manifest(root)
+    if manifest is None:
         raise ValueError('Missing .judge-project.json; download the official project first')
-    if json.loads(manifest.read_text())['problem_id'] != problem_id:
+    if json.loads(manifest.read_text(encoding='utf-8'))['problem_id'] != problem_id:
         raise ValueError('Project is bound to a different problem')
     for name, item in items.items():
         if not item['editable']:

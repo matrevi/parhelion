@@ -181,6 +181,19 @@ def _matches(info, version, lock):
                 and not info.get("draining"))
 
 
+def _resolve_lock_path(raw_lock: str) -> str:
+    target = Path(raw_lock)
+    try:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        if os.access(target.parent, os.W_OK):
+            return str(target)
+    except OSError:
+        pass
+    fallback = Path.home() / "work" / target.name
+    fallback.parent.mkdir(parents=True, exist_ok=True)
+    return str(fallback)
+
+
 def ensure_broker(cfg, source_text, companions=None):
     """Return the socket path of a broker running ``source_text``, starting one if needed, else None.
 
@@ -190,9 +203,10 @@ def ensure_broker(cfg, source_text, companions=None):
     try:
         directory = broker_dir()
         path = directory / "broker.sock"
+        lock_path = _resolve_lock_path(cfg["lock"])
         version = bundle_version(source_text, companions)
         info = _exchange(path, {"op": "hello"})
-        if _matches(info, version, cfg["lock"]):
+        if _matches(info, version, lock_path):
             return str(path)
         if info is not None:
             # A different broker owns the socket: let it finish its accepted jobs, then replace it.
@@ -208,7 +222,7 @@ def ensure_broker(cfg, source_text, companions=None):
             fcntl.flock(guard, fcntl.LOCK_EX)
             info = _exchange(path, {"op": "hello"})
             if info is not None:
-                return str(path) if _matches(info, version, cfg["lock"]) else None
+                return str(path) if _matches(info, version, lock_path) else None
             script = directory / f"broker-{version}.py"
             lib = directory / f"lib-{version}"
             for target, text in [(script, source_text)] + [(lib / f"{n}.py", t) for n, t in (companions or {}).items()]:
@@ -224,14 +238,14 @@ def ensure_broker(cfg, source_text, companions=None):
             with (directory / "broker.log").open("ab") as log:
                 subprocess.Popen(
                     [sys.executable, "-u", str(script), "--dir", str(directory),
-                     "--lock", cfg["lock"], "--device", str(cfg["device"])]
+                     "--lock", lock_path, "--device", str(cfg["device"])]
                     + (["--lib", str(lib)] if companions else []),
                     start_new_session=True, stdin=subprocess.DEVNULL, stdout=log, stderr=log,
                     cwd=str(directory),
                 )
             deadline = time.monotonic() + START_WAIT_SEC
             while time.monotonic() < deadline:
-                if _matches(_exchange(path, {"op": "hello"}), version, cfg["lock"]):
+                if _matches(_exchange(path, {"op": "hello"}), version, lock_path):
                     return str(path)
                 time.sleep(0.05)
             return None

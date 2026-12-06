@@ -217,8 +217,24 @@ aging_tau = float(cfg.get('aging_tau', 600.0))
 
 _dev = cfg.get('device') or {}
 work_root = pathlib.Path(_dev.get('work_root') or '/srv/work')
+try:
+    work_root.mkdir(parents=True, exist_ok=True)
+    if not os.access(work_root, os.W_OK):
+        raise PermissionError(str(work_root))
+except OSError:
+    work_root = pathlib.Path.home() / 'work'
+    work_root.mkdir(parents=True, exist_ok=True)
 work_prefix = _dev.get('work_prefix') or 'bench'
 toolchain_env = _dev.get('toolchain_env') or ''
+if toolchain_env and not pathlib.Path(toolchain_env).is_file():
+    for _cand in (
+        '/usr/local/Ascend/ascend-toolkit/set_env.sh',
+        '/usr/local/Ascend/cann/set_env.sh',
+        str(pathlib.Path.home() / 'Ascend/ascend-toolkit/set_env.sh'),
+    ):
+        if pathlib.Path(_cand).is_file():
+            toolchain_env = _cand
+            break
 soc_default = _dev.get('soc') or 'soc-a'
 build_target = _dev.get('build_target') or 'soc-a'
 extra_ops_env = _dev.get('extra_ops_env') or 'EXTRA_OPS_PATH'
@@ -262,6 +278,10 @@ env['GIT_TERMINAL_PROMPT'] = '0'
 env['OPSB_EXTRA_OPS_ENV'] = extra_ops_env
 env['OPSB_HOME_ENV'] = toolchain_home_env
 env['OPSB_RUNTIME_LIB'] = _dev.get('lib_runtime') or 'libruntime.so'
+if _dev.get('profiler_bin'):
+    env.setdefault('OPSB_DEVICE_PROFILER_BIN', str(_dev['profiler_bin']))
+if _dev.get('profiler_acl_flag'):
+    env.setdefault('OPSB_DEVICE_PROFILER_ACL_FLAG', str(_dev['profiler_acl_flag']))
 
 # ---------------- PHASE A: 32-CORE CPU SYNC, BUILD & CASE CACHE (0.0s NPU DIE LOCK) ----------------
 phase_a_t0 = time.monotonic()
@@ -354,6 +374,22 @@ try:
     # Adaptive CPU build parallelism: dynamically scales `-j` from server core count (16c/32c/etc.)
     # and live concurrent builds in `~/.opsb/cpu_builds/*.json`, reserving ~10% (min 2 cores) for NPU host/daemon.
     ncpu = os.cpu_count() or 16
+    # Respect container cgroup CPU quota (e.g. Huawei Cloud ModelArts 24 vCPU on a 192-core host).
+    try:
+        cg_v2 = pathlib.Path('/sys/fs/cgroup/cpu.max')
+        cg_q = pathlib.Path('/sys/fs/cgroup/cpu/cpu.cfs_quota_us')
+        cg_p = pathlib.Path('/sys/fs/cgroup/cpu/cpu.cfs_period_us')
+        if cg_v2.is_file():
+            parts = cg_v2.read_text(encoding='utf-8').strip().split()
+            if len(parts) == 2 and parts[0].isdigit() and parts[1].isdigit() and int(parts[1]) > 0:
+                ncpu = min(ncpu, max(1, int(parts[0]) // int(parts[1])))
+        elif cg_q.is_file() and cg_p.is_file():
+            q_val = int(cg_q.read_text(encoding='utf-8').strip())
+            p_val = int(cg_p.read_text(encoding='utf-8').strip())
+            if q_val > 0 and p_val > 0:
+                ncpu = min(ncpu, max(1, q_val // p_val))
+    except Exception:
+        pass
     active_builds = 1
     try:
         live_b = 0
@@ -433,8 +469,10 @@ try:
 
     emit(f'[PHASE-A] Building KernelC package + examples on {ncpu}-core CPU with adaptive -j{build_jobs} (active_builds={active_builds}, 0s NPU lock)...')
     phase_a_sh = r"""
-set -uo pipefail
+set -o pipefail
+set +u
 @@SRC@@
+set -u
 TARGET="${OPSB_BUILD_TARGET:-@@BUILD_TARGET@@}"
 JOBS="${OPSB_EFFECTIVE_BUILD_JOBS:-4}"
 if [ "${OPSB_MAKE_CLEAN:-0}" = "1" ]; then
@@ -850,6 +888,14 @@ env['OPSB_RUNTIME_DIR'] = str(runtime_dir)
 run_sh_path = repo / 'validation' / 'run-npu.sh'
 orig_script = run_sh_path.read_text(encoding='utf-8')
 exec_script = orig_script
+
+# 0) Rewrite hardcoded set_env.sh paths (e.g. /home/developer/Ascend/...) to the resolved host toolchain_env
+if toolchain_env:
+    exec_script = re.sub(
+        r'(?m)^(\s*(?:source|\.)\s+)(\S+set_env\.sh)\b',
+        lambda m: (m.group(1) + toolchain_env) if not pathlib.Path(m.group(2)).is_file() else m.group(0),
+        exec_script,
+    )
 
 # 1) Eliminate Python aclInit SOC probe inside Die-0 lock
 exec_script = re.sub(
@@ -1430,10 +1476,26 @@ def _run_profiler(repo, build_dir, application, pmu, out_dir):
     return {'profiler_us_median': round(median, 3), 'profiler_us_min': round(durations[0], 3),
             'profiler_us_max': round(durations[-1], 3), 'profiler_samples': len(durations)}
 root = pathlib.Path(cfg['remote_root'])
+try:
+    root.mkdir(parents=True, exist_ok=True)
+    if not os.access(root, os.W_OK):
+        raise PermissionError(str(root))
+except OSError:
+    root = pathlib.Path.home() / 'work' / root.name
+    root.mkdir(parents=True, exist_ok=True)
 repo = root / title
 # A compile check (judge toolchain) builds in its own directory and never touches build-npu.
 build_dir = repo / (cfg.get('build_dir') or 'build-npu')
 accel_env = cfg.get('accel_env') or ''
+if accel_env and not pathlib.Path(accel_env).is_file():
+    for _cand in (
+        '/usr/local/Ascend/ascend-toolkit/set_env.sh',
+        '/usr/local/Ascend/cann/set_env.sh',
+        str(pathlib.Path.home() / 'Ascend/ascend-toolkit/set_env.sh'),
+    ):
+        if pathlib.Path(_cand).is_file():
+            accel_env = _cand
+            break
 soc = cfg.get('soc') or _dev.get('soc') or 'soc-a'
 device_id = cfg.get('device_id', 0)
 arch = cfg.get('arch') or _dev.get('arch') or 'arch-v1'
@@ -1445,6 +1507,10 @@ env['GIT_TERMINAL_PROMPT'] = '0'
 env['OPSB_EXTRA_OPS_ENV'] = extra_ops_env
 env['OPSB_HOME_ENV'] = toolchain_home_env
 env['OPSB_RUNTIME_LIB'] = _dev.get('lib_runtime') or 'libruntime.so'
+if _dev.get('profiler_bin'):
+    env.setdefault('OPSB_DEVICE_PROFILER_BIN', str(_dev['profiler_bin']))
+if _dev.get('profiler_acl_flag'):
+    env.setdefault('OPSB_DEVICE_PROFILER_ACL_FLAG', str(_dev['profiler_acl_flag']))
 
 def sh(cmd, cwd=None, check=True, timeout=None):
     proc = subprocess.run(cmd, cwd=str(cwd) if cwd else None, env=env,

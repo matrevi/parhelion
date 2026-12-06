@@ -222,6 +222,9 @@ def scouting(manager: Any, ctx: Context, rec: dict[str, Any], found: dict[str, A
 def tick(manager: Any, ws: Path | str, *, force: bool = False, now: datetime.datetime | None = None) -> dict[str, Any]:
     """One guidance pass over the live seats (throttled to ``guidance.tick_sec``; never raises)."""
     try:
+        from ..drivers.availability import is_minimal_problem, minimal_mode_enabled
+        if minimal_mode_enabled():
+            return {"skipped": "minimal_mode"}
         s = settings()
         root = Path(ws).expanduser().resolve()
         ctx = Context(root, s, now or datetime.datetime.now(datetime.timezone.utc))
@@ -231,7 +234,12 @@ def tick(manager: Any, ws: Path | str, *, force: bool = False, now: datetime.dat
             return {"skipped": "throttled"}
         _LAST[str(root)] = time.monotonic()
         every = manager._store(root).list_agents(include_stopped=False, limit=-1)
-        recs = [r for r in every if r.get("problem") and r.get("role_label") not in NON_IMPLEMENTER]
+        recs = [
+            r for r in every
+            if r.get("problem")
+            and r.get("role_label") not in NON_IMPLEMENTER
+            and not is_minimal_problem(str(r.get("problem") or ""))
+        ]
         ctx.scouts = {str(r["agent_id"]) for r in manager._store(root).list_agents(limit=-1)
                       if r.get("role_label") == "scout"}
         ctx.live = {str(r["agent_id"]) for r in every}
@@ -240,7 +248,7 @@ def tick(manager: Any, ws: Path | str, *, force: bool = False, now: datetime.dat
         return {"error": str(exc)[:200]}
     tracks: dict[str, list[str]] = {}
     for rec in every:
-        if problem := rec.get("problem"):
+        if (problem := rec.get("problem")) and not is_minimal_problem(str(problem)):
             active = tracks.setdefault(problem, [])
             role = str(rec.get("role_label") or "")
             if role not in NON_IMPLEMENTER:
@@ -282,6 +290,10 @@ def attach(reply: Any, ws: Path | str, agent_id: str | None) -> Any:
         return reply
     out = reply
     try:
+        from ..drivers.availability import is_minimal_problem, minimal_mode_enabled
+        from ..mcp.tools import worker_problem
+        if minimal_mode_enabled() or is_minimal_problem(worker_problem(Path(ws), agent_id)):
+            return out
         s = settings()
         if not s.get("enabled", True):
             return out

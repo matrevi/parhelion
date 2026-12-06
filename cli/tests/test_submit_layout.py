@@ -47,6 +47,58 @@ class SubmitManifestTests(unittest.TestCase):
             rows = mod._load_problems(ws)
         self.assertEqual(rows[0]["title"], "ConcatD")
 
+    def test_legacy_multi_repo_subdir_manifest_supported(self) -> None:
+        mod = _submit_module()
+        with tempfile.TemporaryDirectory() as td:
+            ws = pathlib.Path(td)
+            (ws / "ict-cann-nov").mkdir()
+            (ws / "ict-cann-nov" / "problems.json").write_text(
+                json.dumps([{"title": "LayerNormV3", "path": "ict-cann-nov/LayerNormV3", "problem_id": "pid-ln"}]),
+                encoding="utf-8",
+            )
+            rows = mod._load_problems(ws)
+        self.assertEqual([r["title"] for r in rows], ["LayerNormV3"])
+        self.assertEqual(rows[0]["path"], "ict-cann-nov/LayerNormV3")
+        self.assertEqual(rows[0]["problem_id"], "pid-ln")
+
+    def test_collect_ict_and_kernel_files_accept_legacy_cannjudge_manifest(self) -> None:
+        judge_dir = str(SUP_ROOT / "runtime" / "judge")
+        if judge_dir not in sys.path:
+            sys.path.insert(0, judge_dir)
+        import ict_cli  # type: ignore[import-not-found]
+        import project_files  # type: ignore[import-not-found]
+
+        with tempfile.TemporaryDirectory() as td:
+            root = pathlib.Path(td)
+            (root / "op_kernel").mkdir()
+            (root / "op_kernel" / "foo.cpp").write_text("// editable\n", encoding="utf-8")
+            (root / "CMakeLists.txt").write_text("# readonly\n", encoding="utf-8")
+            (root / ".cannjudge-project.json").write_text(
+                json.dumps({"version": 1, "problem_id": "pid-legacy"}), encoding="utf-8"
+            )
+            template = {
+                "files": [
+                    {"path": "op_kernel/foo.cpp", "content": "// orig\n", "editable": True},
+                    {"path": "CMakeLists.txt", "content": "# readonly\n", "editable": False},
+                ]
+            }
+            files = ict_cli.collect_ict_files(str(root), template, "pid-legacy")
+            self.assertEqual(files, [{"path": "op_kernel/foo.cpp", "content": "// editable\n"}])
+            with self.assertRaises(ValueError):
+                ict_cli.collect_ict_files(str(root), template, "pid-other")
+
+        with tempfile.TemporaryDirectory() as td:
+            root = pathlib.Path(td)
+            (root / "kernel.asc").write_text("// kernel\n", encoding="utf-8")
+            (root / ".cannjudge-project.json").write_text(
+                json.dumps({"version": 1, "problem_id": "pid-k"}), encoding="utf-8"
+            )
+            template = {"files": [{"path": "kernel.asc", "content": "// orig\n", "editable": True}]}
+            files = project_files.collect_kernel_files(str(root), template, "pid-k")
+            self.assertEqual(files, [{"path": "kernel.asc", "content": "// kernel\n"}])
+            with self.assertRaises(ValueError):
+                project_files.collect_kernel_files(str(root), template, "pid-wrong")
+
     def test_source_matches_requires_editable_files_and_identical_bytes(self) -> None:
         mod = _submit_module()
         with tempfile.TemporaryDirectory() as td:

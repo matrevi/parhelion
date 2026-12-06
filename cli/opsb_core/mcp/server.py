@@ -92,7 +92,18 @@ def handle_jsonrpc_message(
         )
 
     if method == "tools/list":
-        return _jsonrpc_result(req_id, {"tools": list_tool_schemas(role=norm_role)})
+        ws_ctx: Path | None = None
+        if workspace is not None:
+            try:
+                ws_ctx = _resolve_workspace(workspace)
+            except Exception:
+                ws_ctx = None
+        elif norm_role in WORKER_ROLES and agent_id:
+            try:
+                ws_ctx = _resolve_workspace(None)
+            except Exception:
+                ws_ctx = None
+        return _jsonrpc_result(req_id, {"tools": list_tool_schemas(role=norm_role, workspace=ws_ctx, agent_id=agent_id)})
 
     if method == "tools/call":
         params = msg.get("params")
@@ -104,14 +115,13 @@ def handle_jsonrpc_message(
         tool_name = canonical_tool_name(tool_name)
         if tool_name not in TOOL_HANDLERS:
             return _jsonrpc_error(req_id, -32602, f"Unknown tool: {tool_name}")
-        if not is_tool_allowed_for_role(tool_name, norm_role):
+        ws = _resolve_workspace(workspace)
+        if not is_tool_allowed_for_role(tool_name, norm_role, workspace=ws, agent_id=agent_id):
             return _jsonrpc_error(req_id, -32601, f"Tool '{tool_name}' is disabled for role '{norm_role}'")
 
         raw_args = params.get("arguments")
         if raw_args is not None and not isinstance(raw_args, dict):
             return _jsonrpc_error(req_id, -32602, "Invalid params: arguments must be an object")
-
-        ws = _resolve_workspace(workspace)
         started = time.monotonic()
         try:
             payload = call_tool(tool_name, raw_args or {}, ws, role=norm_role, agent_id=agent_id)

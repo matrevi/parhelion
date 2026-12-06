@@ -179,3 +179,40 @@ def test_history_preserves_distinct_receipts_and_missing_scores(tmp_path):
     with journal.open("a") as handle:
         handle.write(json.dumps({**run, "submitted_at": second, "submission_id": "new", "score": 0}) + "\n")
     assert index_submission_history(tmp_path)["latest_sub_by_prob"]["Op"]["score"] == 0
+
+
+def test_captain_ranking_falls_back_to_contest_signup_status_on_http_422(tmp_path, monkeypatch):
+    import urllib.error
+
+    cid = "6a9e2d04bf41025d60f21804"
+    (tmp_path / "opsb.workspace.json").write_text(json.dumps({"contest_id": cid, "team_name": "old"}))
+    accounts = []
+    for slot in ("captain", "unsigned"):
+        session = tmp_path / f"{slot}.json"
+        session.write_text(json.dumps({"user_id": slot, "cookies": [{"name": "sid", "value": slot}]}))
+        accounts.append({"id": slot, "logged_in": True, "enabled": True, "user_id": slot,
+                         "session_file": str(session), "base_url": "https://example.test"})
+    monkeypatch.setattr(ranking, "list_judge_accounts", lambda: accounts)
+    monkeypatch.setattr(ranking, "refresh_async", Mock())
+
+    def fetch(base, cookie, path):
+        if path == f"/api/contests/{cid}/registration":
+            raise urllib.error.HTTPError(base + path, 422, "Unprocessable Entity", {}, None)
+        if path == f"/api/contests/{cid}":
+            if cookie == "sid=captain":
+                return {"_id": cid, "signup_status": {"signed_up": True, "team_name": "XJU第二少年团"}}
+            return {"_id": cid, "signup_status": {"signed_up": False}}
+        assert path == f"/api/submissions/contest/{cid}/stats"
+        return [
+            {"team": {"_id": "top-id", "team_name": "Leader"}, "score": 2005.03, "passCount": 10, "submissionCount": 100},
+            {"team": {"_id": "xju-id", "team_name": "XJU第二少年团"}, "score": 1572.6, "passCount": 10, "submissionCount": 286},
+        ]
+
+    monkeypatch.setattr(ranking, "fetch_json_with_cookie", fetch)
+    ranking.set_captain(tmp_path, "captain")
+    res = ranking.team_ranking(tmp_path, force=True)
+    assert (res["rank"], res["total"], res["team_name"], res["team_id"], res["score"]) == (
+        2, 2, "XJU第二少年团", "xju-id", 1572.6,
+    )
+    ranking.set_captain(tmp_path, "unsigned")
+    assert ranking.team_ranking(tmp_path, force=True)["ranking_state"] == "no_team"

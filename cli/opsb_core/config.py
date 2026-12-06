@@ -160,6 +160,8 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "agents": {
         "auto_replace_on_stagnation": False,
         "allow_same_harness_workers": False,
+        "minimal_mode": False,
+        "minimal_problems": [],
         "max_aux_workers": 4,
         "role_models": {},
     },

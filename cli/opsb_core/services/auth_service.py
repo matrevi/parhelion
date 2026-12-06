@@ -92,6 +92,59 @@ def find_gc_bin() -> str:
     return shutil.which("gc") or str(GC_CANDIDATES[0])
 
 
+def _find_node_bin_dir() -> str | None:
+    """Locate a directory containing `node` for GUI/daemon processes with a minimal PATH."""
+    home = Path.home()
+    candidates: list[Path] = []
+    nvm_root = home / ".nvm"
+    nvm_versions = nvm_root / "versions" / "node"
+    if nvm_versions.is_dir():
+        alias_file = nvm_root / "alias" / "default"
+        if alias_file.is_file():
+            try:
+                want = alias_file.read_text(encoding="utf-8").strip().lstrip("v")
+            except OSError:
+                want = ""
+            if want:
+                matched = sorted(
+                    (p / "bin" for p in nvm_versions.iterdir() if p.is_dir() and p.name.lstrip("v").startswith(want)),
+                    key=lambda p: tuple(int(x) for x in re.findall(r"\d+", p.parent.name)) or (0,),
+                    reverse=True,
+                )
+                candidates.extend(matched)
+        all_nvm = sorted(
+            (p / "bin" for p in nvm_versions.iterdir() if p.is_dir()),
+            key=lambda p: tuple(int(x) for x in re.findall(r"\d+", p.parent.name)) or (0,),
+            reverse=True,
+        )
+        candidates.extend(all_nvm)
+    candidates.extend([
+        home / ".volta" / "bin",
+        home / ".fnm" / "current" / "bin",
+        home / ".local" / "share" / "fnm" / "aliases" / "default" / "bin",
+        home / ".asdf" / "shims",
+        home / ".local" / "share" / "mise" / "shims",
+        Path("/opt/homebrew/bin"),
+        Path("/usr/local/bin"),
+    ])
+    for d in candidates:
+        node = d / "node"
+        if node.is_file() and os.access(node, os.X_OK):
+            return str(d)
+    return None
+
+
+def _gc_env() -> dict[str, str]:
+    """Build subprocess env for `gc` (pnpm shim requires `node` on PATH)."""
+    env = dict(os.environ)
+    path = env.get("PATH", "")
+    if not shutil.which("node", path=path):
+        node_dir = _find_node_bin_dir()
+        if node_dir:
+            env["PATH"] = f"{node_dir}:{path}" if path else node_dir
+    return env
+
+
 def _read_session_file_status(cj_path: Path) -> dict[str, Any]:
     info: dict[str, Any] = {
         "logged_in": False,
@@ -334,13 +387,21 @@ def read_gitcode_status(use_cache: bool = True) -> dict[str, Any]:
     info: dict[str, Any] = {"logged_in": False, "cli_path": gc_bin, "username": None, "protocol": "https"}
     if Path(gc_bin).is_file():
         try:
-            proc = subprocess.run([gc_bin, "auth", "status", "--no-update-check"], capture_output=True, text=True, timeout=3.5)
+            proc = subprocess.run(
+                [gc_bin, "auth", "status", "--no-update-check"],
+                env=_gc_env(),
+                capture_output=True,
+                text=True,
+                timeout=3.5,
+            )
             combined = f"{proc.stdout}\n{proc.stderr}"
             m_user = re.search(r"Logged in as\s+([A-Za-z0-9_.-]+)", combined)
             m_proto = re.search(r"protocol:\s*([A-Za-z0-9]+)", combined)
             if m_user:
                 info["logged_in"] = True
                 info["username"] = m_user.group(1)
+            elif proc.returncode != 0 and combined.strip():
+                info["error"] = combined.strip()[:160]
             if m_proto:
                 info["protocol"] = m_proto.group(1)
         except Exception as exc:
@@ -571,6 +632,7 @@ def login_gitcode_with_token(token: str) -> dict[str, Any]:
     gc_bin = find_gc_bin()
     proc = subprocess.run(
         [gc_bin, "auth", "login", "--with-token", "--no-interactive", "--no-update-check"],
+        env=_gc_env(),
         input=token.strip() + "\n",
         capture_output=True,
         text=True,
@@ -599,6 +661,7 @@ def batch_invite_collaborator(problems: list[dict[str, Any]], owner: str, userna
         try:
             proc = subprocess.run(
                 [gc_bin, "api", endpoint, "--method", "PUT", "--input", "-", "--no-interactive", "--no-update-check"],
+                env=_gc_env(),
                 input=body,
                 capture_output=True,
                 text=True,

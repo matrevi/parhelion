@@ -158,10 +158,17 @@ def _match_manifest(workspace: pathlib.Path, title: str, detail: dict) -> str:
 
 
 def run(workspace: pathlib.Path, dry_run: bool = False) -> dict[str, Any]:
+    from ..config import ensure_scheduler_path
     from .judge_quota import beijing_date, write_quota
 
-    meta = json.loads((workspace / "opsb.workspace.json").read_text(encoding="utf-8"))
-    problems = [p for p in (meta.get("problems") or []) if p.get("title")]
+    ensure_scheduler_path()
+    from scheduler.parhelion_paths import load_problem_manifest
+
+    manifest_rows = load_problem_manifest(workspace)
+    if not manifest_rows and (workspace / "opsb.workspace.json").is_file():
+        meta = json.loads((workspace / "opsb.workspace.json").read_text(encoding="utf-8"))
+        manifest_rows = meta.get("problems") or []
+    problems = [p for p in manifest_rows if isinstance(p, dict) and p.get("title")]
     heads = {p["title"]: _head_sha(workspace / str(p.get("path") or p["title"])) for p in problems}
 
     receipts = local_receipts(workspace)

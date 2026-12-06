@@ -234,7 +234,7 @@ def select_active_driver(kind: str) -> dict[str, Any]:
 
 
 def doctor_drivers(kind: str | None = None) -> dict[str, Any]:
-    from .availability import available, same_harness_allowed
+    from .availability import available, minimal_mode_enabled, minimal_problems, same_harness_allowed
     active = get_active_driver_kind()
     ticked = available()
     targets = [kind.strip().lower()] if kind else list(VALID_DRIVERS)
@@ -251,6 +251,8 @@ def doctor_drivers(kind: str | None = None) -> dict[str, Any]:
         "diagnostics": diagnostics,
         "available_drivers": ticked,
         "allow_same_harness_workers": same_harness_allowed(),
+        "minimal_mode": minimal_mode_enabled(),
+        "minimal_problems": minimal_problems(),
     }
 
 

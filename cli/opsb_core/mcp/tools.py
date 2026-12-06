@@ -198,6 +198,75 @@ _HIDDEN_FOR_ROLES: dict[str, tuple[str, ...]] = {
 }
 
 
+MINIMAL_WORKER_TOOLS: frozenset[str] = frozenset({
+    "test",
+    "test_wait",
+    "test_cancel",
+    "submit_gate",
+    "agent_report",
+    "spill_read",
+})
+MINIMAL_ORCHESTRATOR_TOOLS: frozenset[str] = frozenset({
+    "status",
+    "test",
+    "test_wait",
+    "test_cancel",
+    "submit_gate",
+    "harness_pool",
+    "agent_spawn",
+    "agent_send",
+    "agent_stop",
+    "agent_messages",
+    "wait",
+    "spill_read",
+})
+MINIMAL_ALL_TOOLS: frozenset[str] = MINIMAL_WORKER_TOOLS | MINIMAL_ORCHESTRATOR_TOOLS
+
+
+_PROBLEM_CACHE: dict[tuple[str, str], str] = {}
+
+
+def worker_problem(workspace: Path | None, agent_id: str | None) -> str:
+    """The bound problem of a worker seat, read from its bus record ("" when unbound or unknown)."""
+    if workspace is None or not agent_id:
+        return ""
+    key = (str(Path(workspace).expanduser().resolve()), str(agent_id))
+    cached = _PROBLEM_CACHE.get(key)
+    if cached:
+        return cached
+    problem = ""
+    try:
+        from ..agents.bus_store import AgentBusStore
+
+        record = AgentBusStore(Path(key[0])).get_agent(key[1]) or {}
+        problem = str(record.get("problem") or "").strip()
+    except Exception:
+        problem = ""
+    if problem:
+        _PROBLEM_CACHE[key] = problem
+    return problem
+
+
+def _is_minimal(
+    role: str | None = None,
+    *,
+    minimal: bool | None = None,
+    workspace: Path | None = None,
+    agent_id: str | None = None,
+    problem: str | None = None,
+) -> bool:
+    if minimal is not None:
+        return bool(minimal)
+    from ..drivers.availability import is_minimal_problem, minimal_mode_enabled
+    if minimal_mode_enabled():
+        return True
+    norm = normalize_role(role)
+    if norm == "orchestrator" and not problem:
+        return False
+    target_problem = str(problem or "").strip() or worker_problem(workspace, agent_id)
+    return is_minimal_problem(target_problem)
+
+
 def canonical_tool_name(name: str) -> str:
     return TOOL_ALIASES.get(name, name)
 
@@ -207,29 +276,73 @@ def normalize_role(role: str | None) -> str:
     return SUBROLE_ALIASES.get(label, label)
 
 
-def tool_allowed(name: str, role: str | None = None) -> bool:
+def tool_allowed(
+    name: str,
+    role: str | None = None,
+    *,
+    minimal: bool | None = None,
+    workspace: Path | None = None,
+    agent_id: str | None = None,
+    problem: str | None = None,
+) -> bool:
     """Whether a normalized role sees ``name``; a subrole sees the worker table (+ subrole-specific tools) minus its deny list."""
     name = canonical_tool_name(name)
     roles = _TOOL_ROLES.get(name)
     if roles is None:
         return False
     norm = normalize_role(role)
+    if _is_minimal(norm, minimal=minimal, workspace=workspace, agent_id=agent_id, problem=problem):
+        if norm == "orchestrator":
+            return name in MINIMAL_ORCHESTRATOR_TOOLS
+        if norm in WORKER_ROLES:
+            return name in MINIMAL_WORKER_TOOLS
+        return False
     if norm in WORKER_SUBROLES:
         return (norm in roles or "worker" in roles) and name not in SUBROLE_DENIED[norm]
     return norm in roles
 
 
-def is_tool_allowed_for_role(name: str, role: str | None = None) -> bool:
-    return tool_allowed(name, role)
+def is_tool_allowed_for_role(
+    name: str,
+    role: str | None = None,
+    *,
+    minimal: bool | None = None,
+    workspace: Path | None = None,
+    agent_id: str | None = None,
+    problem: str | None = None,
+) -> bool:
+    return tool_allowed(name, role, minimal=minimal, workspace=workspace, agent_id=agent_id, problem=problem)
 
 
-def list_tool_schemas(role: str | None = None, *, all_roles: bool = False) -> list[dict[str, Any]]:
+def list_tool_schemas(
+    role: str | None = None,
+    *,
+    all_roles: bool = False,
+    minimal: bool | None = None,
+    workspace: Path | None = None,
+    agent_id: str | None = None,
+    problem: str | None = None,
+) -> list[dict[str, Any]]:
     """Public tool schemas for a role, or the full catalog for CLI discovery."""
     norm = normalize_role(role)
+    is_min = _is_minimal(
+        None if all_roles else norm,
+        minimal=minimal,
+        workspace=workspace,
+        agent_id=agent_id,
+        problem=problem,
+    )
+    if all_roles:
+        return [
+            {k: t[k] for k in ("name", "description", "inputSchema", "annotations") if k in t}
+            for t in TOOL_DEFINITIONS
+            if not is_min or t["name"] in MINIMAL_ALL_TOOLS
+        ]
     return [
         {k: t[k] for k in ("name", "description", "inputSchema", "annotations") if k in t}
         for t in TOOL_DEFINITIONS
-        if all_roles or (tool_allowed(t["name"], norm) and norm not in _HIDDEN_FOR_ROLES.get(t["name"], ()))
+        if tool_allowed(t["name"], norm, minimal=is_min, workspace=workspace, agent_id=agent_id, problem=problem)
+        and (is_min or norm not in _HIDDEN_FOR_ROLES.get(t["name"], ()))
     ]
 
 
@@ -274,7 +387,9 @@ def call_tool(
     if handler is None:
         raise KeyError(f"Unknown tool: {name}")
     norm_role = normalize_role(role)
-    if not tool_allowed(name, norm_role):
+    resolved_ws = workspace.expanduser().resolve()
+    is_min = _is_minimal(norm_role, workspace=resolved_ws, agent_id=agent_id)
+    if not tool_allowed(name, norm_role, minimal=is_min):
         raise PermissionError(f"Tool '{name}' is disabled for MCP role '{norm_role}'")
     if arguments is not None and not isinstance(arguments, dict):
         raise ValueError("Tool 'arguments' must be a JSON object")
@@ -287,15 +402,16 @@ def call_tool(
         call_args["_caller_role"] = norm_role
     if norm_role in WORKER_ROLES and name == "submit_gate" and call_args.get("force"):
         raise PermissionError("Worker submissions must pass the platform gate")
-    if name in SUBROLE_PREVIEW_ONLY.get(norm_role, ()) and (call_args.get("enqueue") or call_args.get("force")):
-        raise PermissionError(f"A {norm_role} seat may preview {name} but cannot enqueue a submission")
-    if norm_role == "architect" and name == "test":
-        req_level = str(call_args.get("level") or "standard").strip().lower()
-        if not call_args.get("build_only") and req_level not in ARCHITECT_ALLOWED_TEST_LEVELS:
-            raise PermissionError(
-                "An architect seat may run test only with level='sim', level='probe', level='smoke', "
-                "or build_only=true (standard/final are reserved for implementation seats)"
-            )
+    if not is_min:
+        if name in SUBROLE_PREVIEW_ONLY.get(norm_role, ()) and (call_args.get("enqueue") or call_args.get("force")):
+            raise PermissionError(f"A {norm_role} seat may preview {name} but cannot enqueue a submission")
+        if norm_role == "architect" and name == "test":
+            req_level = str(call_args.get("level") or "standard").strip().lower()
+            if not call_args.get("build_only") and req_level not in ARCHITECT_ALLOWED_TEST_LEVELS:
+                raise PermissionError(
+                    "An architect seat may run test only with level='sim', level='probe', level='smoke', "
+                    "or build_only=true (standard/final are reserved for implementation seats)"
+                )
     if agent_id:
         call_args["_caller_agent_id"] = agent_id
     return handler(call_args, workspace.expanduser().resolve())
@@ -303,6 +419,9 @@ def call_tool(
 
 __all__ = [
     "ARCHITECT_ALLOWED_TEST_LEVELS",
+    "MINIMAL_ALL_TOOLS",
+    "MINIMAL_ORCHESTRATOR_TOOLS",
+    "MINIMAL_WORKER_TOOLS",
     "SUBROLE_ALIASES",
     "SUBROLE_DENIED",
     "SUBROLE_PREVIEW_ONLY",
@@ -363,5 +482,6 @@ __all__ = [
     "tool_war_room",
     "WORKER_ROLES",
     "WORKER_SUBROLES",
+    "worker_problem",
     "worker_subrole",
 ]

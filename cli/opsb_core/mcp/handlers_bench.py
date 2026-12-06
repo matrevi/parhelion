@@ -316,6 +316,9 @@ def _retest_reply(workspace: Path, title: str, sha: str, level: str, args: dict[
     hit = retest.intercept(workspace, title, sha, level, cases=args.get("cases") or [],
                            force_rerun=force, reason=reason, agent_id=agent_id or "")
     if hit is not None:
+        from ..drivers.availability import is_minimal_problem
+        if is_minimal_problem(title):
+            return hit
         return {**hit, "warnings": _ledger_warnings(workspace, title, agent_id)}
     return None
 
@@ -490,7 +493,9 @@ def tool_test(args: dict[str, Any], workspace: Path) -> dict[str, Any]:
     reused = _retest_reply(workspace, title, sha, level, args, agent_id)
     if reused is not None:
         return reused
-    advisory = _near_duplicate_advisory(workspace, title, sha, level, args, agent_id)
+    from ..drivers.availability import is_minimal_problem
+    is_minimal = is_minimal_problem(title)
+    advisory = None if is_minimal else _near_duplicate_advisory(workspace, title, sha, level, args, agent_id)
     remeasure = bool(args.get("remeasure", False)) or (
         bool(args.get("force_rerun", False)) and bool(str(args.get("reason") or "").strip())
     )
@@ -508,11 +513,13 @@ def tool_test(args: dict[str, Any], workspace: Path) -> dict[str, Any]:
                                  full=(result_format == "full"), agent_id=agent_id)
             if flags:
                 view = {**view, **flags}
-        else:
+        elif not is_minimal:
             from ..guidance import monitor as guidance
             view = guidance.attach(view, workspace, agent_id)
     if advisory is not None:
         view = {**view, "advisory_near_duplicate": advisory}
+    if is_minimal:
+        return view
     warnings = _ledger_warnings(workspace, title, agent_id)
     return {**view, "warnings": warnings} if warnings else view
 
@@ -688,8 +695,10 @@ def tool_submit_gate(args: dict[str, Any], workspace: Path) -> dict[str, Any]:
     title, sha = _problem_commit(workspace, problem, str(args.get("sha") or "HEAD"))
     from scheduler.parhelion_paths import read_parhelion_scheduler_config
 
+    from ..drivers.availability import is_minimal_problem
+    is_minimal = is_minimal_problem(title)
     submit_mode = read_parhelion_scheduler_config().get("submit_mode", "stats_gate")
-    board_request = enqueue and args.get("_worker_request") and submit_mode != "stats_gate"
+    board_request = (not is_minimal) and enqueue and args.get("_worker_request") and submit_mode != "stats_gate"
     if board_request:
         from .handlers_board import bound_problem, post_board
 
@@ -746,14 +755,15 @@ def tool_submit_gate(args: dict[str, Any], workspace: Path) -> dict[str, Any]:
                       intent=str(verdict.get("intent") or "exploit"))
     if isinstance(link, dict):
         result["ledger"] = link
-    result["warnings"] = _ledger_warnings(workspace, title, args.get("_caller_agent_id"))
-    # 4.3 P28: advisory anti-pattern/bug hints. Matching lives in knowledge/hints.py and the lines
-    # are appended after every verdict field, so they can never feed a stage, a priority or approval.
-    from ..knowledge.hints import gate_hints
+    if not is_minimal:
+        result["warnings"] = _ledger_warnings(workspace, title, args.get("_caller_agent_id"))
+        # 4.3 P28: advisory anti-pattern/bug hints. Matching lives in knowledge/hints.py and the lines
+        # are appended after every verdict field, so they can never feed a stage, a priority or approval.
+        from ..knowledge.hints import gate_hints
 
-    hints = gate_hints(workspace, title, sha, note)
-    if hints:
-        result["knowledge_hints"] = hints
+        hints = gate_hints(workspace, title, sha, note)
+        if hints:
+            result["knowledge_hints"] = hints
     if board_request:
         result.update(board_seq=requested["seq"], awaiting_approval=True, dry_run=False)
     return result

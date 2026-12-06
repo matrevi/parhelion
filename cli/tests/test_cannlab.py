@@ -71,13 +71,37 @@ def test_error_classification_covers_no_resource_and_runtime():
 
 
 @pytest.mark.parametrize("message", [
-    "HTTP 429", "HTTP 500", "HTTP 502", "HTTP 503", "HTTP 504", "Too Many Requests",
+    "HTTP 423", "HTTP 429", "HTTP 500", "HTTP 502", "HTTP 503", "HTTP 504", "Too Many Requests",
     "Bad Gateway", "Service Unavailable", "Gateway Timeout",
 ])
 def test_transient_api_errors_are_retryable(message):
     assert cannlab_core.classify_cannlab_error(message=f"CANNLab API 返回 {message}") == (
         "transient_api", True, "云端接口短暂繁忙，自动重试中",
     )
+
+
+def test_http_423_lock_cools_down_and_keeps_polling(isolated_env, monkeypatch, poll_clock):
+    cannlab_service.add_account(account_id="acct-1")
+    starts = []
+
+    def run(account, args, *, timeout):
+        starts.append(poll_clock.monotonic())
+        if len(starts) <= 2:
+            error = "CANNLab API 返回 HTTP 423"
+            kind, retryable, hint = cannlab_core.classify_cannlab_error(message=error)
+            return {"ok": False, "error": {"message": error}, "error_kind": kind, "retryable": retryable, "hint": hint}
+        if len(starts) == 3:
+            error = "CANNLab API 返回 HTTP 400"
+            kind, retryable, hint = cannlab_core.classify_cannlab_error(message=error)
+            return {"ok": False, "error": {"message": error}, "error_kind": kind, "retryable": retryable, "hint": hint}
+        return {"ok": True, "data": {"environment": {"status": 2}}}
+
+    monkeypatch.setattr(cannlab_service, "run_cannlab", run)
+    job = cannlab_poll.start_poll("acct-1", "env-1", interval_sec=1, auto_connect=False, background=False)["job"]
+    assert job["state"] == "succeeded"
+    assert job["attempt"] == 4
+    # 1st 423 -> 10s cooldown, 2nd 423 -> 20s cooldown, 3rd 400 -> resets back to 1s
+    assert starts == pytest.approx([0, 10, 30, 31])
 
 
 def test_capacity_http_400_yields_to_auth_and_quota_errors():

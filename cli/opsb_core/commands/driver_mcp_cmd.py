@@ -97,6 +97,33 @@ def run_driver(args: argparse.Namespace) -> int:
             print(json.dumps(res, ensure_ascii=False) if as_json else ("enabled" if res["allow_same_harness_workers"] else "disabled"))
             return 0
 
+        if sub == "minimal-mode":
+            from ..drivers import availability
+            if getattr(args, "enable", False):
+                res = availability.set_minimal_mode(True)
+            elif getattr(args, "disable", False):
+                res = availability.set_minimal_mode(False)
+            elif getattr(args, "clear_problems", False):
+                res = availability.set_minimal_problems([])
+            elif getattr(args, "set_problems", None) is not None:
+                items = [p.strip() for p in str(args.set_problems).split(",") if p.strip()]
+                res = availability.set_minimal_problems(items)
+            else:
+                res = {
+                    "ok": True,
+                    "minimal_mode": availability.minimal_mode_enabled(),
+                    "minimal_problems": availability.minimal_problems(),
+                }
+            if as_json:
+                print(json.dumps(res, ensure_ascii=False))
+            else:
+                state = "enabled (all)" if res["minimal_mode"] else (
+                    f"per-problem ({len(res['minimal_problems'])}): {', '.join(res['minimal_problems'])}"
+                    if res.get("minimal_problems") else "disabled"
+                )
+                print(state)
+            return 0
+
         if sub == "model":
             res = select_worker_model(args.kind, args.model)
             print(json.dumps(res, ensure_ascii=False) if as_json else res["worker_model"])
@@ -231,13 +258,25 @@ def run_mcp(args: argparse.Namespace) -> int:
         return serve_stdio(workspace=ws, role=role, agent_id=agent_id)
 
     if sub == "list-tools":
+        from ..drivers.availability import is_minimal_problem, minimal_mode_enabled
         selected_role = getattr(args, "role", None)
-        tools = list_tool_schemas(role=selected_role, all_roles=selected_role is None)
+        selected_problem = getattr(args, "problem", None)
+        is_min = minimal_mode_enabled() or (bool(selected_problem) and is_minimal_problem(selected_problem))
+        tools = list_tool_schemas(
+            role=selected_role,
+            all_roles=selected_role is None,
+            problem=selected_problem,
+        )
         role = selected_role or "all"
         if as_json:
-            print(json.dumps({"role": role, "tools": tools}, ensure_ascii=False, indent=2))
+            payload: dict[str, Any] = {"role": role, "minimal_mode": is_min, "tools": tools}
+            if selected_problem:
+                payload["problem"] = selected_problem
+            print(json.dumps(payload, ensure_ascii=False, indent=2))
             return 0
-        print(f"=== Parhelion MCP Tools ({len(tools)}, role={role}) ===")
+        mode_tag = " · minimal" if is_min else ""
+        prob_tag = f", problem={selected_problem}" if selected_problem else ""
+        print(f"=== Parhelion MCP Tools ({len(tools)}, role={role}{prob_tag}{mode_tag}) ===")
         for t in tools:
             req = ", ".join((t.get("inputSchema") or {}).get("required") or [])
             req_s = f" (required: {req})" if req else ""
@@ -299,6 +338,15 @@ def register_driver_and_mcp_subcommands(sub: argparse._SubParsersAction) -> None
     d_sh_grp.add_argument("--disable", action="store_true", help="Disallow same-Harness worker dispatch (default)")
     d_sh.add_argument("--json", action="store_true")
     d_sh.set_defaults(func=run_driver)
+
+    d_mm = drv_sub.add_parser("minimal-mode", help="Show or toggle minimal MCP mode (global or per-problem A/B split)")
+    d_mm_grp = d_mm.add_mutually_exclusive_group()
+    d_mm_grp.add_argument("--enable", action="store_true", help="Enable global minimal MCP mode for all problems and orchestrator")
+    d_mm_grp.add_argument("--disable", action="store_true", help="Disable global minimal MCP mode (default)")
+    d_mm_grp.add_argument("--set-problems", default=None, help="Comma-separated problem titles for per-problem minimal MCP A/B arm (empty clears)")
+    d_mm_grp.add_argument("--clear-problems", action="store_true", help="Clear per-problem minimal_problems allowlist")
+    d_mm.add_argument("--json", action="store_true")
+    d_mm.set_defaults(func=run_driver)
     d_model = drv_sub.add_parser("model", help="Set the explicit model for new managed workers")
     d_model.add_argument("kind", choices=WORKER_MODELS)
     d_model.add_argument("model")
@@ -356,6 +404,7 @@ def register_driver_and_mcp_subcommands(sub: argparse._SubParsersAction) -> None
 
     m_ls = mcp_sub.add_parser("list-tools", help="List all Parhelion MCP tool schemas")
     m_ls.add_argument("--role", choices=VALID_ROLES + WORKER_SUBROLES, help="Filter the catalog by MCP role")
+    m_ls.add_argument("--problem", default=None, help="Optional problem title to inspect per-problem minimal_mode tool filtering")
     m_ls.add_argument("--json", action="store_true")
     m_ls.set_defaults(func=run_mcp)
 

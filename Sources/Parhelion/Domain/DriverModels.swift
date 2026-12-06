@@ -6,17 +6,29 @@ struct DriverDoctorResponse: Codable {
     let activeDriver: String
     let diagnostics: [DriverDiagnosticModel]
     let allowSameHarnessWorkers: Bool
+    let minimalMode: Bool
+    let minimalProblems: [String]
 
     enum CodingKeys: String, CodingKey {
         case activeDriver = "active_driver"
         case diagnostics
         case allowSameHarnessWorkers = "allow_same_harness_workers"
+        case minimalMode = "minimal_mode"
+        case minimalProblems = "minimal_problems"
     }
 
-    init(activeDriver: String, diagnostics: [DriverDiagnosticModel], allowSameHarnessWorkers: Bool = false) {
+    init(
+        activeDriver: String,
+        diagnostics: [DriverDiagnosticModel],
+        allowSameHarnessWorkers: Bool = false,
+        minimalMode: Bool = false,
+        minimalProblems: [String] = []
+    ) {
         self.activeDriver = activeDriver
         self.diagnostics = diagnostics
         self.allowSameHarnessWorkers = allowSameHarnessWorkers
+        self.minimalMode = minimalMode
+        self.minimalProblems = minimalProblems
     }
 
     init(from decoder: Decoder) throws {
@@ -24,6 +36,8 @@ struct DriverDoctorResponse: Codable {
         activeDriver = try c.decode(String.self, forKey: .activeDriver)
         diagnostics = try c.decodeIfPresent([DriverDiagnosticModel].self, forKey: .diagnostics) ?? []
         allowSameHarnessWorkers = try c.decodeIfPresent(Bool.self, forKey: .allowSameHarnessWorkers) ?? false
+        minimalMode = try c.decodeIfPresent(Bool.self, forKey: .minimalMode) ?? false
+        minimalProblems = try c.decodeIfPresent([String].self, forKey: .minimalProblems) ?? []
     }
 }
 
@@ -35,6 +49,19 @@ struct DriverSameHarnessResponse: Codable {
     enum CodingKeys: String, CodingKey {
         case ok, error
         case allowSameHarnessWorkers = "allow_same_harness_workers"
+    }
+}
+
+struct DriverMinimalModeResponse: Codable {
+    let ok: Bool?
+    let minimalMode: Bool?
+    let minimalProblems: [String]?
+    let error: String?
+
+    enum CodingKeys: String, CodingKey {
+        case ok, error
+        case minimalMode = "minimal_mode"
+        case minimalProblems = "minimal_problems"
     }
 }
 

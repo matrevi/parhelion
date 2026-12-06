@@ -137,9 +137,17 @@ def render_codex_config_toml(
         perm_top, perm_tables = render_worker_permissions(worktree, readonly=readonly, readable_dirs=readable_dirs)
         head += perm_top
         tables += perm_tables
-        from ..mcp.tools import list_tool_schemas, worker_subrole
+        from ..mcp.tools import list_tool_schemas, worker_problem, worker_subrole
         subrole = worker_subrole(workspace, agent_id) or "worker"
-        for schema in list_tool_schemas(role=subrole):
+        prob_hint = worker_problem(workspace, agent_id)
+        if not prob_hint and worktree is not None:
+            try:
+                rel_parts = Path(worktree).expanduser().resolve().relative_to(workspace.expanduser().resolve()).parts
+                if rel_parts:
+                    prob_hint = rel_parts[0]
+            except ValueError:
+                prob_hint = ""
+        for schema in list_tool_schemas(role=subrole, workspace=workspace, agent_id=agent_id, problem=prob_hint or None):
             lines += [f"[mcp_servers.parhelion.tools.{schema['name']}]", 'approval_mode = "approve"']
     return "\n".join([*head, *tables, *lines]) + "\n"
 

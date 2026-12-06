@@ -591,6 +591,16 @@ def read_memory() -> dict[str, Any]:
     }
 
 
+def _effective_work_root() -> str:
+    configured = device_text("work_root")
+    if configured and pathlib.Path(configured).exists():
+        return configured
+    home_work = pathlib.Path.home() / "work"
+    if home_work.exists():
+        return str(home_work)
+    return configured
+
+
 def read_sdk_version() -> str:
     toolchain_dir = device_text("toolchain_dir")
     candidates = [
@@ -805,7 +815,7 @@ def _known_lock_inodes() -> tuple[dict[tuple[int, int], str], dict[int, str]]:
         return _LOCK_INODE_CACHE[1], _LOCK_INODE_CACHE[2]
     by_dev_ino: dict[tuple[int, int], str] = {}
     by_ino: dict[int, str] = {}
-    work_root = pathlib.Path(device_text("work_root"))
+    work_root = pathlib.Path(_effective_work_root())
     work_prefix = device_text("work_prefix")
     candidates = [
         work_root / f"{work_prefix}-device0.lock",
@@ -965,7 +975,7 @@ def infer_problem_and_sha(pids: list[int], procs: dict[int, dict[str, Any]]) -> 
                             problem = p_name
                             break
                 if problem and not sha:
-                    head_file = pathlib.Path(f"{device_text('work_root')}/{device_text('work_prefix')}/{problem}/.git/HEAD")
+                    head_file = pathlib.Path(f"{_effective_work_root()}/{device_text('work_prefix')}/{problem}/.git/HEAD")
                     if head_file.is_file():
                         htxt = head_file.read_text().strip()
                         if re.match(r"^[0-9a-f]{40}$", htxt):
@@ -1228,7 +1238,7 @@ class StreamProbeSession:
         t0 = time.monotonic()
         now_epoch = time.time()
         # Die-lock files are siblings of the work root, named after the work prefix.
-        work_root = device_text("work_root")
+        work_root = _effective_work_root()
         work_prefix = device_text("work_prefix")
 
         # 1. NPU hardware telemetry via DCMI (or 3s-cached npu-smi fallback)

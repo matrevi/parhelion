@@ -2,6 +2,25 @@
 
 > 设计：[00-OVERVIEW.md](00-OVERVIEW.md) · 详细设计：[10-DETAILED-INDEX.md](10-DETAILED-INDEX.md) · v5.0 Glass Lab：[../v5/00-MASTER-PLAN.md](../v5/00-MASTER-PLAN.md) · v6.0 Always-On：[../v6/00-MASTER-PLAN.md](../v6/00-MASTER-PLAN.md)
 
+## 6.1.0 — 极简 MCP 模式与按题 A/B 分流、华为云 SSH 一键导入部署、统一云算力设置页与传统工作区提交链路修复
+
+- **修复传统多仓工作区提交消费与对账链路（解除线上提交拦截）**：
+  - `runtime/submit-validated.py`：`_load_problems()` 改由 `scheduler.parhelion_paths.load_problem_manifest()` 优先解析清单，并补齐 `<subdir>/problems.json` 回退路径，彻底兼容 `opsb.workspace.json` 与 `<work_prefix>/problems.json` 两种布局。
+  - `runtime/judge/project_files.py` 与 `runtime/judge/ict_cli.py`：新增 `find_manifest()`，同时兼容 `.judge-project.json` 与传统 `.cannjudge-project.json` 工程清单，避免传统赛题仓库在打包提交阶段报 `Missing .judge-project.json`。
+  - `cli/opsb_core/services/submit_reconcile.py`：`run()` 改用 `load_problem_manifest()` 读取赛题清单，修复传统工作区对账缺失 `opsb.workspace.json` 报错。
+- **华为云 ModelArts 等外部 SSH 主机一键导入与环境部署，以及统一「云算力主机」设置页**：
+  - `cli/opsb_core/services/ssh_service.py`、`commands/admin_cmd.py`、`cli_app.py`：新增 `opsb ssh import` / `opsb ssh deploy`，自动解析 `ssh ...` 命令、按 `0600` 权限安装私钥至 `~/.ssh/`、生成受管 SSH 别名块并接入 NPU/CPU 池，支持一键部署远端运行时与探针。
+  - `runtime/npu-test.py`、`runtime/npu_runtime/device_broker.py`、`scheduler/case_transport.py`、`cli/opsb_core/probe/npu_probe.py`、`npu_stream_probe.py`：适配 ModelArts 容器环境（cgroup vCPU 配额探测、可写工作目录回退、`ascend-toolkit/set_env.sh` 路径兼容与 `run-npu.sh` 运行期重写、设备 profiler 环境变量透传）。
+  - SwiftUI 设置页（`SettingsRootView.swift`、`CANNLabSettingsTab.swift`、`ExternalSSHHostsSection.swift`、`SettingsModels.swift`、`OpsRepository+SSH.swift`、`ContestStore.swift`）：将华为云外部 SSH 一键导入/部署与 CANNLab 整合至统一的「云算力主机」页。
+- **极简 MCP 模式（全局与按题 A/B 分流）与高并发 Always-On 增强**：
+  - `cli/opsb_core/drivers/availability.py`、`mcp/tools.py`、`mcp/server.py`、`mcp/handlers_bench.py`、`drivers/brief.py`、`agents/manager.py`、`guidance/monitor.py`、`scheduler/gate.py`、`cli_bridge.py`、`parhelion_paths.py` 与 `DriverSettingsTab.swift`：支持全局 `minimal_mode` 与按题 `minimal_problems` A/B 分流；命中极简模式的 worker 收窄至 6 个核心 MCP 工具、采用精简提示词并走 `stats_gate` 直通提交门禁，跳过黑板劫持、收件箱唤醒与 Dreamer；提供 CLI（`opsb driver minimal-mode`）与设置页开关。
+  - 纳入自 `6.0.1` 以来的主干改进：LLM 并发池默认上限提升至 50 并支持热同步（`40d8e71`）、允许同 Harness 派发 worker 开关与在途僵尸卡修复（`23f401c`）、Quiet Outbox 防历史刷屏与时间戳格式优化（`c05df62`）、Agent Mesh 卡片与泳道视觉打磨（`05dc53f`）及 Codex 隔离席位校验摘要更新（`fbf1f6b`）。
+- **CANNLab、GitCode 与榜单查询稳定性修复**：
+  - `cli/opsb_core/services/cannlab_errors.py` 与 `cannlab_poll.py`：将 `HTTP 423`（每账号频控锁）归类为可重试瞬态错误，抢卡轮询按 `10s → 20s → 30s` 退避冷却而非直接中止任务。
+  - `cli/opsb_core/services/auth_service.py`：为 `gc`（pnpm wrapper）自动补齐 nvm `node` 目录至 `PATH`，修复 macOS GUI/守护进程精简环境下误报 GitCode 未登录。
+  - `cli/opsb_core/services/ranking_service.py`：比赛 `/registration` 返回 `HTTP 422 LOCAL_SIGNUP_DISABLED` 时自动回退 `GET /api/contests/<cid>` `signup_status` 并从 `/stats` 补全 `team_id`，恢复全场比赛排名查询。
+- App 版本为 `6.1.0` build `77`（需重装 `Parhelion.app` 并按需重启守护进程激活）。
+
 ## 6.0.1 — Codex 0.173 隔离镜像、CANNLab 多私钥 SSH 修复、War Room 降噪、历史回执防海啸与 UI 状态修正
 
 - **升级 Codex 隔离执行镜像至 `0.173.0-alpha.4.1`**：

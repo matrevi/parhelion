@@ -296,6 +296,16 @@ def read_memory() -> dict[str, Any]:
     }
 
 
+def _effective_work_root() -> str:
+    configured = device_text("work_root")
+    if configured and pathlib.Path(configured).exists():
+        return configured
+    home_work = pathlib.Path.home() / "work"
+    if home_work.exists():
+        return str(home_work)
+    return configured
+
+
 def read_sdk_version() -> str:
     toolchain_dir = device_text("toolchain_dir")
     candidates = [
@@ -591,7 +601,7 @@ def infer_problem_and_sha(pids: list[int], procs: dict[int, dict[str, Any]]) -> 
                             problem = p_name
                             break
                 if problem and not sha:
-                    head_file = pathlib.Path(f"{device_text('work_root')}/{device_text('work_prefix')}/{problem}/.git/HEAD")
+                    head_file = pathlib.Path(f"{_effective_work_root()}/{device_text('work_prefix')}/{problem}/.git/HEAD")
                     if head_file.is_file():
                         htxt = head_file.read_text().strip()
                         if re.match(r"^[0-9a-f]{40}$", htxt):
@@ -642,7 +652,7 @@ def build_snapshot() -> dict[str, Any]:
     procs = read_processes()
     locks = read_locks()
     # Die-lock files are siblings of the work root, named after the work prefix.
-    work_root = device_text("work_root")
+    work_root = _effective_work_root()
     work_prefix = device_text("work_prefix")
 
     # Load authoritative Phase-A CPU build heartbeats & Phase-B die session upfront

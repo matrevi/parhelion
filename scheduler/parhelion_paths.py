@@ -145,6 +145,29 @@ def get_parhelion_home() -> pathlib.Path:
     return (pathlib.Path.home() / ".parhelion").resolve()
 
 
+def is_minimal_problem(problem: str | None) -> bool:
+    """True when global ``agents.minimal_mode`` is on or ``problem`` is in ``agents.minimal_problems``."""
+    env_global = str(os.environ.get("PARHELION_MINIMAL_MODE", "")).strip().lower()
+    if env_global in ("1", "true", "yes", "on"):
+        return True
+    cfg, ok = read_json_safe(get_parhelion_home() / "config.json")
+    agents = cfg.get("agents") if (ok and isinstance(cfg, dict) and isinstance(cfg.get("agents"), dict)) else {}
+    if env_global not in ("0", "false", "no", "off"):
+        if bool(agents.get("minimal_mode", cfg.get("minimal_mode", False) if isinstance(cfg, dict) else False)):
+            return True
+    key = str(problem or "").strip().casefold()
+    if not key:
+        return False
+    env_probs = os.environ.get("PARHELION_MINIMAL_PROBLEMS")
+    if env_probs is not None:
+        names = [p.strip().casefold() for p in str(env_probs).split(",") if p.strip()]
+        return key in names
+    raw = agents.get("minimal_problems")
+    if not isinstance(raw, list):
+        raw = cfg.get("minimal_problems") if (ok and isinstance(cfg, dict) and isinstance(cfg.get("minimal_problems"), list)) else []
+    return any(str(p or "").strip().casefold() == key for p in raw)
+
+
 def _registered_data_dir(resolved: pathlib.Path) -> pathlib.Path | None:
     root = get_parhelion_home() / "workspaces"
     if not resolved.is_relative_to(root):

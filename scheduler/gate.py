@@ -1595,12 +1595,15 @@ class SubmissionGate:
             and not bool(ev.get("veto_small_core"))
         )
 
+        from .parhelion_paths import is_minimal_problem as _is_minimal_problem
+
+        effective_submit_mode = "stats_gate" if _is_minimal_problem(title) else self.config.submit_mode
         # Acknowledged submission IDs define the opening window (D1: until the first score).
         probe = self.probe_allowance(title, canonical_sha, unsolved=is_critical_restore, as_of=as_of)
         hard_stop = (self.preflight_stage(title, canonical_sha)
                      or self.problem_budget_stage(title, canonical_sha, as_of))
         opening_allowed = (as_of is None and probe["allowed"] and not explicit_skip and not effective_force
-                           and self.config.submit_mode == "stats_gate" and hard_stop is None)
+                           and effective_submit_mode == "stats_gate" and hard_stop is None)
         if opening_allowed:
             hold = self._opening_hold(title, canonical_sha, as_of=as_of)
             if hold is not None:
@@ -1699,9 +1702,9 @@ class SubmissionGate:
                 reason=f"Explicit force/override approved (contemp delta={estimate.delta_expected:+.2f} pts)",
                 metrics={"delta_expected": estimate.delta_expected, "threshold": floor},
             )
-        elif self.config.submit_mode != "stats_gate":
+        elif effective_submit_mode != "stats_gate":
             s2 = StageResult("NOISE_FLOOR", False, "APPROVAL_REQUIRED",
-                             f"Explicit approval required in {self.config.submit_mode} mode")
+                             f"Explicit approval required in {effective_submit_mode} mode")
         elif intent_decision is not None and intent_decision.approved is not None:
             # 4.3 P23: the probe or restore rule decided this shot, not the 4.2.1 noise floor.
             is_probe_pass = intent_decision.intent == "probe" and bool(intent_decision.approved)

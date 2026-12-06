@@ -22,6 +22,7 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
+import urllib.error
 from urllib.parse import quote, unquote, urlsplit
 
 from ..device_env import device_text
@@ -205,9 +206,23 @@ def fetch_team_ranking(target: tuple[str, ...]) -> dict[str, Any]:
     team_id = ""
     base_path = "/api/contests/" + quote(contest_id, safe="")
     if anchored or not team_name:
-        registration = get(base_path + "/registration").get("application") or {}
-        team_name = registration.get("team_name") if registration.get("status") == "active" else ""
-        team_id = registration.get("team_id") or ""
+        try:
+            registration = get(base_path + "/registration").get("application") or {}
+            team_name = registration.get("team_name") if registration.get("status") == "active" else ""
+            team_id = registration.get("team_id") or ""
+        except urllib.error.HTTPError as exc:
+            if exc.code != 422:
+                raise
+            # External-signup contests (e.g. LOCAL_SIGNUP_DISABLED) expose team membership on the
+            # contest endpoint's `signup_status` instead of `/registration`.
+            contest_doc = get(base_path)
+            signup = contest_doc.get("signup_status") if isinstance(contest_doc, dict) else None
+            if isinstance(signup, dict) and signup.get("signed_up"):
+                team_name = str(signup.get("team_name") or "").strip()
+                team_id = str(signup.get("team_id") or "").strip()
+            else:
+                team_name = ""
+                team_id = ""
     wanted = (team_name or "").strip()
     identity = {"target": list(target), "contest_id": contest_id, "team_name": wanted,
                 "team_id": team_id, "rank": None, "fetched_at": datetime.now(timezone.utc).isoformat()}
@@ -229,9 +244,11 @@ def fetch_team_ranking(target: tuple[str, ...]) -> dict[str, Any]:
     for idx, (score, pass_count, sub_count, row) in enumerate(scored, start=1):
         name = str((row.get("team") or {}).get("team_name") or "").strip()
         if matches_team(row, team_id, wanted):
+            resolved_team_id = team_id or str((row.get("team") or {}).get("_id") or row.get("team_object_id") or "")
             return {
                 **identity,
                 "team_name": name,
+                "team_id": resolved_team_id,
                 "rank": idx,
                 "total": len(scored),
                 "score": round(score, 2),

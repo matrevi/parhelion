@@ -22,6 +22,8 @@ final class ContestStore: ObservableObject {
     @Published var isLoadingTriadKB: Bool = false
     @Published var activeDriver: String = "antigravity"
     @Published var allowSameHarnessWorkers: Bool = false
+    @Published var minimalMode: Bool = false
+    @Published var minimalProblems: [String] = []
     @Published var driverDiagnostics: [DriverDiagnosticModel] = []
     @Published var driverSessions: [DriverSessionModel] = []
     @Published var isLoadingDrivers: Bool = false
@@ -197,6 +199,72 @@ final class ContestStore: ObservableObject {
         await reloadSSHHosts()
         await daemonClient.configure(host: alias, interval: nil)
         startTelemetryStream()
+    }
+
+    func importSSHCommand(
+        _ command: String,
+        alias: String = "",
+        keyFile: String = "",
+        role: String = "npu",
+        activate: Bool = false,
+        pool: Bool = true,
+        deploy: Bool = true
+    ) async -> SSHImportResult {
+        do {
+            let res = try await repository.importSSHCommand(
+                command: command,
+                alias: alias,
+                keyFile: keyFile,
+                role: role,
+                activate: activate,
+                pool: pool,
+                deploy: deploy
+            )
+            if res.ok {
+                let previous = activeSSHHost
+                await reloadSSHHosts()
+                await reloadCANNLabStatus(includeQuota: false)
+                if let st = res.sshTest {
+                    cannlabTestResult = st
+                }
+                if previous != activeSSHHost {
+                    stopTelemetryStream()
+                    hotStore.clearForHostSwitch()
+                    await daemonClient.configure(host: activeSSHHost, interval: nil)
+                    startTelemetryStream()
+                }
+                await refreshNpu(silent: true)
+                if let a = res.alias {
+                    bannerMessage = tr("已导入并部署 SSH 主机 \(a)", "Imported & deployed SSH host \(a)")
+                }
+            }
+            return res
+        } catch {
+            return SSHImportResult(
+                ok: false, alias: nil, role: nil, provider: nil,
+                keyInstalledFrom: nil, activeHost: nil, pool: nil, cpuPool: nil,
+                sshTest: nil, deploy: nil, error: error.localizedDescription
+            )
+        }
+    }
+
+    func deploySSHHost(_ alias: String) async -> SSHDeployResult {
+        do {
+            let res = try await repository.deploySSHHost(alias)
+            await reloadSSHHosts()
+            await refreshNpu(silent: true)
+            if res.ok {
+                bannerMessage = tr("\(alias) 一键部署完成（探针 + 加速运行时已就绪）", "Deployed \(alias) (probe + runtime ready)")
+            }
+            return res
+        } catch {
+            return SSHDeployResult(
+                ok: false, host: alias, sshLatencyMs: nil, probeInstalled: nil,
+                runtimeSynced: nil, runtimeFilesCount: nil, socName: nil, hbmTotalMib: nil,
+                sdkVersion: nil, hostCpus: nil, cgroupVcpus: nil, cgroupMemGib: nil,
+                toolchainEnv: nil, workRoot: nil, pythonVersion: nil, error: error.localizedDescription
+            )
+        }
     }
 
     func reloadBreakthroughs() async {

@@ -3,6 +3,8 @@ import SwiftUI
 struct CANNLabSettingsTab: View {
     @EnvironmentObject var store: ContestStore
 
+    private static let externalSelectionId = "__external_ssh__"
+
     @UIState private var selectedAccountId: String = ""
     @UIState private var showAddAccount: Bool = false
     @UIState private var loginTargetAccount: CANNLabAccount? = nil
@@ -14,8 +16,10 @@ struct CANNLabSettingsTab: View {
     private var lang: AppLanguage { store.lang }
     private var status: CANNLabStatusResponse? { store.cannlabStatus }
     private var accounts: [CANNLabAccount] { status?.accounts ?? [] }
+    private var isExternalSelected: Bool { selectedAccountId == Self.externalSelectionId }
     private var selectedAccount: CANNLabAccount? {
-        accounts.first(where: { $0.id == selectedAccountId }) ?? accounts.first
+        guard !isExternalSelected else { return nil }
+        return accounts.first(where: { $0.id == selectedAccountId }) ?? accounts.first
     }
 
     var body: some View {
@@ -30,7 +34,12 @@ struct CANNLabSettingsTab: View {
         .task {
             await store.reloadCANNLabStatus()
             if selectedAccountId.isEmpty {
-                selectedAccountId = store.cannlabStatus?.accounts.first?.id ?? ""
+                let externals = store.cannlabStatus?.externalSshHosts ?? []
+                if externals.contains(where: { $0.alias == store.activeSSHHost }) {
+                    selectedAccountId = Self.externalSelectionId
+                } else {
+                    selectedAccountId = store.cannlabStatus?.accounts.first?.id ?? Self.externalSelectionId
+                }
             }
         }
         .sheet(isPresented: $showAddAccount) {
@@ -59,9 +68,58 @@ struct CANNLabSettingsTab: View {
     }
 
     private var leftAccountsPane: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        let externals = status?.externalSshHosts ?? []
+        let managedCount = externals.filter {
+            $0.source == "opsb_config" || $0.alias.lowercased().hasPrefix("hw-") || ($0.hostname.lowercased().contains("huaweicloud"))
+        }.count
+        let activeExtCount = externals.filter {
+            $0.alias == store.activeSSHHost || store.sshPool.contains($0.alias) || store.cpuPool.contains($0.alias)
+        }.count
+        return VStack(alignment: .leading, spacing: 8) {
             HStack {
-                Text(lang.tr("CANNLab 账号", "CANNLab Accounts")).font(.system(size: 12.5, weight: .bold))
+                Text(lang.tr("华为云 / 外部 SSH", "Huawei Cloud / SSH")).font(.system(size: 12, weight: .bold))
+                Spacer()
+                if activeExtCount > 0 {
+                    SemanticPill(text: lang.tr("池内 \(activeExtCount)", "\(activeExtCount) IN POOL"), compact: true)
+                }
+            }
+
+            Button {
+                selectedAccountId = Self.externalSelectionId
+            } label: {
+                HStack(spacing: 8) {
+                    Image(systemName: "cloud.fill")
+                        .font(.system(size: 12))
+                        .foregroundStyle(activeExtCount > 0 ? Color.green : Color.accentColor)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(lang.tr("华为云 · 外部服务器", "Huawei Cloud · External"))
+                            .font(.system(size: 12, weight: .bold))
+                            .foregroundStyle(.primary)
+                            .lineLimit(1)
+                        Text(lang.tr("一键导入部署 · 已纳管 \(managedCount) 台", "One-click deploy · \(managedCount) managed"))
+                            .font(.system(size: 10))
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+                    Spacer()
+                }
+                .padding(.horizontal, 8)
+                .padding(.vertical, 7)
+                .background(
+                    RoundedRectangle(cornerRadius: 7)
+                        .fill(isExternalSelected ? Color.accentColor.opacity(0.16) : Color.primary.opacity(0.04))
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 7)
+                        .stroke(isExternalSelected ? Color.accentColor.opacity(0.55) : Color.primary.opacity(0.08), lineWidth: 1)
+                )
+            }
+            .buttonStyle(.plain)
+
+            Divider()
+
+            HStack {
+                Text(lang.tr("CANNLab 账号", "CANNLab Accounts")).font(.system(size: 12, weight: .bold))
                 Spacer()
                 Button {
                     showAddAccount = true
@@ -80,7 +138,7 @@ struct CANNLabSettingsTab: View {
             }
 
             List(accounts, selection: Binding(
-                get: { selectedAccount?.id },
+                get: { isExternalSelected ? nil : selectedAccount?.id },
                 set: { if let v = $0 { selectedAccountId = v } }
             )) { acct in
                 accountRow(acct)
@@ -156,16 +214,15 @@ struct CANNLabSettingsTab: View {
                     .background(RoundedRectangle(cornerRadius: 8).fill(Color.red.opacity(0.10)))
                 }
 
-                if let acct = selectedAccount {
+                if isExternalSelected {
+                    ExternalSSHHostsSection()
+                } else if let acct = selectedAccount {
                     accountHeader(acct)
                     cardHoursSection(acct)
                     environmentsSection(acct)
                 } else {
-                    Text(lang.tr("点击左上角「添加」创建或登录 CANNLab 账号。", "Click Add to create or sign in a CANNLab account."))
-                        .font(.system(size: 12)).foregroundStyle(.secondary)
+                    ExternalSSHHostsSection()
                 }
-
-                ExternalSSHHostsSection()
             }
             .padding(.bottom, 10)
         }
